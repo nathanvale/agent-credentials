@@ -2,7 +2,7 @@
 
 A Bun command-line tool on the CLI kernel.
 
-Source packet: `/Users/nathanvale/.local/state/my-agent-dojo/agent-coordination/super-coordinator/research/agent-auth/PLAN.md`
+Source packet: `https://github.com/nathanvale/agent-credentials/issues`
 
 ```sh
 bun install --frozen-lockfile
