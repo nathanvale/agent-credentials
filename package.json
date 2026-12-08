@@ -14,7 +14,7 @@
   "scripts": {
     "start": "bun run src/cli.ts",
     "check": "bun run check:static && turbo run build test --output-logs=errors-only",
-    "check:static": "bun run check:standards-block && bun run check:file-size && bun run check:toolchain && bun run check:bundles && bun run lint && bun run lint:md && bun run format:check && bun run typecheck && turbo boundaries && bun run --silent quality:fallow && bun run --silent quality:fallow:prune-check && bun run --silent quality:fallow:gate",
+    "check:static": "bun run check:standards-block && bun run check:file-size && bun run check:toolchain && bun run check:bundles && bun run check:1password-ids && bun run lint && bun run lint:md && bun run format:check && bun run typecheck && turbo boundaries && bun run --silent quality:fallow && bun run --silent quality:fallow:prune-check && bun run --silent quality:fallow:gate",
     "build": "bun scripts/build-bundles.ts",
     "build:bundles": "bun scripts/build-bundles.ts",
     "check:bundles": "bun scripts/build-bundles.ts --check",
@@ -38,6 +38,7 @@
     "check:standards-block": "bun --no-install scripts/check-standards-block.ts",
     "check:file-size": "bun --no-install scripts/check-file-size.ts",
     "check:toolchain": "bun --no-install scripts/check-toolchain.ts",
+    "check:1password-ids": "bun scripts/check-1password-ids.ts",
     "check:names": "bun run scripts/check-names.ts",
     "repo-settings": "bun scripts/repo-settings.ts",
     "prepare": "git config core.hooksPath .githooks || true",
