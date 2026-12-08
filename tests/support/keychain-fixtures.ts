@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import ts from "typescript";
+import type { CredentialAdapter } from "../../src/shared/credential-adapter.ts";
 import {
   createWorkspaceDirs,
   readOpRecords,
@@ -26,38 +28,238 @@ type SecurityDoubleMode =
 
 const minimalPath = [join("/", "usr", "bin"), join("/", "bin")].join(":");
 
-const forbiddenSecurityFlags = new Set([
-  "-w",
-  "-g",
-  "-ws",
+const forbiddenAdapterFlags = new Set(["-w", "-g", "-ws"]);
+
+const forbiddenAdapterSubstrings: readonly string[] = [
   "delete-generic-password",
   "add-generic-password",
+  "set-generic-password-partition-list",
+  "add-internet-password",
+  "delete-internet-password",
+  "delete-keychain",
+  "allowUnrestrictedAccess",
+];
+
+const forbiddenSecurityFlags = new Set([
+  ...forbiddenAdapterFlags,
+  ...forbiddenAdapterSubstrings,
 ]);
 
-const forbiddenAdapterTokens: readonly {
-  readonly label: string;
-  readonly pattern: RegExp;
-}[] = [
-  { label: "-w", pattern: /["'`]-w["'`]/ },
-  { label: "-g", pattern: /["'`]-g["'`]/ },
-  { label: "-ws", pattern: /["'`]-ws["'`]/ },
-  { label: "delete-generic-password", pattern: /delete-generic-password/ },
-  { label: "add-generic-password", pattern: /add-generic-password/ },
-  { label: ".set(", pattern: /\.set\s*\(/ },
-  { label: ".delete(", pattern: /\.delete\s*\(/ },
-  { label: "allowUnrestrictedAccess", pattern: /allowUnrestrictedAccess/ },
+const adapterMethodList: readonly (keyof CredentialAdapter)[] = [
+  "verify",
+  "validateSecretReference",
+  "checkScope",
+  "checkReference",
+  "readSecret",
 ];
+
+const adapterMethodNames = new Set<string>(adapterMethodList);
+
+type AstWalkContext = {
+  readonly inDefaultReadKeychainSecret: boolean;
+  readonly inBuildKeychainAdapter: boolean;
+  readonly adapterMethod: string | undefined;
+};
+
+function collectBunSecretsIdentifiers(sourceFile: ts.SourceFile): Set<string> {
+  const names = new Set<string>(["secrets"]);
+  for (const statement of sourceFile.statements) {
+    if (!ts.isImportDeclaration(statement)) continue;
+    if (
+      !ts.isStringLiteral(statement.moduleSpecifier) ||
+      statement.moduleSpecifier.text !== "bun"
+    )
+      continue;
+    const bindings = statement.importClause?.namedBindings;
+    if (bindings === undefined || !ts.isNamedImports(bindings)) continue;
+    for (const element of bindings.elements) {
+      const importedName = element.propertyName?.text ?? element.name.text;
+      if (importedName === "secrets") {
+        names.add(element.name.text);
+      }
+    }
+  }
+  return names;
+}
+
+function checkForbiddenLiteralText(text: string, hits: string[]): void {
+  const parts = text.trim().split(/\s+/);
+  for (const part of parts) {
+    if (forbiddenAdapterFlags.has(part)) hits.push(part);
+  }
+  for (const forbidden of forbiddenAdapterSubstrings) {
+    if (text.includes(forbidden)) hits.push(forbidden);
+  }
+}
+
+function checkSecretsReference(
+  node: ts.Node,
+  label: string,
+  context: AstWalkContext,
+  hits: string[],
+): void {
+  if (!context.inDefaultReadKeychainSecret) {
+    hits.push(
+      `${label} in ${context.adapterMethod ?? "outside-defaultReadKeychainSecret"}`,
+    );
+  }
+  const parent = node.parent;
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === node) {
+    if (parent.name.text !== "get") hits.push(`${label}.${parent.name.text}`);
+    return;
+  }
+  if (ts.isElementAccessExpression(parent) && parent.expression === node) {
+    const isLiteralGet =
+      ts.isStringLiteral(parent.argumentExpression) &&
+      parent.argumentExpression.text === "get";
+    if (!isLiteralGet) hits.push(`${label}[computed]`);
+    return;
+  }
+  hits.push(`${label} without .get`);
+}
+
+function isBunSecretsExpression(node: ts.Node): boolean {
+  if (
+    ts.isPropertyAccessExpression(node) &&
+    ts.isIdentifier(node.expression) &&
+    node.expression.text === "Bun" &&
+    node.name.text === "secrets"
+  )
+    return true;
+  return (
+    ts.isElementAccessExpression(node) &&
+    ts.isIdentifier(node.expression) &&
+    node.expression.text === "Bun" &&
+    ts.isStringLiteral(node.argumentExpression) &&
+    node.argumentExpression.text === "secrets"
+  );
+}
+
+function isDeclarationOrTypeName(node: ts.Identifier): boolean {
+  const parent = node.parent;
+  if (ts.isFunctionDeclaration(parent) && parent.name === node) return true;
+  if (ts.isVariableDeclaration(parent) && parent.name === node) return true;
+  if (ts.isPropertySignature(parent) && parent.name === node) return true;
+  return ts.isImportSpecifier(parent);
+}
+
+function checkSecretReaderIdentifier(
+  node: ts.Identifier,
+  context: AstWalkContext,
+  hits: string[],
+): void {
+  if (isDeclarationOrTypeName(node)) return;
+  const name = node.text;
+  if (name === "readKeychainValue") {
+    const allowed =
+      context.inBuildKeychainAdapter &&
+      (context.adapterMethod === undefined ||
+        context.adapterMethod === "readSecret");
+    if (!allowed) {
+      hits.push(`${name} in ${context.adapterMethod ?? "unexpected-scope"}`);
+    }
+    return;
+  }
+  if (name === "defaultReadKeychainSecret" || name === "readKeychainSecret") {
+    const allowed =
+      context.inBuildKeychainAdapter && context.adapterMethod === undefined;
+    if (!allowed) {
+      hits.push(`${name} in ${context.adapterMethod ?? "unexpected-scope"}`);
+    }
+  }
+}
+
+function nextWalkContext(
+  node: ts.Node,
+  context: AstWalkContext,
+): AstWalkContext {
+  if (ts.isFunctionDeclaration(node) && node.name !== undefined) {
+    if (node.name.text === "defaultReadKeychainSecret") {
+      return { ...context, inDefaultReadKeychainSecret: true };
+    }
+    if (node.name.text === "buildKeychainAdapter") {
+      return { ...context, inBuildKeychainAdapter: true };
+    }
+  }
+  if (
+    context.inBuildKeychainAdapter &&
+    context.adapterMethod === undefined &&
+    (ts.isPropertyAssignment(node) || ts.isMethodDeclaration(node)) &&
+    ts.isIdentifier(node.name) &&
+    adapterMethodNames.has(node.name.text)
+  ) {
+    return { ...context, adapterMethod: node.name.text };
+  }
+  return context;
+}
+
+function checkAstNode(
+  node: ts.Node,
+  context: AstWalkContext,
+  secretsIdentifiers: ReadonlySet<string>,
+  hits: string[],
+): void {
+  if (
+    ts.isStringLiteral(node) ||
+    ts.isNoSubstitutionTemplateLiteral(node) ||
+    ts.isTemplateHead(node) ||
+    ts.isTemplateMiddle(node) ||
+    ts.isTemplateTail(node)
+  ) {
+    checkForbiddenLiteralText(node.text, hits);
+    return;
+  }
+  if (isBunSecretsExpression(node)) {
+    checkSecretsReference(node, "Bun.secrets", context, hits);
+    return;
+  }
+  if (!ts.isIdentifier(node)) return;
+  if (node.text === "allowUnrestrictedAccess") {
+    hits.push("allowUnrestrictedAccess");
+    return;
+  }
+  if (secretsIdentifiers.has(node.text)) {
+    const parent = node.parent;
+    const isSkipped =
+      ts.isImportSpecifier(parent) ||
+      (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+      (ts.isPropertySignature(parent) && parent.name === node);
+    if (!isSkipped) {
+      checkSecretsReference(node, node.text, context, hits);
+    }
+    return;
+  }
+  checkSecretReaderIdentifier(node, context, hits);
+}
 
 export function scanKeychainAdapterSource(sourceText: string): {
   readonly clean: boolean;
   readonly hits: readonly string[];
 } {
+  const sourceFile = ts.createSourceFile(
+    "keychain-adapter.ts",
+    sourceText,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const secretsIdentifiers = collectBunSecretsIdentifiers(sourceFile);
   const hits: string[] = [];
-  for (const token of forbiddenAdapterTokens) {
-    if (token.pattern.test(sourceText)) {
-      hits.push(token.label);
-    }
+
+  function visit(node: ts.Node, context: AstWalkContext): void {
+    const current = nextWalkContext(node, context);
+    checkAstNode(node, current, secretsIdentifiers, hits);
+    ts.forEachChild(node, (child) => {
+      visit(child, current);
+    });
   }
+
+  visit(sourceFile, {
+    inDefaultReadKeychainSecret: false,
+    inBuildKeychainAdapter: false,
+    adapterMethod: undefined,
+  });
+
   return { clean: hits.length === 0, hits };
 }
 

@@ -55,7 +55,7 @@ export type KeychainService = {
   readonly value: string;
 };
 
-type KeychainAccount = {
+export type KeychainAccount = {
   readonly [keychainAccountBrand]: "KeychainAccount";
   readonly value: string;
 };

@@ -6,6 +6,7 @@ import { buildKeychainAdapter } from "../../src/adapters/keychain-adapter.ts";
 import { buildSha256Verifier } from "../../src/adapters/one-password-cli.ts";
 import { buildServiceAccountAdapter } from "../../src/adapters/service-account-adapter.ts";
 import { testBuild } from "../../src/builds/test.ts";
+import type { ReadKeychainSecret } from "../../src/shared/credential-adapter.ts";
 import { readAbsolutePath } from "../../src/shared/secret-references.ts";
 import {
   createWorkspaceDirs,
@@ -278,11 +279,11 @@ export function createReleaseSuiteWorkspace(
     mode: opMode,
   });
   const keychainCalls: KeychainSecretCall[] = [];
-  const readKeychainSecret = (
-    service: string,
-    acct: string,
-  ): Promise<string | null> => {
-    keychainCalls.push({ service, account: acct });
+  const readKeychainSecret: ReadKeychainSecret = ({
+    service,
+    account: acct,
+  }): Promise<string | null> => {
+    keychainCalls.push({ service: service.value, account: acct.value });
     if (opMode === "missing") return Promise.resolve(null);
     if (opMode === "oversized")
       return Promise.reject(new Error("keychain-unavailable-fixture"));

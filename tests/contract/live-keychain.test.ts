@@ -155,8 +155,79 @@ async function runLiveExecWithPsCheck(input: {
   };
 }
 
+function prepareLiveKeychainWorkspace(
+  root: string,
+  inputs: {
+    readonly service: string;
+    readonly account: string;
+    readonly secretSha256: string;
+  },
+) {
+  const policyFolder = join(root, "policy-dir");
+  const workingFolder = join(root, "work");
+  const callerFolder = join(root, "caller");
+  const syncFolder = join(root, "sync");
+  const stateRoot = join(root, "state");
+  for (const folder of [
+    policyFolder,
+    workingFolder,
+    callerFolder,
+    syncFolder,
+  ]) {
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    chmodSync(folder, 0o700);
+  }
+  const readyName = "child-ready";
+  const readyFile = join(syncFolder, readyName);
+  const stopFile = join(syncFolder, "child-stop");
+  const childPath = writeLiveChildScript(
+    root,
+    inputs.secretSha256,
+    readyFile,
+    stopFile,
+  );
+  const policyPath = writeLiveKeychainPolicy({
+    policyFolder,
+    service: inputs.service,
+    account: inputs.account,
+    missingAccount: `${inputs.account}-absent`,
+    childPath,
+    workingFolder,
+  });
+  const shimPath = compileLiveBuildWithShim(root, policyPath, stateRoot);
+  return {
+    callerFolder,
+    syncFolder,
+    readyName,
+    readyFile,
+    stopFile,
+    childPath,
+    shimPath,
+  };
+}
+
+function deleteLiveKeychainItemAndVerifyAbsent(item: {
+  readonly service: string;
+  readonly account: string;
+}): void {
+  const securityPath = join("/", "usr", "bin", "security");
+  const args = ["-s", item.service, "-a", item.account];
+  const deleted = Bun.spawnSync(
+    [securityPath, "delete-generic-password", ...args],
+    { stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+  );
+  expect([deleted.exitedDueToTimeout, deleted.exitCode]).toEqual([false, 0]);
+  const probe = Bun.spawnSync(
+    [securityPath, "find-generic-password", ...args],
+    { stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+  );
+  expect([probe.exitedDueToTimeout, probe.exitCode]).toEqual([false, 44]);
+}
+
 const isLiveKeychainGui = process.env.AGENT_CREDENTIALS_LIVE === "keychain";
 const isLiveKeychainSsh = process.env.AGENT_CREDENTIALS_LIVE === "keychain-ssh";
+const isLiveKeychainAnyAppNegativeControl =
+  process.env.AGENT_CREDENTIALS_LIVE === "keychain-any-app-nc";
 
 describe("spec 2 check 4: attended live keychain contract", () => {
   test.skipIf(!isLiveKeychainSsh)(
@@ -230,39 +301,8 @@ describe("spec 2 check 4: attended live keychain contract", () => {
       try {
         const inputs = readLiveKeychainInputs();
         itemToDelete = { service: inputs.service, account: inputs.account };
-        const policyFolder = join(root, "policy-dir");
-        const workingFolder = join(root, "work");
-        const callerFolder = join(root, "caller");
-        const syncFolder = join(root, "sync");
-        const stateRoot = join(root, "state");
-        for (const folder of [
-          policyFolder,
-          workingFolder,
-          callerFolder,
-          syncFolder,
-        ]) {
-          mkdirSync(folder, { recursive: true, mode: 0o700 });
-          chmodSync(folder, 0o700);
-        }
-
-        const readyName = "child-ready";
-        const readyFile = join(syncFolder, readyName);
-        const stopFile = join(syncFolder, "child-stop");
-        const childPath = writeLiveChildScript(
-          root,
-          inputs.secretSha256,
-          readyFile,
-          stopFile,
-        );
-        const policyPath = writeLiveKeychainPolicy({
-          policyFolder,
-          service: inputs.service,
-          account: inputs.account,
-          missingAccount: `${inputs.account}-absent`,
-          childPath,
-          workingFolder,
-        });
-        const shimPath = compileLiveBuildWithShim(root, policyPath, stateRoot);
+        const harness = prepareLiveKeychainWorkspace(root, inputs);
+        const { callerFolder, childPath, shimPath } = harness;
 
         process.stderr.write(
           "[CHECK 4 STEP 1/5] Running credentials check --json (expect 0 prompts)\n",
@@ -315,15 +355,7 @@ describe("spec 2 check 4: attended live keychain contract", () => {
         process.stderr.write(
           "[CHECK 4 STEP 3/5] First exec (expect 1 Keychain prompt -> click Always Allow)\n",
         );
-        const firstExec = await runLiveExecWithPsCheck({
-          shimPath,
-          callerFolder,
-          childPath,
-          syncFolder,
-          readyName,
-          readyFile,
-          stopFile,
-        });
+        const firstExec = await runLiveExecWithPsCheck(harness);
         expect(firstExec.exitCode).toBe(0);
         expect(firstExec.stdout).toContain("SUCCESS_COMPLETED");
         expect(firstExec.psOutput.length).toBeGreaterThan(0);
@@ -331,15 +363,7 @@ describe("spec 2 check 4: attended live keychain contract", () => {
         process.stderr.write(
           "[CHECK 4 STEP 4/5] Second exec (expect 0 prompts after Always Allow)\n",
         );
-        const secondExec = await runLiveExecWithPsCheck({
-          shimPath,
-          callerFolder,
-          childPath,
-          syncFolder,
-          readyName,
-          readyFile,
-          stopFile,
-        });
+        const secondExec = await runLiveExecWithPsCheck(harness);
         expect(secondExec.exitCode).toBe(0);
         expect(secondExec.stdout).toContain("SUCCESS_COMPLETED");
 
@@ -403,22 +427,47 @@ describe("spec 2 check 4: attended live keychain contract", () => {
         );
         expect(missingExec.stdout.toString()).toContain("provision-secret");
       } finally {
-        if (itemToDelete !== undefined) {
-          Bun.spawnSync(
-            [
-              join("/", "usr", "bin", "security"),
-              "delete-generic-password",
-              "-s",
-              itemToDelete.service,
-              "-a",
-              itemToDelete.account,
-            ],
-            { stdout: "pipe", stderr: "pipe", timeout: 10_000 },
-          );
+        try {
+          if (itemToDelete !== undefined) {
+            deleteLiveKeychainItemAndVerifyAbsent(itemToDelete);
+          }
+        } finally {
+          rmSync(root, { recursive: true, force: true });
         }
-        rmSync(root, { recursive: true, force: true });
       }
     },
     120_000,
+  );
+
+  test.skipIf(!isLiveKeychainAnyAppNegativeControl)(
+    "AGENT_CREDENTIALS_LIVE=keychain-any-app-nc: Check 4 -A negative control reads item with 0 GUI prompts and deletes it in finally",
+    async () => {
+      const root = testFolder("ac10-live-kc-nc-");
+      let itemToDelete:
+        | { readonly service: string; readonly account: string }
+        | undefined;
+      try {
+        const inputs = readLiveKeychainInputs();
+        itemToDelete = { service: inputs.service, account: inputs.account };
+        const harness = prepareLiveKeychainWorkspace(root, inputs);
+
+        process.stderr.write(
+          "[CHECK 4 NC -A] Running exec against -A item (expect 0 GUI prompts, which proves -A fails the prompt count)\n",
+        );
+        const execResult = await runLiveExecWithPsCheck(harness);
+        expect(execResult.exitCode).toBe(0);
+        expect(execResult.stdout).toContain("SUCCESS_COMPLETED");
+        expect(execResult.psOutput.length).toBeGreaterThan(0);
+      } finally {
+        try {
+          if (itemToDelete !== undefined) {
+            deleteLiveKeychainItemAndVerifyAbsent(itemToDelete);
+          }
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      }
+    },
+    60_000,
   );
 });

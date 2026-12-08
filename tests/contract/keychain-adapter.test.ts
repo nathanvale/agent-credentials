@@ -61,8 +61,8 @@ describe("spec 2 check 3: keychain adapter core contracts", () => {
     const adapter = buildKeychainAdapter({
       securityPath,
       userHome,
-      readKeychainSecret: (svc, acct) => {
-        calls.push({ service: svc, account: acct });
+      readKeychainSecret: ({ service: svc, account: acct }) => {
+        calls.push({ service: svc.value, account: acct.value });
         return Promise.resolve(secretValue);
       },
     });
@@ -115,8 +115,8 @@ describe("spec 2 check 3: keychain adapter core contracts", () => {
         opPath: join("/", "bin", "false"),
         opSha256: "0".repeat(64),
         securityPath: ws.securityDouble.path,
-        readKeychainSecret: (service, account) => {
-          secretCalls.push({ service, account });
+        readKeychainSecret: ({ service, account }) => {
+          secretCalls.push({ service: service.value, account: account.value });
           return Promise.resolve(ws.secretValue);
         },
         userHome: ws.userHome,
@@ -233,8 +233,11 @@ describe("spec 2 check 3: keychain adapter core contracts", () => {
         opPath: join("/", "bin", "false"),
         opSha256: "0".repeat(64),
         securityPath: emptyScopeWs.securityDouble.path,
-        readKeychainSecret: (service, account) => {
-          emptyScopeCalls.push({ service, account });
+        readKeychainSecret: ({ service, account }) => {
+          emptyScopeCalls.push({
+            service: service.value,
+            account: account.value,
+          });
           return Promise.resolve(null);
         },
         userHome: emptyScopeWs.userHome,

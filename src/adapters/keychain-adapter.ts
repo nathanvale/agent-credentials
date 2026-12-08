@@ -19,6 +19,7 @@ import { buildChildEnvironment } from "../shared/host-seam.ts";
 import { ReadOnceSecret } from "../shared/read-once-secret.ts";
 import {
   type AbsolutePath,
+  type KeychainAccount,
   type KeychainService,
   type Milliseconds,
   readKeychainSecretReference,
@@ -144,11 +145,14 @@ async function readWithTimeout(
   }
 }
 
-function defaultReadKeychainSecret(
-  service: string,
-  account: string,
-): Promise<string | null> {
-  return secrets.get({ service, name: account });
+function defaultReadKeychainSecret(input: {
+  readonly service: KeychainService;
+  readonly account: KeychainAccount;
+}): Promise<string | null> {
+  return secrets.get({
+    service: input.service.value,
+    name: input.account.value,
+  });
 }
 
 export function buildKeychainAdapter(settings: {
@@ -247,7 +251,10 @@ export function buildKeychainAdapter(settings: {
         return { kind: "unavailable", reason: "reference-invalid" };
       const outcome = await readWithTimeout(
         Promise.resolve().then(() =>
-          readKeychainValue(parsed.service.value, parsed.account.value),
+          readKeychainValue({
+            service: parsed.service,
+            account: parsed.account,
+          }),
         ),
         timing.readTimeoutMilliseconds,
       );

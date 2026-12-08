@@ -1,10 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { boundary, runInProcess } from "agent-cli-kernel";
 import { testBuild } from "../../src/builds/test.ts";
+import type { ReadKeychainSecret } from "../../src/shared/credential-adapter.ts";
 import { buildChildEnvironment } from "../../src/shared/host-seam.ts";
-import { readAbsolutePath } from "../../src/shared/secret-references.ts";
+import {
+  readAbsolutePath,
+  readKeychainSecretReference,
+} from "../../src/shared/secret-references.ts";
 import {
   makeFixtureOpReference,
   writePolicyFile,
@@ -20,6 +30,75 @@ import {
   scanKeychainAdapterSource,
 } from "../support/keychain-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
+
+const repoRoot = join(import.meta.dir, "../..");
+
+function mutateAdapterSource(
+  sourceText: string,
+  anchor: string,
+  replacement: string,
+): string {
+  const mutated = sourceText.replace(anchor, replacement);
+  expect(mutated).not.toBe(sourceText);
+  return mutated;
+}
+
+type KeychainWorkspace = ReturnType<typeof createKeychainWorkspace>;
+
+function writeKeychainRulePolicy(
+  folder: string,
+  ws: KeychainWorkspace,
+  rule: {
+    readonly label?: string;
+    readonly name: string;
+    readonly scope?: string;
+    readonly reference: string;
+    readonly program?: string;
+  },
+): string {
+  return writePolicyFile(folder, "policy.json", {
+    scopes: { "keychain-scope": { adapter: "keychain", service: ws.service } },
+    rules: [
+      {
+        label: rule.label ?? "keychain-secret",
+        name: rule.name,
+        scope: rule.scope ?? "keychain-scope",
+        reference: rule.reference,
+        program: rule.program ?? ws.childPath,
+        args: [],
+        cwd: ws.workingFolder,
+      },
+    ],
+  });
+}
+
+function buildKeychainTest(
+  ws: KeychainWorkspace,
+  overrides: Partial<Parameters<typeof testBuild>[0]> = {},
+) {
+  return testBuild({
+    policyPath: ws.policyPath,
+    stateRoot: ws.stateRoot,
+    opPath: join("/", "bin", "false"),
+    opSha256: "0".repeat(64),
+    securityPath: ws.securityDouble.path,
+    userHome: ws.userHome,
+    callerFolder: () => ws.callerFolder,
+    ...overrides,
+  });
+}
+
+function expectRefusalCause(result: unknown, causeCode: string): void {
+  expect(result).toMatchObject({
+    kind: "envelope",
+    exitCode: 3,
+    envelope: { result: { causeCode } },
+  });
+}
+
+function runCli(built: ReturnType<typeof testBuild>, argv: readonly string[]) {
+  return runInProcess(built.contract, built.setup)(argv);
+}
 
 describe("spec 2 check 3: keychain refusals, property tests, and negative controls", () => {
   test("property check: invalid keychain:// references and unallowed services refuse with _POLICY_INVALID and zero security or Bun.secrets calls", async () => {
@@ -49,47 +128,22 @@ describe("spec 2 check 3: keychain refusals, property tests, and negative contro
         makeFixtureOpReference("a", "b", "credential"),
       ];
 
+      const recordSecretCall: ReadKeychainSecret = ({ service, account }) => {
+        secretCalls.push({ service: service.value, account: account.value });
+        return Promise.resolve(ws.secretValue);
+      };
+
       for (const [index, badRef] of invalidReferences.entries()) {
-        const policyPath = writePolicyFile(
+        const policyPath = writeKeychainRulePolicy(
           join(root, `policy-ref-${String(index)}`),
-          "policy.json",
-          {
-            scopes: {
-              "keychain-scope": {
-                adapter: "keychain",
-                service: ws.service,
-              },
-            },
-            rules: [
-              {
-                label: "keychain-secret",
-                name: "Invalid keychain reference",
-                scope: "keychain-scope",
-                reference: badRef,
-                program: ws.childPath,
-                args: [],
-                cwd: ws.workingFolder,
-              },
-            ],
-          },
+          ws,
+          { name: "Invalid keychain reference", reference: badRef },
         );
-        const built = testBuild({
+        const built = buildKeychainTest(ws, {
           policyPath,
-          stateRoot: ws.stateRoot,
-          opPath: join("/", "bin", "false"),
-          opSha256: "0".repeat(64),
-          securityPath: ws.securityDouble.path,
-          readKeychainSecret: (service, account) => {
-            secretCalls.push({ service, account });
-            return Promise.resolve(ws.secretValue);
-          },
-          userHome: ws.userHome,
-          callerFolder: () => ws.callerFolder,
+          readKeychainSecret: recordSecretCall,
         });
-        const result = await runInProcess(
-          built.contract,
-          built.setup,
-        )([
+        const result = await runCli(built, [
           "exec",
           "--label",
           "keychain-secret",
@@ -97,80 +151,31 @@ describe("spec 2 check 3: keychain refusals, property tests, and negative contro
           ws.childPath,
           "--json",
         ]);
-        expect(result).toMatchObject({
-          kind: "envelope",
-          exitCode: 3,
-          envelope: {
-            result: { causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID" },
-          },
-        });
+        expectRefusalCause(result, "DOMAIN_CREDENTIALS_POLICY_INVALID");
       }
 
-      const unallowedScopePolicy = writePolicyFile(
+      const unallowedScopePolicy = writeKeychainRulePolicy(
         join(root, "policy-unallowed-scope"),
-        "policy.json",
+        ws,
         {
-          scopes: {
-            "keychain-scope": {
-              adapter: "keychain",
-              service: ws.service,
-            },
-          },
-          rules: [
-            {
-              label: "keychain-secret",
-              name: "Unallowed scope rule",
-              scope: "other-scope",
-              reference: ws.keychainRef,
-              program: ws.childPath,
-              args: [],
-              cwd: ws.workingFolder,
-            },
-          ],
+          name: "Unallowed scope rule",
+          scope: "other-scope",
+          reference: ws.keychainRef,
         },
       );
-      const unallowedBuilt = testBuild({
+      const unallowedBuilt = buildKeychainTest(ws, {
         policyPath: unallowedScopePolicy,
-        stateRoot: ws.stateRoot,
-        opPath: join("/", "bin", "false"),
-        opSha256: "0".repeat(64),
-        securityPath: ws.securityDouble.path,
-        readKeychainSecret: (service, account) => {
-          secretCalls.push({ service, account });
-          return Promise.resolve(ws.secretValue);
-        },
-        userHome: ws.userHome,
-        callerFolder: () => ws.callerFolder,
+        readKeychainSecret: recordSecretCall,
       });
-      const unallowedResult = await runInProcess(
-        unallowedBuilt.contract,
-        unallowedBuilt.setup,
-      )(["check", "--json"]);
-      expect(unallowedResult).toMatchObject({
-        kind: "envelope",
-        exitCode: 3,
-        envelope: {
-          result: { causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID" },
-        },
-      });
+      expectRefusalCause(
+        await runCli(unallowedBuilt, ["check", "--json"]),
+        "DOMAIN_CREDENTIALS_POLICY_INVALID",
+      );
 
-      const validBuilt = testBuild({
-        policyPath: ws.policyPath,
-        stateRoot: ws.stateRoot,
-        opPath: join("/", "bin", "false"),
-        opSha256: "0".repeat(64),
-        securityPath: ws.securityDouble.path,
-        readKeychainSecret: (service, account) => {
-          secretCalls.push({ service, account });
-          return Promise.resolve(ws.secretValue);
-        },
-        userHome: ws.userHome,
-        callerFolder: () => ws.callerFolder,
+      const validBuilt = buildKeychainTest(ws, {
+        readKeychainSecret: recordSecretCall,
       });
-      const unknownLabel = await runInProcess(
-        validBuilt.contract,
-        validBuilt.setup,
-      )([
+      const unknownLabel = await runCli(validBuilt, [
         "exec",
         "--label",
         "not-approved",
@@ -178,13 +183,7 @@ describe("spec 2 check 3: keychain refusals, property tests, and negative contro
         ws.childPath,
         "--json",
       ]);
-      expect(unknownLabel).toMatchObject({
-        kind: "envelope",
-        exitCode: 3,
-        envelope: {
-          result: { causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED" },
-        },
-      });
+      expectRefusalCause(unknownLabel, "DOMAIN_CREDENTIALS_UNAPPROVED");
       expect(readSecurityRecords(ws.recordFile)).toEqual([]);
       expect(secretCalls).toEqual([]);
     } finally {
@@ -202,81 +201,58 @@ describe("spec 2 check 3: keychain refusals, property tests, and negative contro
       const baseEnv = buildChildEnvironment(homePath);
 
       const secretCalls: KeychainSecretCall[] = [];
-      const readSecretSpy = (
-        service: string,
-        account: string,
-      ): Promise<string | null> => {
-        secretCalls.push({ service, account });
+      const parsedRef = readKeychainSecretReference(ws.keychainRef);
+      expect(parsedRef).toBeDefined();
+      if (parsedRef === undefined) return;
+      const readSecretSpy: ReadKeychainSecret = ({
+        service,
+        account,
+      }): Promise<string | null> => {
+        secretCalls.push({ service: service.value, account: account.value });
         return Promise.resolve(ws.secretValue);
       };
-      const plantedSecretsInCheck = testBuild({
-        policyPath: ws.policyPath,
-        stateRoot: ws.stateRoot,
-        opPath: join("/", "bin", "false"),
-        opSha256: "0".repeat(64),
-        securityPath: ws.securityDouble.path,
+      const plantedSecretsInCheck = buildKeychainTest(ws, {
         readKeychainSecret: readSecretSpy,
-        userHome: ws.userHome,
-        callerFolder: () => ws.callerFolder,
         overrideKeychainAdapter: (base) => ({
           ...base,
           checkReference: async () => {
-            await readSecretSpy(ws.service, ws.account);
+            await readSecretSpy({
+              service: parsedRef.service,
+              account: parsedRef.account,
+            });
             return { kind: "ready" };
           },
         }),
       });
-      await runInProcess(
-        plantedSecretsInCheck.contract,
-        plantedSecretsInCheck.setup,
-      )(["check", "--label", "keychain-secret", "--json"]);
+      await runCli(plantedSecretsInCheck, [
+        "check",
+        "--label",
+        "keychain-secret",
+        "--json",
+      ]);
       expect(secretCalls.length).toBeGreaterThan(0);
 
       const forbiddenFlagCases = [
-        {
-          flag: "-w",
-          args: [
-            "find-generic-password",
-            "-w",
-            "-s",
-            ws.service,
-            "-a",
-            ws.account,
-          ],
-        },
-        {
-          flag: "-g",
-          args: [
-            "find-generic-password",
-            "-g",
-            "-s",
-            ws.service,
-            "-a",
-            ws.account,
-          ],
-        },
-        {
-          flag: "-ws",
-          args: ["find-generic-password", "-ws", ws.service, "-a", ws.account],
-        },
+        [
+          "-w",
+          ["find-generic-password", "-w", "-s", ws.service, "-a", ws.account],
+        ],
+        [
+          "-g",
+          ["find-generic-password", "-g", "-s", ws.service, "-a", ws.account],
+        ],
+        ["-ws", ["find-generic-password", "-ws", ws.service, "-a", ws.account]],
       ] as const;
 
-      for (const planted of forbiddenFlagCases) {
+      for (const [flag, args] of forbiddenFlagCases) {
         rmSync(ws.recordFile, { force: true });
-        const plantedBuilt = testBuild({
-          policyPath: ws.policyPath,
-          stateRoot: ws.stateRoot,
-          opPath: join("/", "bin", "false"),
-          opSha256: "0".repeat(64),
-          securityPath: ws.securityDouble.path,
-          userHome: ws.userHome,
-          callerFolder: () => ws.callerFolder,
+        const plantedBuilt = buildKeychainTest(ws, {
           overrideKeychainAdapter: (base) => ({
             ...base,
             checkReference: async (_ref, _scope, programs) => {
               await programs.inspect({
                 executable: boundary.path(ws.securityDouble.path),
-                args: planted.args,
+                args,
                 workingFolder: boundary.path("/"),
                 environment: baseEnv,
                 timeoutMilliseconds: 5_000,
@@ -287,10 +263,12 @@ describe("spec 2 check 3: keychain refusals, property tests, and negative contro
             },
           }),
         });
-        await runInProcess(
-          plantedBuilt.contract,
-          plantedBuilt.setup,
-        )(["check", "--label", "keychain-secret", "--json"]);
+        await runCli(plantedBuilt, [
+          "check",
+          "--label",
+          "keychain-secret",
+          "--json",
+        ]);
         const records = readSecurityRecords(ws.recordFile);
         expect(records).toHaveLength(1);
         expect(() => {
@@ -302,7 +280,7 @@ describe("spec 2 check 3: keychain refusals, property tests, and negative contro
               ws.userHome,
             );
           }
-        }).toThrow(`Forbidden security argument: ${planted.flag}.`);
+        }).toThrow(`Forbidden security argument: ${flag}.`);
       }
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -312,17 +290,127 @@ describe("spec 2 check 3: keychain refusals, property tests, and negative contro
   test("negative controls 5-8: source scanner catches delete-generic-password and Bun.secrets.set, skipped scope check fails, and empty secret fails with _UNAVAILABLE", async () => {
     const root = testFolder("ac10-keychain-nc-source-");
     try {
-      const deleteScan = scanKeychainAdapterSource(
-        'const args = ["delete-generic-password", "-s", svc];',
+      const adapterSource = readFileSync(
+        join(repoRoot, "src/adapters/keychain-adapter.ts"),
+        "utf8",
       );
-      expect(deleteScan.clean).toBe(false);
-      expect(deleteScan.hits).toContain("delete-generic-password");
+      expect(scanKeychainAdapterSource(adapterSource)).toEqual({
+        clean: true,
+        hits: [],
+      });
 
-      const setScan = scanKeychainAdapterSource(
-        "await Bun.secrets.set({ service, name: account, value });",
-      );
-      expect(setScan.clean).toBe(false);
-      expect(setScan.hits).toContain(".set(");
+      const checkScopeAnchor =
+        '      const ran = await runSecurity({\n        securityPath: settings.securityPath,\n        args: ["find-generic-password", "-s", scopeSettings.service.value],';
+      const checkRefAnchor =
+        '      const ran = await runSecurity({\n        securityPath: settings.securityPath,\n        args: [\n          "find-generic-password",\n          "-s",\n          parsed.service.value,';
+      const scopeArgs =
+        'args: ["find-generic-password", "-s", scopeSettings.service.value],';
+      const refArgsHead =
+        '          "find-generic-password",\n          "-s",\n          parsed.service.value,';
+      const defaultReadAnchor =
+        "  return secrets.get({\n    service: input.service.value,\n    name: input.account.value,\n  });";
+
+      const plantedMutations: readonly (readonly [string, string, string])[] = [
+        [
+          "secrets.get in checkScope",
+          checkScopeAnchor,
+          `      await secrets.get({ service: "s", name: "a" });\n${checkScopeAnchor}`,
+        ],
+        [
+          "secrets.get in checkReference",
+          checkRefAnchor,
+          `      await secrets.get({ service: "s", name: "a" });\n${checkRefAnchor}`,
+        ],
+        [
+          "Bun.secrets.get in checkReference",
+          checkRefAnchor,
+          `      await Bun.secrets.get({ service: "s", name: "a" });\n${checkRefAnchor}`,
+        ],
+        [
+          "Bun['secrets'].get in checkReference",
+          checkRefAnchor,
+          `      await Bun["secrets"].get({ service: "s", name: "a" });\n${checkRefAnchor}`,
+        ],
+        [
+          "bare secrets alias in defaultReadKeychainSecret",
+          defaultReadAnchor,
+          "  const store = secrets;\n  return store.get({ service: input.service.value, name: input.account.value });",
+        ],
+        [
+          "readKeychainValue in checkReference",
+          checkRefAnchor,
+          `      await readKeychainValue({ service: parsed.service, account: parsed.account });\n${checkRefAnchor}`,
+        ],
+        [
+          "defaultReadKeychainSecret in checkScope",
+          checkScopeAnchor,
+          `      void defaultReadKeychainSecret;\n${checkScopeAnchor}`,
+        ],
+        [
+          "readKeychainSecret in checkReference",
+          checkRefAnchor,
+          `      void settings.readKeychainSecret;\n${checkRefAnchor}`,
+        ],
+        ...["-w", "-g"].map((flag): readonly [string, string, string] => [
+          `${flag} flag in checkReference`,
+          refArgsHead,
+          `          "find-generic-password",\n          "${flag}",\n          "-s",\n          parsed.service.value,`,
+        ]),
+        [
+          "template literal -w flag in checkReference",
+          refArgsHead,
+          '          "find-generic-password",\n          `-w`,\n          "-s",\n          parsed.service.value,',
+        ],
+        [
+          "-ws flag in checkScope",
+          scopeArgs,
+          'args: ["find-generic-password", "-ws", scopeSettings.service.value],',
+        ],
+        ...[
+          "delete-generic-password",
+          "set-generic-password-partition-list",
+          "add-generic-password",
+          "add-internet-password",
+          "delete-internet-password",
+          "delete-keychain",
+        ].map((command): readonly [string, string, string] => [
+          command,
+          scopeArgs,
+          `args: ["${command}", "-s", scopeSettings.service.value],`,
+        ]),
+        [
+          "allowUnrestrictedAccess string literal",
+          'reason: "keychain-unavailable"',
+          'reason: "allowUnrestrictedAccess"',
+        ],
+        [
+          "allowUnrestrictedAccess property",
+          defaultReadAnchor,
+          "  return secrets.get({ service: input.service.value, name: input.account.value, allowUnrestrictedAccess: true });",
+        ],
+        [
+          "secrets.set in defaultReadKeychainSecret",
+          defaultReadAnchor,
+          '  return secrets.set({ service: input.service.value, name: input.account.value, value: "x" }).then(() => null);',
+        ],
+        [
+          "Bun.secrets.set in defaultReadKeychainSecret",
+          defaultReadAnchor,
+          '  return Bun.secrets.set({ service: input.service.value, name: input.account.value, value: "x" }).then(() => null);',
+        ],
+        [
+          "secrets.delete in defaultReadKeychainSecret",
+          defaultReadAnchor,
+          "  return secrets.delete({ service: input.service.value, name: input.account.value }).then(() => null);",
+        ],
+      ];
+
+      for (const [name, anchor, replacement] of plantedMutations) {
+        const mutated = mutateAdapterSource(adapterSource, anchor, replacement);
+        const scanned = scanKeychainAdapterSource(mutated);
+        expect({ name, clean: scanned.clean }).toEqual({ name, clean: false });
+        expect(scanned.hits.length).toBeGreaterThan(0);
+      }
 
       const ws = createKeychainWorkspace(root);
       const foreignService = makeRandomFixtureService();
@@ -330,60 +418,23 @@ describe("spec 2 check 3: keychain refusals, property tests, and negative contro
         foreignService,
         makeRandomFixtureKeychainAccount(),
       );
-      const crossServicePolicy = writePolicyFile(
+      const crossServicePolicy = writeKeychainRulePolicy(
         join(root, "policy-cross-service"),
-        "policy.json",
-        {
-          scopes: {
-            "keychain-scope": {
-              adapter: "keychain",
-              service: ws.service,
-            },
-          },
-          rules: [
-            {
-              label: "keychain-secret",
-              name: "Cross-service rule",
-              scope: "keychain-scope",
-              reference: foreignRef,
-              program: ws.childPath,
-              args: [],
-              cwd: ws.workingFolder,
-            },
-          ],
-        },
+        ws,
+        { name: "Cross-service rule", reference: foreignRef },
       );
-      const strictBuilt = testBuild({
+      const strictBuilt = buildKeychainTest(ws, {
         policyPath: crossServicePolicy,
-        stateRoot: ws.stateRoot,
-        opPath: join("/", "bin", "false"),
-        opSha256: "0".repeat(64),
-        securityPath: ws.securityDouble.path,
         readKeychainSecret: () => Promise.resolve(ws.secretValue),
-        userHome: ws.userHome,
-        callerFolder: () => ws.callerFolder,
       });
-      const strictResult = await runInProcess(
-        strictBuilt.contract,
-        strictBuilt.setup,
-      )(["check", "--json"]);
-      expect(strictResult).toMatchObject({
-        kind: "envelope",
-        exitCode: 3,
-        envelope: {
-          result: { causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID" },
-        },
-      });
+      expectRefusalCause(
+        await runCli(strictBuilt, ["check", "--json"]),
+        "DOMAIN_CREDENTIALS_POLICY_INVALID",
+      );
 
-      const skippedScopeBuilt = testBuild({
+      const skippedScopeBuilt = buildKeychainTest(ws, {
         policyPath: crossServicePolicy,
-        stateRoot: ws.stateRoot,
-        opPath: join("/", "bin", "false"),
-        opSha256: "0".repeat(64),
-        securityPath: ws.securityDouble.path,
         readKeychainSecret: () => Promise.resolve(ws.secretValue),
-        userHome: ws.userHome,
-        callerFolder: () => ws.callerFolder,
         overrideKeychainAdapter: (base) => ({
           ...base,
           validateSecretReference: (reference, scopeSettings) =>
@@ -398,14 +449,9 @@ describe("spec 2 check 3: keychain refusals, property tests, and negative contro
               : base.validateSecretReference(reference, scopeSettings),
         }),
       });
-      const skippedScopeResult = await runInProcess(
-        skippedScopeBuilt.contract,
-        skippedScopeBuilt.setup,
-      )(["check", "--json"]);
-      expect(skippedScopeResult).toMatchObject({
-        kind: "envelope",
-        exitCode: 0,
-      });
+      expect(
+        await runCli(skippedScopeBuilt, ["check", "--json"]),
+      ).toMatchObject({ kind: "envelope", exitCode: 0 });
 
       const markerPath = join(root, "empty-child-ran.txt");
       const markerChild = join(root, "empty-marker-child.ts");
@@ -415,43 +461,21 @@ describe("spec 2 check 3: keychain refusals, property tests, and negative contro
         { mode: 0o700 },
       );
       chmodSync(markerChild, 0o700);
-      const emptyPolicy = writePolicyFile(
+      const emptyPolicy = writeKeychainRulePolicy(
         join(root, "empty-policy"),
-        "policy.json",
+        ws,
         {
-          scopes: {
-            "keychain-scope": {
-              adapter: "keychain",
-              service: ws.service,
-            },
-          },
-          rules: [
-            {
-              label: "keychain-empty",
-              name: "Empty secret rule",
-              scope: "keychain-scope",
-              reference: ws.keychainRef,
-              program: markerChild,
-              args: [],
-              cwd: ws.workingFolder,
-            },
-          ],
+          label: "keychain-empty",
+          name: "Empty secret rule",
+          reference: ws.keychainRef,
+          program: markerChild,
         },
       );
-      const emptyBuilt = testBuild({
+      const emptyBuilt = buildKeychainTest(ws, {
         policyPath: emptyPolicy,
-        stateRoot: ws.stateRoot,
-        opPath: join("/", "bin", "false"),
-        opSha256: "0".repeat(64),
-        securityPath: ws.securityDouble.path,
         readKeychainSecret: () => Promise.resolve(""),
-        userHome: ws.userHome,
-        callerFolder: () => ws.callerFolder,
       });
-      const emptyResult = await runInProcess(
-        emptyBuilt.contract,
-        emptyBuilt.setup,
-      )([
+      const emptyResult = await runCli(emptyBuilt, [
         "exec",
         "--label",
         "keychain-empty",
@@ -459,13 +483,7 @@ describe("spec 2 check 3: keychain refusals, property tests, and negative contro
         markerChild,
         "--json",
       ]);
-      expect(emptyResult).toMatchObject({
-        kind: "envelope",
-        exitCode: 3,
-        envelope: {
-          result: { causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE" },
-        },
-      });
+      expectRefusalCause(emptyResult, "DOMAIN_CREDENTIALS_UNAVAILABLE");
       expect(existsSync(markerPath)).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });

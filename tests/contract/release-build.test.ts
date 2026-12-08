@@ -2,14 +2,25 @@ import { describe, expect, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { runInProcess } from "agent-cli-kernel";
 import { buildLaunchShim } from "../../src/builds/launch-shim.ts";
+import { liveBuild } from "../../src/builds/live.ts";
+import { releaseBuild, releaseBuildPaths } from "../../src/builds/release.ts";
+import { buildHostSeam, type HostSeam } from "../../src/shared/host-seam.ts";
 import { readAbsolutePath } from "../../src/shared/secret-references.ts";
+import { writePolicyFile } from "../support/credentials-fixtures.ts";
+import {
+  makeFixtureKeychainReference,
+  makeRandomFixtureKeychainAccount,
+  makeRandomFixtureService,
+} from "../support/keychain-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
 
 const repoRoot = join(import.meta.dir, "../..");
@@ -161,6 +172,117 @@ describe("release build isolation and compiled binary guards", () => {
       rmSync(root, { recursive: true, force: true });
     }
     expect(process.exitCode).toBe(previousExitCode);
+  });
+
+  test("runtime registration: releaseBuild and liveBuild register keychain in their adapter registry", async () => {
+    const root = testFolder("ac10-release-keychain-");
+    try {
+      const userHome = join(root, "home");
+      const workingFolder = join(root, "work");
+      const callerFolder = join(root, "caller");
+      const liveStateRoot = join(root, "live-state");
+      for (const folder of [userHome, workingFolder, callerFolder]) {
+        mkdirSync(folder, { recursive: true, mode: 0o700 });
+        chmodSync(folder, 0o700);
+      }
+      const userHomePath = readAbsolutePath(userHome);
+      expect(userHomePath).toBeDefined();
+      if (userHomePath === undefined) return;
+
+      const paths = releaseBuildPaths(userHomePath);
+      const service = makeRandomFixtureService();
+      const account = makeRandomFixtureKeychainAccount();
+      const childPath = join(root, "fixture-child.ts");
+      writeFileSync(childPath, `#!${process.execPath}\nprocess.exit(0);\n`, {
+        mode: 0o700,
+      });
+      chmodSync(childPath, 0o700);
+      const policyPath = writePolicyFile(
+        dirname(paths.policyPath.value),
+        "policy.json",
+        {
+          scopes: {
+            "keychain-scope": {
+              adapter: "keychain",
+              service,
+            },
+          },
+          rules: [
+            {
+              label: "keychain-registered",
+              name: "Keychain registration check",
+              scope: "keychain-scope",
+              reference: makeFixtureKeychainReference(service, account),
+              program: childPath,
+              args: [],
+              cwd: workingFolder,
+            },
+          ],
+        },
+      );
+      expect(policyPath).toBe(paths.policyPath.value);
+
+      const baseHost = buildHostSeam();
+      const host: HostSeam = {
+        userHome: userHomePath,
+        callerFolder: () => callerFolder,
+        environment: {},
+        uid: baseHost.uid,
+        ownerUidForPath: baseHost.ownerUidForPath,
+      };
+
+      const release = releaseBuild(host);
+      const releaseResult = await runInProcess(
+        release.contract,
+        release.setup,
+      )(["check", "--json"]);
+      expect(releaseResult).toMatchObject({
+        kind: "envelope",
+        exitCode: 0,
+        envelope: {
+          result: {
+            causeCode: "SUCCESS_UNCHANGED",
+            data: {
+              scopes: [
+                {
+                  scope: "keychain-scope",
+                  adapter: "keychain",
+                },
+              ],
+            },
+          },
+        },
+      });
+
+      const live = liveBuild({
+        policyPath,
+        stateRoot: liveStateRoot,
+        host,
+      });
+      const liveResult = await runInProcess(
+        live.contract,
+        live.setup,
+      )(["check", "--json"]);
+      expect(liveResult).toMatchObject({
+        kind: "envelope",
+        exitCode: 0,
+        envelope: {
+          result: {
+            causeCode: "SUCCESS_UNCHANGED",
+            data: {
+              scopes: [
+                {
+                  scope: "keychain-scope",
+                  adapter: "keychain",
+                },
+              ],
+            },
+          },
+        },
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("buildLaunchShim produces #!/bin/zsh -f with /usr/bin/env -i", () => {

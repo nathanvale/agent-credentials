@@ -204,14 +204,14 @@ function compiledTestSettings(): TestBuildSettings {
       : {}),
     ...(typeof BUILD_KEYCHAIN_SECRET_VALUE === "string"
       ? {
-          readKeychainSecret: (
-            service: string,
-            account: string,
-          ): Promise<string | null> => {
+          readKeychainSecret: ({
+            service,
+            account,
+          }): Promise<string | null> => {
             if (typeof BUILD_KEYCHAIN_RECORD_FILE === "string") {
               appendFileSync(
                 BUILD_KEYCHAIN_RECORD_FILE,
-                `${JSON.stringify({ service, account })}\n`,
+                `${JSON.stringify({ service: service.value, account: account.value })}\n`,
               );
             }
             return Promise.resolve(BUILD_KEYCHAIN_SECRET_VALUE);

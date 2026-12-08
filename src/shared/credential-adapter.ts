@@ -2,6 +2,7 @@ import type { ProgramsCapability } from "agent-cli-kernel";
 import type { ReadOnceSecret } from "./read-once-secret.ts";
 import type {
   AbsolutePath,
+  KeychainAccount,
   KeychainService,
   OnePasswordAccount,
   OnePasswordId,
@@ -80,10 +81,10 @@ export type OpVerifier = (
   programs: ProgramsCapability,
 ) => Promise<OpVerifierCheck>;
 
-export type ReadKeychainSecret = (
-  service: string,
-  account: string,
-) => Promise<string | null>;
+export type ReadKeychainSecret = (input: {
+  readonly service: KeychainService;
+  readonly account: KeychainAccount;
+}) => Promise<string | null>;
 
 type CredentialAdapterBase = {
   readonly name: CredentialAdapterName;
