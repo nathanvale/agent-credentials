@@ -128,6 +128,31 @@ export async function matchExecRule(
       message: "No access rule approves this invocation.",
     };
 
+  let callerFolder: string;
+  try {
+    callerFolder = settings.host.callerFolder();
+  } catch {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
+      message:
+        "The caller folder could not be resolved. Repair: run credentials from an existing folder outside the access rule's working folder.",
+    };
+  }
+
+  const tripwire = policySeam.checkTripwire(
+    callerFolder,
+    rule.workingFolder,
+    settings.host.userHome,
+  );
+  if (!tripwire.ok)
+    return {
+      ok: false,
+      causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
+      message:
+        "The caller folder conflicts with the access rule working folder.",
+    };
+
   const scopeSettings = loaded.policy.scopes.get(rule.scope.value);
   const adapter =
     scopeSettings === undefined

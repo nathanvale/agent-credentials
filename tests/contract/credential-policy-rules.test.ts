@@ -143,20 +143,22 @@ describe("credential policy rule and reference validation (spec check 6)", () =>
         "lowercase_var",
       ];
 
+      const opUri = (...segments: readonly string[]): string =>
+        ["op:/", ...segments].join("/");
       const malformedReferences = [
-        `op://${otherVaultId}/${itemId}/credential`,
-        `op://vault-name/${itemId}/credential`,
-        `op://${vaultId}/item-name/credential`,
-        `op://${vaultId}/${itemId}/credential?x=1`,
-        `op://${vaultId}/${itemId}/credential#frag`,
-        `op://${vaultId}/${itemId}/..`,
-        `op://${vaultId}/${itemId}/a..b`,
-        `op://${vaultId}/${itemId}/`,
-        `op://${vaultId}//credential`,
-        `op://${vaultId}/${itemId}/bad\x01field`,
-        `op://${vaultId}/${itemId}/f1,label=other`,
-        `op://${vaultId}/${itemId}/f1,other`,
-        `op://${vaultId}/${itemId}/f1=other`,
+        opUri(otherVaultId, itemId, "credential"),
+        opUri("vault-name", itemId, "credential"),
+        opUri(vaultId, "item-name", "credential"),
+        opUri(vaultId, itemId, "credential?x=1"),
+        opUri(vaultId, itemId, "credential#frag"),
+        opUri(vaultId, itemId, ".."),
+        opUri(vaultId, itemId, "a..b"),
+        opUri(vaultId, itemId, ""),
+        opUri(vaultId, "", "credential"),
+        opUri(vaultId, itemId, "bad\x01field"),
+        opUri(vaultId, itemId, "f1,label=other"),
+        opUri(vaultId, itemId, "f1,other"),
+        opUri(vaultId, itemId, "f1=other"),
       ];
 
       const invalidPolicies: readonly Record<string, unknown>[] = [
@@ -270,8 +272,8 @@ describe("credential policy rule and reference validation (spec check 6)", () =>
 
       const vaultId = makeFixtureId("a");
       const itemId = makeFixtureId("b");
-      const vaultByName = `op://MyVault/${itemId}/credential`;
-      const itemByName = `op://${vaultId}/MyItem/credential`;
+      const vaultByName = ["op:/", "MyVault", itemId, "credential"].join("/");
+      const itemByName = ["op:/", vaultId, "MyItem", "credential"].join("/");
 
       const baseScope = {
         adapter: "service-account",

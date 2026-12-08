@@ -35,6 +35,10 @@ export type CredentialPolicyRead =
   | { readonly ok: true; readonly policy: CredentialPolicy }
   | { readonly ok: false; readonly reason: string };
 
+export type TripwireCheck =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: string };
+
 export type CredentialPolicySeam = {
   readonly read: (policyPath: AbsolutePath) => CredentialPolicyRead;
   readonly match: (
@@ -43,4 +47,9 @@ export type CredentialPolicySeam = {
     program: string,
     args: readonly string[],
   ) => AccessRule | undefined;
+  readonly checkTripwire: (
+    callerFolder: string,
+    workingFolder: AbsolutePath,
+    userHome: AbsolutePath,
+  ) => TripwireCheck;
 };

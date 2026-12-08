@@ -38,7 +38,7 @@
     "check:standards-block": "bun --no-install scripts/check-standards-block.ts",
     "check:file-size": "bun --no-install scripts/check-file-size.ts",
     "check:toolchain": "bun --no-install scripts/check-toolchain.ts",
-    "check:1password-ids": "bun scripts/check-1password-ids.ts",
+    "check:1password-ids": "bun --no-install --env-file=/dev/null scripts/check-1password-ids.ts",
     "check:names": "bun run scripts/check-names.ts",
     "repo-settings": "bun scripts/repo-settings.ts",
     "prepare": "git config core.hooksPath .githooks || true",

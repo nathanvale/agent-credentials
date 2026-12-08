@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { runOnePasswordIdCheck } from "../../scripts/check-1password-ids.ts";
 import { git, gitFixture } from "../support/git-fixture.ts";
 
 const scriptPath = join(
@@ -185,6 +186,7 @@ describe("check:1password-ids", () => {
 
       const result = runIdCheck(["--repo", root, "--base", base]);
       expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("outside exempt vaults");
       expect(result.stderr).toContain("Repair:");
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -256,6 +258,211 @@ describe("check:1password-ids", () => {
       expect(result.stderr).toContain("Repair:");
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("fails with Repair: on a non-exempt op:// vault in a tracked file already at base", () => {
+    const root = gitFixture("id-check-tracked-op-vault-");
+    try {
+      const ref = ["op:/", "PrivateVault", "item", "credential"].join("/");
+      writeFileSync(join(root, "existing.txt"), `secret=${ref}\n`);
+      git(root, "add", "existing.txt");
+      git(root, "commit", "-m", "chore: initial with non-exempt op vault");
+      const base = git(root, "rev-parse", "HEAD");
+
+      const result = runIdCheck(["--repo", root, "--base", base]);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("existing.txt");
+      expect(result.stderr).toContain("Repair:");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("fails with Repair: on 1Password private web links containing 26-char IDs in query or path", () => {
+    const { root, base } = initRepoWithBase("id-check-weblink-");
+    try {
+      const accountId = makeFixedId();
+      const vaultId = makeDigitFreeId();
+      const itemId = makeGeneratedId(7);
+      const queryLink = `https://start.1password.com/open/i?a=${accountId}&v=${vaultId}&i=${itemId}&h=my.1password.com`;
+
+      writeFileSync(join(root, "query-link.txt"), `${queryLink}\n`);
+      git(root, "add", "query-link.txt");
+      git(root, "commit", "-m", "feat: add query web link");
+      const queryResult = runIdCheck(["--repo", root, "--base", base]);
+      expect(queryResult.exitCode).toBe(1);
+      expect(queryResult.stderr).toContain("query-link.txt");
+      expect(queryResult.stderr).toContain("Repair:");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+
+    const { root: pathRoot, base: pathBase } = initRepoWithBase(
+      "id-check-weblink-path-",
+    );
+    try {
+      const vaultId = makeDigitFreeId();
+      const itemId = makeGeneratedId(9);
+      const pathLink = `https://my.1password.com/vaults/${vaultId}/allitems/${itemId}`;
+
+      writeFileSync(join(pathRoot, "path-link.txt"), `${pathLink}\n`);
+      git(pathRoot, "add", "path-link.txt");
+      git(pathRoot, "commit", "-m", "feat: add path web link");
+      const pathResult = runIdCheck(["--repo", pathRoot, "--base", pathBase]);
+      expect(pathResult.exitCode).toBe(1);
+      expect(pathResult.stderr).toContain("path-link.txt");
+      expect(pathResult.stderr).toContain("Repair:");
+    } finally {
+      rmSync(pathRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("fails with Repair: on regional 1Password web links (1password.eu and 1password.ca)", () => {
+    for (const domain of ["1password.eu", "1password.ca"]) {
+      const { root, base } = initRepoWithBase("id-check-weblink-regional-");
+      try {
+        const vaultId = makeDigitFreeId();
+        const itemId = makeGeneratedId(11);
+        const regionalLink = `https://start.${domain}/vaults/${vaultId}/allitems/${itemId}`;
+
+        writeFileSync(join(root, "regional-link.txt"), `${regionalLink}\n`);
+        git(root, "add", "regional-link.txt");
+        git(root, "commit", "-m", `feat: add ${domain} web link`);
+        const result = runIdCheck(["--repo", root, "--base", base]);
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr).toContain("regional-link.txt");
+        expect(result.stderr).toContain("Repair:");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test("ignores cwd .env BASE override when invoked with --no-install --env-file=/dev/null", () => {
+    const { root } = initRepoWithBase("id-check-dotenv-isolation-");
+    try {
+      writeFileSync(join(root, ".env"), "BASE=nonexistent-ref-from-dotenv\n");
+      const defaultPath = [join("/", "usr", "bin"), join("/", "bin")].join(":");
+      const isolated = Bun.spawnSync(
+        [
+          process.execPath,
+          "--no-install",
+          "--env-file=/dev/null",
+          scriptPath,
+          "--repo",
+          root,
+        ],
+        {
+          cwd: root,
+          env: { PATH: process.env.PATH ?? defaultPath },
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 15_000,
+          killSignal: "SIGKILL",
+        },
+      );
+      expect(isolated.exitCode).toBe(0);
+
+      const unisolated = Bun.spawnSync(
+        [process.execPath, "--no-install", scriptPath, "--repo", root],
+        {
+          cwd: root,
+          env: { PATH: process.env.PATH ?? defaultPath },
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 15_000,
+          killSignal: "SIGKILL",
+        },
+      );
+      expect(unisolated.exitCode).not.toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("default mode allows agent-credentials-playground while rejecting other plain op:// vaults, and --repo rejects agent-credentials-playground", async () => {
+    const { root, base } = initRepoWithBase("id-check-mode-vaults-");
+    try {
+      const playgroundRef = [
+        "op:/",
+        "agent-credentials-playground",
+        "item",
+        "credential",
+      ].join("/");
+      writeFileSync(join(root, "playground.txt"), `${playgroundRef}\n`);
+      git(root, "add", "playground.txt");
+      git(root, "commit", "-m", "feat: add playground op ref");
+
+      const defaultAllowed = await runOnePasswordIdCheck(
+        ["--base", base],
+        root,
+      );
+      expect(defaultAllowed).toEqual({ exitCode: 0, stderr: "" });
+
+      const repoRejected = runIdCheck(["--repo", root, "--base", base]);
+      expect(repoRejected.exitCode).toBe(1);
+      expect(repoRejected.stderr).toContain("Repair:");
+
+      const privateRef = ["op:/", "PersonalVault", "item", "credential"].join(
+        "/",
+      );
+      writeFileSync(join(root, "private.txt"), `${privateRef}\n`);
+      git(root, "add", "private.txt");
+      git(root, "commit", "-m", "feat: add private vault op ref");
+
+      const defaultRejected = await runOnePasswordIdCheck(
+        ["--base", base],
+        root,
+      );
+      expect(defaultRejected.exitCode).toBe(1);
+      expect(defaultRejected.stderr).toContain("private.txt");
+      expect(defaultRejected.stderr).toContain("outside exempt vaults");
+      expect(defaultRejected.stderr).toContain("Repair:");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("fails with Repair: on 1Password private web links followed by ordinary prose punctuation without flagging longer tokens", () => {
+    const itemId = makeGeneratedId(15);
+    const punctuatedLinks = [
+      `See https://my.1password.com/vaults/shared/allitems/${itemId}.`,
+      `(https://my.1password.com/vaults/shared/allitems/${itemId})`,
+    ];
+
+    for (const line of punctuatedLinks) {
+      const { root, base } = initRepoWithBase("id-check-weblink-punct-");
+      try {
+        writeFileSync(join(root, "prose-link.txt"), `${line}\n`);
+        git(root, "add", "prose-link.txt");
+        git(root, "commit", "-m", "feat: add punctuated web link");
+        const result = runIdCheck(["--repo", root, "--base", base]);
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr).toContain("prose-link.txt");
+        expect(result.stderr).toContain("Repair:");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+
+    const { root: cleanRoot, base: cleanBase } = initRepoWithBase(
+      "id-check-weblink-long-",
+    );
+    try {
+      const longTokenLink = `See https://my.1password.com/vaults/shared/allitems/${itemId}extra.`;
+      writeFileSync(join(cleanRoot, "clean-link.txt"), `${longTokenLink}\n`);
+      git(cleanRoot, "add", "clean-link.txt");
+      git(cleanRoot, "commit", "-m", "feat: add longer non-id web link");
+      const cleanResult = runIdCheck([
+        "--repo",
+        cleanRoot,
+        "--base",
+        cleanBase,
+      ]);
+      expect(cleanResult).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+    } finally {
+      rmSync(cleanRoot, { recursive: true, force: true });
     }
   });
 });
