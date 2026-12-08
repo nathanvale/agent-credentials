@@ -67,6 +67,84 @@ function discoverDesktopAccountUuid(userHome: string): string {
   throw new Error("No account_uuid field found in op account list output.");
 }
 
+function readObjectField(value: unknown, field: string): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  return Object.entries(value).find(([key]) => key === field)?.[1];
+}
+
+type LiveReadiness = "ready" | "unavailable";
+
+function parseLiveReadiness(value: unknown): LiveReadiness | undefined {
+  return value === "ready" || value === "unavailable" ? value : undefined;
+}
+
+function assertLiveReadiness(
+  value: unknown,
+  allowedReadiness: readonly LiveReadiness[],
+): void {
+  expect(value).not.toBe("missing");
+  const readiness = parseLiveReadiness(value);
+  expect(readiness).toBeDefined();
+  if (readiness !== undefined) {
+    expect(allowedReadiness).toContain(readiness);
+  }
+}
+
+function runLiveCheck(
+  shimPath: string,
+  callerFolder: string,
+  extraArgs: readonly string[],
+): unknown {
+  const ran = Bun.spawnSync([shimPath, "check", ...extraArgs, "--json"], {
+    cwd: callerFolder,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 30_000,
+  });
+  expect(ran.exitedDueToTimeout).toBe(false);
+  expect(ran.exitCode).toBe(0);
+  const parsed: unknown = JSON.parse(ran.stdout.toString());
+  return parsed;
+}
+
+function assertLiveScopeCheck(
+  envelope: unknown,
+  expectedScope: string,
+  allowedReadiness: readonly LiveReadiness[],
+): void {
+  const result = readObjectField(envelope, "result");
+  expect(readObjectField(result, "causeCode")).toBe("SUCCESS_UNCHANGED");
+  const data = readObjectField(result, "data");
+  const scopes = readObjectField(data, "scopes");
+  expect(Array.isArray(scopes)).toBe(true);
+  if (!Array.isArray(scopes)) return;
+  const entries: readonly unknown[] = scopes;
+  const matched = entries.find(
+    (entry: unknown) =>
+      readObjectField(entry, "scope") === expectedScope &&
+      readObjectField(entry, "adapter") === "desktop-app",
+  );
+  expect(matched).toBeDefined();
+  assertLiveReadiness(readObjectField(matched, "readiness"), allowedReadiness);
+}
+
+function assertLiveLabelCheck(
+  envelope: unknown,
+  expectedLabel: string,
+  expectedScope: string,
+  allowedReadiness: readonly LiveReadiness[],
+): void {
+  const result = readObjectField(envelope, "result");
+  expect(readObjectField(result, "causeCode")).toBe("SUCCESS_UNCHANGED");
+  const data = readObjectField(result, "data");
+  expect(readObjectField(data, "label")).toBe(expectedLabel);
+  expect(readObjectField(data, "scope")).toBe(expectedScope);
+  expect(readObjectField(data, "adapter")).toBe("desktop-app");
+  assertLiveReadiness(readObjectField(data, "readiness"), allowedReadiness);
+}
+
 const isLiveDesktopApp = process.env.AGENT_CREDENTIALS_LIVE === "desktop-app";
 const isLivePlantedItemCall =
   process.env.AGENT_CREDENTIALS_LIVE === "desktop-app-planted-item-call";
@@ -152,32 +230,24 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
         process.stderr.write(
           "[CHECK 2 STEP 1/3] Running credentials check --json (expect 0 Touch ID prompts)\n",
         );
-        const scopeCheck = Bun.spawnSync([shimPath, "check", "--json"], {
-          cwd: callerFolder,
-          stdout: "pipe",
-          stderr: "pipe",
-          timeout: 30_000,
-        });
-        expect(scopeCheck.exitedDueToTimeout).toBe(false);
-        expect(scopeCheck.exitCode).toBe(0);
-        expect(scopeCheck.stdout.toString()).toContain("SUCCESS_UNCHANGED");
+        assertLiveScopeCheck(
+          runLiveCheck(shimPath, callerFolder, []),
+          playgroundKey,
+          ["ready", "unavailable"],
+        );
 
         process.stderr.write(
           "[CHECK 2 STEP 2/3] Running credentials check --label playground-desktop-live --json (expect 0 Touch ID prompts)\n",
         );
-        const labelCheck = Bun.spawnSync(
-          [shimPath, "check", "--label", "playground-desktop-live", "--json"],
-          {
-            cwd: callerFolder,
-            stdout: "pipe",
-            stderr: "pipe",
-            timeout: 30_000,
-          },
+        assertLiveLabelCheck(
+          runLiveCheck(shimPath, callerFolder, [
+            "--label",
+            "playground-desktop-live",
+          ]),
+          "playground-desktop-live",
+          playgroundKey,
+          ["ready", "unavailable"],
         );
-        expect(labelCheck.exitedDueToTimeout).toBe(false);
-        expect(labelCheck.exitCode).toBe(0);
-        expect(labelCheck.stdout.toString()).toContain("SUCCESS_UNCHANGED");
-        expect(labelCheck.stdout.toString()).not.toContain('"missing"');
 
         process.stderr.write(
           "[CHECK 2 STEP 3/3] Running credentials exec --label playground-desktop-live --json (expect 1 Touch ID prompt when locked)\n",
@@ -222,6 +292,24 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
         expect(stdinPsOutput.includes(created.secretValue)).toBe(false);
         expect(execStdout.includes(created.secretValue)).toBe(false);
         expect(execStderr.includes(created.secretValue)).toBe(false);
+
+        process.stderr.write(
+          "[CHECK 2 POST-UNLOCK] Re-running credentials check --json and --label after exec unlock (expect 0 prompts and readiness ready)\n",
+        );
+        assertLiveScopeCheck(
+          runLiveCheck(shimPath, callerFolder, []),
+          playgroundKey,
+          ["ready"],
+        );
+        assertLiveLabelCheck(
+          runLiveCheck(shimPath, callerFolder, [
+            "--label",
+            "playground-desktop-live",
+          ]),
+          "playground-desktop-live",
+          playgroundKey,
+          ["ready"],
+        );
 
         const unapproved = Bun.spawnSync(
           [
@@ -337,6 +425,7 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
         if (homePath === undefined || opPath === undefined) return;
         const codesignVerifier = buildCodesignVerifier();
 
+        let plantedItemGetRan = false;
         const plantedBuilt = testBuild({
           policyPath,
           stateRoot,
@@ -368,6 +457,7 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
                 outputLimitBytes: 65_536,
                 shutdownMilliseconds: 2_000,
               });
+              plantedItemGetRan = true;
               return ran.exitCode === 0
                 ? { kind: "ready" }
                 : { kind: "unavailable", reason: "planted-item-get-failed" };
@@ -379,7 +469,22 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
           plantedBuilt.contract,
           plantedBuilt.setup,
         )(["check", "--label", "playground-desktop-nc", "--json"]);
-        expect(checked).toMatchObject({ kind: "envelope", exitCode: 0 });
+        expect(plantedItemGetRan).toBe(true);
+        expect(checked).toMatchObject({
+          kind: "envelope",
+          exitCode: 0,
+          envelope: {
+            result: {
+              causeCode: "SUCCESS_UNCHANGED",
+              data: {
+                label: "playground-desktop-nc",
+                scope: playgroundKey,
+                adapter: "desktop-app",
+                readiness: "ready",
+              },
+            },
+          },
+        });
       } finally {
         if (vaultId !== undefined && itemId !== undefined) {
           expect(
