@@ -57,15 +57,14 @@ function assertDesktopOpEnvironment(
 
 export function assertDesktopCheckRecord(
   record: OpDoubleRecord,
-  expectedAccount: string,
   expectedHome: string,
 ): void {
-  if (record.argv[0] !== "whoami") {
+  if (record.argv[0] !== "account" || record.argv[1] !== "list") {
     throw new Error(
       `Disallowed op subcommand during desktop-app check: ${record.argv.join(" ")}.`,
     );
   }
-  const expectedArgv = ["whoami", "--account", expectedAccount];
+  const expectedArgv = ["account", "list", "--format", "json"];
   if (JSON.stringify(record.argv) !== JSON.stringify(expectedArgv)) {
     throw new Error(
       `Unexpected desktop-app check argv: ${record.argv.join(" ")}.`,
@@ -112,7 +111,7 @@ function createWorkspaceDirs(root: string): {
 
 export function createDesktopAppWorkspace(
   root: string,
-  options?: {
+  options: {
     readonly secretValue?: string;
     readonly opMode?:
       | "normal"
@@ -121,15 +120,19 @@ export function createDesktopAppWorkspace(
       | "oversized"
       | "empty"
       | "locked"
-      | "stall";
+      | "stall"
+      | "malformed-json"
+      | "mismatched-account"
+      | "empty-accounts";
     readonly account?: string;
+    readonly accountEntries?: readonly Readonly<Record<string, unknown>>[];
     readonly vaultChar?: string;
     readonly itemChar?: string;
     readonly delivery?:
       | { readonly kind: "stdin" }
       | { readonly kind: "env"; readonly variable: string };
     readonly args?: readonly string[];
-  },
+  } = {},
 ): {
   readonly userHome: string;
   readonly workingFolder: string;
@@ -148,24 +151,30 @@ export function createDesktopAppWorkspace(
     createWorkspaceDirs(root);
 
   const secretValue =
-    options?.secretValue ?? `desktop-secret-${randomBytes(8).toString("hex")}`;
-  const account = options?.account ?? makeRandomFixtureAccount();
-  const vaultChar = options?.vaultChar ?? "a";
-  const itemChar = options?.itemChar ?? "b";
+    options.secretValue ?? `desktop-secret-${randomBytes(8).toString("hex")}`;
+  const account = options.account ?? makeRandomFixtureAccount();
+  const vaultChar = options.vaultChar ?? "a";
+  const itemChar = options.itemChar ?? "b";
+  const args = options.args ?? [];
+  const delivery = options.delivery ?? { kind: "stdin" as const };
   const vaultId = makeFixtureId(vaultChar);
   const opRef = makeFixtureOpReference(vaultChar, itemChar, "credential");
   const recordFile = join(root, "op-desktop-record.jsonl");
   const opDouble = writeOpDouble(root, {
     recordFile,
     secretValue,
-    mode: options?.opMode ?? "normal",
+    mode: options.opMode ?? "normal",
+    accounts: [account],
+    ...(options.accountEntries !== undefined
+      ? { accountEntries: options.accountEntries }
+      : {}),
   });
   const childPath = writeFixtureChild(root, {
     secretSha256: sha256Hex(secretValue),
-    args: options?.args ?? [],
+    args,
     workingFolder,
     home: userHome,
-    delivery: options?.delivery ?? { kind: "stdin" },
+    delivery,
   });
   const policyPath = writePolicyFile(join(root, "policy-dir"), "policy.json", {
     scopes: {
@@ -182,9 +191,9 @@ export function createDesktopAppWorkspace(
         scope: "desktop-scope",
         reference: opRef,
         program: childPath,
-        args: options?.args ?? [],
+        args,
         cwd: workingFolder,
-        delivery: options?.delivery ?? { kind: "stdin" },
+        delivery,
       },
     ],
   });
@@ -252,6 +261,7 @@ export function createReleaseSuiteWorkspace(
     recordFile,
     secretValue,
     mode: opMode,
+    accounts: [account, siblingAccount],
   });
 
   const childArgs = ["--mode", "stdin"];

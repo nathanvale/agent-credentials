@@ -169,7 +169,12 @@ export function writeOpDouble(
       | "oversized"
       | "empty"
       | "locked"
-      | "stall";
+      | "stall"
+      | "malformed-json"
+      | "mismatched-account"
+      | "empty-accounts";
+    readonly accounts?: readonly string[];
+    readonly accountEntries?: readonly Readonly<Record<string, unknown>>[];
     readonly fileName?: string;
   },
 ): { readonly path: string; readonly sha256: string } {
@@ -203,8 +208,41 @@ if (mode === "vault-missing") {
   process.stderr.write('"vault" isn\\'t a vault.\\n');
   process.exit(1);
 }
-if (argv[0] === "whoami") {
-  process.stdout.write("Account: fixture\\n");
+if (argv[0] === "account" && argv[1] === "list") {
+  if (mode === "malformed-json") {
+    process.stdout.write("{not-valid-json\\n");
+    process.exit(0);
+  }
+  if (mode === "empty-accounts") {
+    process.stdout.write("[]\\n");
+    process.exit(0);
+  }
+  if (mode === "mismatched-account") {
+    process.stdout.write(
+      JSON.stringify([
+        {
+          account_uuid: "other-account",
+          url: "other.1password.com",
+          email: "other@example.test",
+          user_uuid: "other-user",
+        },
+      ]) + "\\n",
+    );
+    process.exit(0);
+  }
+  const customEntries = ${JSON.stringify(options.accountEntries ?? null)};
+  if (customEntries !== null) {
+    process.stdout.write(JSON.stringify(customEntries) + "\\n");
+    process.exit(0);
+  }
+  const accounts = ${JSON.stringify(options.accounts ?? [])};
+  const entries = accounts.map((accountUuid, index) => ({
+    account_uuid: accountUuid,
+    url: "example.1password.com",
+    email: "owner@example.test",
+    user_uuid: index === 0 ? "fixture-user" : "fixture-user-" + String(index),
+  }));
+  process.stdout.write(JSON.stringify(entries) + "\\n");
   process.exit(0);
 }
 if (argv[0] === "vault" && argv[1] === "get") {

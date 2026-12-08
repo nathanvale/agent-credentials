@@ -387,7 +387,7 @@ describe.each(releaseAdapterNames)(
         const labelRecords = readOpRecords(ws.recordFile);
         expect(labelRecords).toHaveLength(1);
         if (labelRecords[0] !== undefined && adapterName === "desktop-app") {
-          assertDesktopCheckRecord(labelRecords[0], ws.account, ws.userHome);
+          assertDesktopCheckRecord(labelRecords[0], ws.userHome);
         }
 
         const missingWs = createReleaseSuiteWorkspace(

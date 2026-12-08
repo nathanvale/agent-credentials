@@ -43,7 +43,7 @@ describe("spec 2 check 1: desktop-app adapter core contracts", () => {
     expect(memory.reportsMissingOnCheck).toBe(true);
   });
 
-  test("check, check --label, and exec use verified op with --account from '/' in minimal base env and deliver matching ReadOnceSecret SHA-256", async () => {
+  test("check and check --label invoke only op account list --format json while exec invokes op read --account from '/' in minimal base env", async () => {
     const root = testFolder("ac9-desktop-happy-");
     try {
       const ws = createDesktopAppWorkspace(root);
@@ -86,7 +86,7 @@ describe("spec 2 check 1: desktop-app adapter core contracts", () => {
       const scopeRecords = readOpRecords(ws.recordFile);
       expect(scopeRecords).toHaveLength(1);
       if (scopeRecords[0] !== undefined) {
-        assertDesktopCheckRecord(scopeRecords[0], ws.account, ws.userHome);
+        assertDesktopCheckRecord(scopeRecords[0], ws.userHome);
       }
 
       rmSync(ws.recordFile, { force: true });
@@ -112,7 +112,7 @@ describe("spec 2 check 1: desktop-app adapter core contracts", () => {
       const labelRecords = readOpRecords(ws.recordFile);
       expect(labelRecords).toHaveLength(1);
       if (labelRecords[0] !== undefined) {
-        assertDesktopCheckRecord(labelRecords[0], ws.account, ws.userHome);
+        assertDesktopCheckRecord(labelRecords[0], ws.userHome);
       }
 
       rmSync(ws.recordFile, { force: true });
@@ -186,6 +186,31 @@ describe("spec 2 check 1: desktop-app adapter core contracts", () => {
       });
       expect(JSON.stringify(lockedExec)).toContain("repair-custody");
       expect(JSON.stringify(lockedExec)).not.toContain(
+        "SENSITIVE-STDERR-MARKER",
+      );
+
+      const lockedScopeCheck = await runInProcess(
+        lockedBuilt.contract,
+        lockedBuilt.setup,
+      )(["check", "--json"]);
+      expect(lockedScopeCheck).toMatchObject({
+        kind: "envelope",
+        exitCode: 0,
+        envelope: {
+          result: {
+            data: {
+              scopes: [
+                {
+                  scope: "desktop-scope",
+                  adapter: "desktop-app",
+                  readiness: "unavailable",
+                },
+              ],
+            },
+          },
+        },
+      });
+      expect(JSON.stringify(lockedScopeCheck)).not.toContain(
         "SENSITIVE-STDERR-MARKER",
       );
 
@@ -311,6 +336,158 @@ describe("spec 2 check 1: desktop-app adapter core contracts", () => {
         envelope: { result: { causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE" } },
       });
       expect(readOpRecords(ws.recordFile)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("check and check --label return unavailable when op account list returns empty array, mismatched account, or malformed JSON", async () => {
+    const root = testFolder("ac9-desktop-list-faults-");
+    try {
+      const faultModes = [
+        "empty-accounts",
+        "mismatched-account",
+        "malformed-json",
+      ] as const;
+      for (const opMode of faultModes) {
+        const ws = createDesktopAppWorkspace(join(root, opMode), { opMode });
+        const built = testBuild({
+          policyPath: ws.policyPath,
+          stateRoot: ws.stateRoot,
+          opPath: ws.opDouble.path,
+          opSha256: ws.opDouble.sha256,
+          userHome: ws.userHome,
+          callerFolder: () => ws.callerFolder,
+        });
+        const scopeCheck = await runInProcess(
+          built.contract,
+          built.setup,
+        )(["check", "--json"]);
+        expect(scopeCheck).toMatchObject({
+          kind: "envelope",
+          exitCode: 0,
+          envelope: {
+            result: {
+              causeCode: "SUCCESS_UNCHANGED",
+              data: {
+                scopes: [
+                  {
+                    scope: "desktop-scope",
+                    adapter: "desktop-app",
+                    readiness: "unavailable",
+                  },
+                ],
+              },
+            },
+          },
+        });
+        const labelCheck = await runInProcess(
+          built.contract,
+          built.setup,
+        )(["check", "--label", "desktop-secret", "--json"]);
+        expect(labelCheck).toMatchObject({
+          kind: "envelope",
+          exitCode: 0,
+          envelope: {
+            result: {
+              causeCode: "SUCCESS_UNCHANGED",
+              data: {
+                label: "desktop-secret",
+                scope: "desktop-scope",
+                adapter: "desktop-app",
+                readiness: "unavailable",
+              },
+            },
+          },
+        });
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("property check: check and check --label match account against account_uuid, user_uuid, shorthand, url, or email and reject unrelated fields", async () => {
+    const root = testFolder("ac9-desktop-account-fields-");
+    try {
+      const matchedFields = [
+        "account_uuid",
+        "user_uuid",
+        "shorthand",
+        "url",
+        "email",
+      ] as const;
+      for (const field of matchedFields) {
+        const accountValue = `match-${field}-value`;
+        const ws = createDesktopAppWorkspace(join(root, field), {
+          account: accountValue,
+          accountEntries: [{ [field]: accountValue }],
+        });
+        const built = testBuild({
+          policyPath: ws.policyPath,
+          stateRoot: ws.stateRoot,
+          opPath: ws.opDouble.path,
+          opSha256: ws.opDouble.sha256,
+          userHome: ws.userHome,
+          callerFolder: () => ws.callerFolder,
+        });
+        const scopeCheck = await runInProcess(
+          built.contract,
+          built.setup,
+        )(["check", "--json"]);
+        expect(scopeCheck).toMatchObject({
+          kind: "envelope",
+          exitCode: 0,
+          envelope: {
+            result: {
+              data: {
+                scopes: [{ scope: "desktop-scope", readiness: "ready" }],
+              },
+            },
+          },
+        });
+        const labelCheck = await runInProcess(
+          built.contract,
+          built.setup,
+        )(["check", "--label", "desktop-secret", "--json"]);
+        expect(labelCheck).toMatchObject({
+          kind: "envelope",
+          exitCode: 0,
+          envelope: {
+            result: { data: { label: "desktop-secret", readiness: "ready" } },
+          },
+        });
+      }
+
+      const unrelatedWs = createDesktopAppWorkspace(join(root, "unrelated"), {
+        account: "acct-only-in-unrelated-field",
+        accountEntries: [
+          {
+            unrelated_field: "acct-only-in-unrelated-field",
+            account_uuid: "other-uuid",
+          },
+        ],
+      });
+      const unrelatedBuilt = testBuild({
+        policyPath: unrelatedWs.policyPath,
+        stateRoot: unrelatedWs.stateRoot,
+        opPath: unrelatedWs.opDouble.path,
+        opSha256: unrelatedWs.opDouble.sha256,
+        userHome: unrelatedWs.userHome,
+        callerFolder: () => unrelatedWs.callerFolder,
+      });
+      const unrelatedCheck = await runInProcess(
+        unrelatedBuilt.contract,
+        unrelatedBuilt.setup,
+      )(["check", "--label", "desktop-secret", "--json"]);
+      expect(unrelatedCheck).toMatchObject({
+        kind: "envelope",
+        exitCode: 0,
+        envelope: {
+          result: {
+            data: { label: "desktop-secret", readiness: "unavailable" },
+          },
+        },
+      });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

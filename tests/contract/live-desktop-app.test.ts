@@ -233,7 +233,7 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
         assertLiveScopeCheck(
           runLiveCheck(shimPath, callerFolder, []),
           playgroundKey,
-          ["ready", "unavailable"],
+          ["ready"],
         );
 
         process.stderr.write(
@@ -246,7 +246,7 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
           ]),
           "playground-desktop-live",
           playgroundKey,
-          ["ready", "unavailable"],
+          ["ready"],
         );
 
         process.stderr.write(

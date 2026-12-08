@@ -13,6 +13,7 @@ import {
 } from "../support/credentials-fixtures.ts";
 import {
   assertDesktopCheckRecord,
+  assertDesktopReadRecord,
   createDesktopAppWorkspace,
   makeRandomFixtureAccount,
 } from "../support/desktop-app-fixtures.ts";
@@ -210,17 +211,22 @@ describe("spec 2 check 1: desktop-app refusals and planted faults", () => {
           errorPattern: "Disallowed op subcommand",
         },
         {
-          args: ["whoami"],
+          args: ["whoami", "--account", ws.account],
+          env: baseEnv,
+          errorPattern: "Disallowed op subcommand",
+        },
+        {
+          args: ["account", "list"],
           env: baseEnv,
           errorPattern: "Unexpected desktop-app check argv",
         },
         {
-          args: ["whoami", "--account", ws.account],
+          args: ["account", "list", "--format", "json"],
           env: { ...baseEnv, OP_CONNECT_HOST: "https://connect.example" },
           errorPattern: "OP_CONNECT_HOST",
         },
         {
-          args: ["whoami", "--account", ws.account],
+          args: ["account", "list", "--format", "json"],
           env: { ...baseEnv, OP_SERVICE_ACCOUNT_TOKEN: "ops_leaked" },
           errorPattern: "OP_SERVICE_ACCOUNT_TOKEN",
         },
@@ -259,10 +265,58 @@ describe("spec 2 check 1: desktop-app refusals and planted faults", () => {
         expect(records).toHaveLength(1);
         expect(() => {
           if (records[0] !== undefined) {
-            assertDesktopCheckRecord(records[0], ws.account, ws.userHome);
+            assertDesktopCheckRecord(records[0], ws.userHome);
           }
         }).toThrow(planted.errorPattern);
       }
+
+      rmSync(ws.recordFile, { force: true });
+      const droppedAccountBuilt = testBuild({
+        policyPath: ws.policyPath,
+        stateRoot: ws.stateRoot,
+        opPath: ws.opDouble.path,
+        opSha256: ws.opDouble.sha256,
+        userHome: ws.userHome,
+        callerFolder: () => ws.callerFolder,
+        overrideDesktopAppAdapter: (base) => ({
+          ...base,
+          readSecret: async (ref, _scope, programs) => {
+            await programs.inspect({
+              executable: boundary.path(ws.opDouble.path),
+              args: ["read", ref.value],
+              workingFolder: boundary.path("/"),
+              environment: baseEnv,
+              timeoutMilliseconds: 5_000,
+              outputLimitBytes: 16_384,
+              shutdownMilliseconds: 1_000,
+            });
+            return { kind: "unavailable", reason: "planted-dropped-account" };
+          },
+        }),
+      });
+      await runInProcess(
+        droppedAccountBuilt.contract,
+        droppedAccountBuilt.setup,
+      )([
+        "exec",
+        "--label",
+        "desktop-secret",
+        "--program",
+        ws.childPath,
+        "--json",
+      ]);
+      const droppedAccountRecords = readOpRecords(ws.recordFile);
+      expect(droppedAccountRecords).toHaveLength(1);
+      expect(() => {
+        if (droppedAccountRecords[0] !== undefined) {
+          assertDesktopReadRecord(
+            droppedAccountRecords[0],
+            ws.account,
+            ws.opRef,
+            ws.userHome,
+          );
+        }
+      }).toThrow("Unexpected desktop-app read argv");
 
       const emptyWs = createDesktopAppWorkspace(join(root, "empty"), {
         opMode: "empty",

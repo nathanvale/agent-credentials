@@ -21,6 +21,35 @@ import {
   runOp,
 } from "./one-password-cli.ts";
 
+const accountMatchFields = new Set([
+  "account_uuid",
+  "user_uuid",
+  "shorthand",
+  "url",
+  "email",
+]);
+
+function hasDesktopAccountMatch(
+  stdout: string,
+  expectedAccount: string,
+): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(parsed)) return false;
+  return parsed.some((entry: unknown) => {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry))
+      return false;
+    return Object.entries(entry).some(
+      ([field, value]) =>
+        accountMatchFields.has(field) && value === expectedAccount,
+    );
+  });
+}
+
 export function buildDesktopAppAdapter(settings: {
   readonly opPath: AbsolutePath;
   readonly opVerifier: OpVerifier;
@@ -36,14 +65,15 @@ export function buildDesktopAppAdapter(settings: {
   ): Promise<ScopeReadiness> => {
     const ran = await runOp({
       opPath: settings.opPath,
-      args: ["whoami", "--account", account.value],
+      args: ["account", "list", "--format", "json"],
       environment,
       programs,
       timeoutMilliseconds: timing.timeoutMilliseconds,
       shutdownMilliseconds: timing.shutdownMilliseconds,
     });
-    if (!ran.ok) return { kind: "unavailable", reason: ran.reason };
-    if (ran.result.exitCode !== 0)
+    if (!ran.ok || ran.result.exitCode !== 0)
+      return { kind: "unavailable", reason: "op-desktop-unavailable" };
+    if (!hasDesktopAccountMatch(ran.result.stdout, account.value))
       return { kind: "unavailable", reason: "op-desktop-unavailable" };
     return { kind: "ready" };
   };
