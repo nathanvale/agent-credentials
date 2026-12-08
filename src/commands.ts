@@ -23,15 +23,20 @@ export type CredentialsCli = {
   readonly state: ReturnType<typeof stateAddon>;
 };
 
-export function credentialsCli(settings: BuildSettings): CredentialsCli {
+export function credentialsCli(
+  settings: BuildSettings,
+  policyOverrides?: {
+    readonly match?: CredentialPolicySeam["match"];
+  },
+): CredentialsCli {
   const state = stateAddon({
     root: settings.stateRoot.value,
     report: pendingCommandName,
   });
   const policySeam: CredentialPolicySeam = {
     read: (policyPath) =>
-      readCredentialPolicy(policyPath, settings.adapters, settings.host.uid),
-    match: matchAccessRule,
+      readCredentialPolicy(policyPath, settings.adapters, settings.host),
+    match: policyOverrides?.match ?? matchAccessRule,
   };
   const check = buildCheckCommand(settings, policySeam);
   const exec = buildExecCommand(settings, policySeam, state);

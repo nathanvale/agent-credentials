@@ -2,17 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
-import { buildInMemoryTestAdapter } from "../../src/adapters/in-memory-test-adapter.ts";
 import { testBuild } from "../../src/builds/test.ts";
-import {
-  matchAccessRule,
-  readCredentialPolicy,
-} from "../../src/policy/credential-policy.ts";
-import { buildHostSeam } from "../../src/shared/host-seam.ts";
-import {
-  readAbsolutePath,
-  readSecretLabel,
-} from "../../src/shared/secret-references.ts";
 import {
   makeFixtureId,
   makeFixtureOpReference,
@@ -23,6 +13,39 @@ import {
   writePolicyFile,
 } from "../support/credentials-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
+
+async function assertExecRefusedUnapproved(
+  built: ReturnType<typeof testBuild>,
+  argv: readonly string[],
+): Promise<void> {
+  const result = await runInProcess(built.contract, built.setup)(argv);
+  if (
+    result.kind !== "envelope" ||
+    result.exitCode !== 3 ||
+    result.envelope.result.commandIdentity !== "credentials.exec" ||
+    result.envelope.result.causeCode !== "DOMAIN_CREDENTIALS_UNAPPROVED"
+  ) {
+    const detail =
+      result.kind === "envelope"
+        ? `exit ${String(result.exitCode)}`
+        : result.kind;
+    throw new Error(
+      `Expected DOMAIN_CREDENTIALS_UNAPPROVED refusal, got ${detail}.`,
+    );
+  }
+  expect(JSON.stringify(result)).toContain("obtain-approval");
+}
+
+async function captureFailureMessage(
+  work: () => Promise<void>,
+): Promise<string | undefined> {
+  try {
+    await work();
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
 
 describe("credentials exec refusal contracts (spec check 2)", () => {
   test("spec check 2: unknown label, swapped rule/program, /bin/cat, mutated args, and malformed labels return DOMAIN_CREDENTIALS_UNAPPROVED with obtain-approval and zero adapter calls", async () => {
@@ -192,18 +215,7 @@ describe("credentials exec refusal contracts (spec check 2)", () => {
       ];
 
       for (const argv of refusalInvocations) {
-        const result = await runInProcess(built.contract, built.setup)(argv);
-        expect(result).toMatchObject({
-          kind: "envelope",
-          exitCode: 3,
-          envelope: {
-            result: {
-              commandIdentity: "credentials.exec",
-              causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
-            },
-          },
-        });
-        expect(JSON.stringify(result)).toContain("obtain-approval");
+        await assertExecRefusedUnapproved(built, argv);
       }
 
       expect(readOpRecords(recordFile)).toEqual([]);
@@ -213,30 +225,47 @@ describe("credentials exec refusal contracts (spec check 2)", () => {
     }
   });
 
-  test("spec check 2 NC: planted label-and-program-only matcher fails the argument-order guard while real matchAccessRule refuses", () => {
+  test("spec check 2 NC: planted label-and-program-only matcher run through credentials exec fails Check 2 refusal assertions on extra, missing, changed, and swapped args", async () => {
     const root = testFolder("ac4-check2-nc-");
     try {
       const userHome = join(root, "home");
       const workingFolder = join(root, "work");
+      const stateRoot = join(root, "state");
       mkdirSync(userHome, { recursive: true, mode: 0o700 });
       mkdirSync(workingFolder, { recursive: true, mode: 0o700 });
+
+      const tokenPath = join(root, "sa-token");
+      writeFileSync(tokenPath, "tok-check2-nc\n", { mode: 0o600 });
+      const recordFile = join(root, "op-nc-record.jsonl");
+      const opDouble = writeOpDouble(root, {
+        recordFile,
+        secretValue: "secret-nc-check2",
+      });
       const childPath = writeFixtureChild(root, {
-        secretSha256: sha256Hex("unused"),
+        secretSha256: sha256Hex("secret-nc-check2"),
         args: ["--one", "two"],
         workingFolder,
         home: userHome,
       });
+      const vaultId = makeFixtureId("a");
+      const opRef = makeFixtureOpReference("a", "b", "credential");
       const policyPath = writePolicyFile(
         join(root, "policy-dir"),
         "policy.json",
         {
-          scopes: { "mem-scope": { adapter: "in-memory-test" } },
+          scopes: {
+            "op-scope": {
+              adapter: "service-account",
+              vaultId,
+              tokenSource: { kind: "host-secret-file", path: tokenPath },
+            },
+          },
           rules: [
             {
               label: "rule-a",
               name: "Rule A",
-              scope: "mem-scope",
-              reference: "memory://mem-scope/item-a",
+              scope: "op-scope",
+              reference: opRef,
               program: childPath,
               args: ["--one", "two"],
               cwd: workingFolder,
@@ -244,38 +273,92 @@ describe("credentials exec refusal contracts (spec check 2)", () => {
           ],
         },
       );
-      const absolutePolicy = readAbsolutePath(policyPath);
-      const label = readSecretLabel("rule-a");
-      expect(absolutePolicy).toBeDefined();
-      expect(label).toBeDefined();
-      if (absolutePolicy === undefined || label === undefined) return;
 
-      const adapter = buildInMemoryTestAdapter(new Map());
-      const loaded = readCredentialPolicy(
-        absolutePolicy,
-        new Map([[adapter.name, adapter]]),
-        buildHostSeam().uid,
-      );
-      expect(loaded.ok).toBe(true);
-      if (!loaded.ok) return;
+      const mutatedArgInvocations: readonly (readonly string[])[] = [
+        [
+          "exec",
+          "--label",
+          "rule-a",
+          "--program",
+          childPath,
+          "--arg",
+          "--one",
+          "--arg",
+          "two",
+          "--arg",
+          "extra",
+          "--json",
+        ],
+        [
+          "exec",
+          "--label",
+          "rule-a",
+          "--program",
+          childPath,
+          "--arg",
+          "--one",
+          "--json",
+        ],
+        [
+          "exec",
+          "--label",
+          "rule-a",
+          "--program",
+          childPath,
+          "--arg",
+          "--one",
+          "--arg",
+          "changed",
+          "--json",
+        ],
+        [
+          "exec",
+          "--label",
+          "rule-a",
+          "--program",
+          childPath,
+          "--arg",
+          "two",
+          "--arg",
+          "--one",
+          "--json",
+        ],
+      ];
 
-      const plantedMatcher = (
-        candidateLabel: string,
-        candidateProgram: string,
-      ): boolean =>
-        loaded.policy.rules.some(
-          (rule) =>
-            rule.label.value === candidateLabel &&
-            rule.program.value === candidateProgram,
+      const realBuilt = testBuild({
+        policyPath,
+        stateRoot,
+        opPath: opDouble.path,
+        opSha256: opDouble.sha256,
+        userHome,
+      });
+      for (const argv of mutatedArgInvocations) {
+        await assertExecRefusedUnapproved(realBuilt, argv);
+      }
+      expect(readOpRecords(recordFile)).toEqual([]);
+
+      const plantedBuilt = testBuild({
+        policyPath,
+        stateRoot,
+        opPath: opDouble.path,
+        opSha256: opDouble.sha256,
+        userHome,
+        matchAccessRule: (policy, label, program) =>
+          policy.rules.find(
+            (rule) =>
+              rule.label.value === label.value &&
+              rule.program.value === program,
+          ),
+      });
+      for (const argv of mutatedArgInvocations) {
+        const failure = await captureFailureMessage(() =>
+          assertExecRefusedUnapproved(plantedBuilt, argv),
         );
-
-      expect(plantedMatcher("rule-a", childPath)).toBe(true);
-      expect(
-        matchAccessRule(loaded.policy, label, childPath, ["two", "--one"]),
-      ).toBeUndefined();
-      expect(
-        matchAccessRule(loaded.policy, label, childPath, ["--one", "two"]),
-      ).toBeDefined();
+        expect(failure).toContain("DOMAIN_CREDENTIALS_UNAPPROVED");
+      }
+      expect(readOpRecords(recordFile)).toHaveLength(
+        mutatedArgInvocations.length,
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

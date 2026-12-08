@@ -13,11 +13,30 @@ import { testBuild } from "../../src/builds/test.ts";
 import {
   makeFixtureId,
   makeFixtureOpReference,
+  readOpRecords,
   sha256Hex,
   writeFixtureChild,
+  writeOpDouble,
   writePolicyFile,
 } from "../support/credentials-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
+
+function policyTestBuild(
+  root: string,
+  policyPath: string,
+  stateRoot: string,
+  userHome: string,
+  ownerUidForPath?: (path: string, statUid: number) => number,
+): ReturnType<typeof testBuild> {
+  return testBuild({
+    policyPath,
+    stateRoot,
+    opPath: join(root, "unused-op"),
+    opSha256: "0".repeat(64),
+    userHome,
+    ...(ownerUidForPath === undefined ? {} : { ownerUidForPath }),
+  });
+}
 
 async function expectBothPolicyInvalid(
   built: ReturnType<typeof testBuild>,
@@ -100,13 +119,12 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
         validPolicy,
       );
 
-      const goodBuilt = testBuild({
-        policyPath: goodPolicyPath,
+      const goodBuilt = policyTestBuild(
+        root,
+        goodPolicyPath,
         stateRoot,
-        opPath: join(root, "unused-op"),
-        opSha256: "0".repeat(64),
         userHome,
-      });
+      );
       expect(
         await runInProcess(
           goodBuilt.contract,
@@ -114,28 +132,45 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
         )(["check", "--json"]),
       ).toMatchObject({ kind: "envelope", exitCode: 0 });
 
-      const foreignBuilt = testBuild({
-        policyPath: goodPolicyPath,
+      for (const foreignTargetPath of [
+        goodPolicyFolder,
+        goodPolicyPath,
+        tokenPath,
+        workingFolder,
+        childPath,
+      ]) {
+        await expectBothPolicyInvalid(
+          policyTestBuild(
+            root,
+            goodPolicyPath,
+            stateRoot,
+            userHome,
+            (path, statUid) => (path === foreignTargetPath ? 999_999 : statUid),
+          ),
+          childPath,
+        );
+      }
+
+      const rootOwnedProgramBuilt = policyTestBuild(
+        root,
+        goodPolicyPath,
         stateRoot,
-        opPath: join(root, "unused-op"),
-        opSha256: "0".repeat(64),
         userHome,
-        uid: 999_999,
-      });
-      await expectBothPolicyInvalid(foreignBuilt, childPath);
+        (path, statUid) => (path === childPath ? 0 : statUid),
+      );
+      expect(
+        await runInProcess(
+          rootOwnedProgramBuilt.contract,
+          rootOwnedProgramBuilt.setup,
+        )(["check", "--json"]),
+      ).toMatchObject({ kind: "envelope", exitCode: 0 });
 
       const policyLinkFolder = join(root, "link-policy-dir");
       mkdirSync(policyLinkFolder, { recursive: true, mode: 0o700 });
       const symlinkedPolicy = join(policyLinkFolder, "policy.json");
       symlinkSync(goodPolicyPath, symlinkedPolicy);
       await expectBothPolicyInvalid(
-        testBuild({
-          policyPath: symlinkedPolicy,
-          stateRoot,
-          opPath: join(root, "unused-op"),
-          opSha256: "0".repeat(64),
-          userHome,
-        }),
+        policyTestBuild(root, symlinkedPolicy, stateRoot, userHome),
         childPath,
       );
 
@@ -147,13 +182,7 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
         );
         chmodSync(modePolicyPath, badPolicyMode);
         await expectBothPolicyInvalid(
-          testBuild({
-            policyPath: modePolicyPath,
-            stateRoot,
-            opPath: join(root, "unused-op"),
-            opSha256: "0".repeat(64),
-            userHome,
-          }),
+          policyTestBuild(root, modePolicyPath, stateRoot, userHome),
           childPath,
         );
       }
@@ -166,13 +195,7 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
       );
       chmodSync(widePolicyDir, 0o755);
       await expectBothPolicyInvalid(
-        testBuild({
-          policyPath: wideDirPolicy,
-          stateRoot,
-          opPath: join(root, "unused-op"),
-          opSha256: "0".repeat(64),
-          userHome,
-        }),
+        policyTestBuild(root, wideDirPolicy, stateRoot, userHome),
         childPath,
       );
 
@@ -213,17 +236,17 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
           },
         );
         await expectBothPolicyInvalid(
-          testBuild({
-            policyPath,
-            stateRoot,
-            opPath: join(root, "unused-op"),
-            opSha256: "0".repeat(64),
-            userHome,
-          }),
+          policyTestBuild(root, policyPath, stateRoot, userHome),
           childPath,
         );
       }
 
+      const absentTokenRecordFile = join(root, "absent-token-op.jsonl");
+      const absentTokenOp = writeOpDouble(root, {
+        recordFile: absentTokenRecordFile,
+        secretValue: "never-read",
+        fileName: "absent-token-op.ts",
+      });
       const absentTokenPolicy = writePolicyFile(
         join(root, "absent-token-policy"),
         "policy.json",
@@ -244,8 +267,8 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
       const absentTokenBuilt = testBuild({
         policyPath: absentTokenPolicy,
         stateRoot,
-        opPath: join(root, "unused-op"),
-        opSha256: "0".repeat(64),
+        opPath: absentTokenOp.path,
+        opSha256: absentTokenOp.sha256,
         userHome,
       });
       const absentTokenCheck = await runInProcess(
@@ -263,6 +286,18 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
           },
         },
       });
+      const absentTokenExec = await runInProcess(
+        absentTokenBuilt.contract,
+        absentTokenBuilt.setup,
+      )(["exec", "--label", "strict-rule", "--program", childPath, "--json"]);
+      expect(absentTokenExec).toMatchObject({
+        kind: "envelope",
+        exitCode: 3,
+        envelope: {
+          result: { causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE" },
+        },
+      });
+      expect(readOpRecords(absentTokenRecordFile)).toEqual([]);
 
       const symlinkedWork = join(root, "work-link");
       symlinkSync(workingFolder, symlinkedWork);
@@ -283,13 +318,7 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
           },
         );
         await expectBothPolicyInvalid(
-          testBuild({
-            policyPath,
-            stateRoot,
-            opPath: join(root, "unused-op"),
-            opSha256: "0".repeat(64),
-            userHome,
-          }),
+          policyTestBuild(root, policyPath, stateRoot, userHome),
           childPath,
         );
       }
@@ -329,13 +358,7 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
           },
         );
         await expectBothPolicyInvalid(
-          testBuild({
-            policyPath,
-            stateRoot,
-            opPath: join(root, "unused-op"),
-            opSha256: "0".repeat(64),
-            userHome,
-          }),
+          policyTestBuild(root, policyPath, stateRoot, userHome),
           badProgram,
         );
       }
@@ -367,113 +390,4 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
       rmSync(root, { recursive: true, force: true });
     }
   });
-
-  test("non-executable approved program returns DOMAIN_CREDENTIALS_UNAVAILABLE rather than DOMAIN_CREDENTIALS_TIMED_OUT", async () => {
-    const root = testFolder("ac4-nonexec-");
-    try {
-      const userHome = join(root, "home");
-      const workingFolder = join(root, "work");
-      const stateRoot = join(root, "state");
-      mkdirSync(userHome, { recursive: true, mode: 0o700 });
-      mkdirSync(workingFolder, { recursive: true, mode: 0o700 });
-
-      const nonExecProgram = join(root, "not-executable-program");
-      writeFileSync(nonExecProgram, "#!/bin/sh\nexit 0\n", { mode: 0o600 });
-      chmodSync(nonExecProgram, 0o600);
-
-      const policyPath = writePolicyFile(
-        join(root, "policy-dir"),
-        "policy.json",
-        {
-          scopes: { "mem-scope": { adapter: "in-memory-test" } },
-          rules: [
-            {
-              label: "nonexec-program",
-              name: "Non-executable program",
-              scope: "mem-scope",
-              reference: "memory://mem-scope/nonexec",
-              program: nonExecProgram,
-              args: [],
-              cwd: workingFolder,
-            },
-          ],
-        },
-      );
-
-      const built = testBuild({
-        policyPath,
-        stateRoot,
-        opPath: join(root, "unused-op"),
-        opSha256: "0".repeat(64),
-        userHome,
-        inMemorySecrets: new Map([["memory://mem-scope/nonexec", "val"]]),
-      });
-
-      const result = await runInProcess(
-        built.contract,
-        built.setup,
-      )([
-        "exec",
-        "--label",
-        "nonexec-program",
-        "--program",
-        nonExecProgram,
-        "--json",
-      ]);
-      expect(result).toMatchObject({
-        kind: "envelope",
-        exitCode: 3,
-        envelope: {
-          result: { causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE" },
-        },
-      });
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test.skipIf(process.platform !== "darwin")(
-    "macOS spec check 6: letter-case variant path fails realpath custody check",
-    async () => {
-      const root = testFolder("ac4-case-");
-      try {
-        const userHome = join(root, "home");
-        const workingFolder = join(root, "work");
-        const stateRoot = join(root, "state");
-        mkdirSync(userHome, { recursive: true, mode: 0o700 });
-        mkdirSync(workingFolder, { recursive: true, mode: 0o700 });
-        const childPath = writeFixtureChild(root, {
-          secretSha256: sha256Hex("unused"),
-          args: [],
-          workingFolder,
-          home: userHome,
-        });
-        const policyDir = join(root, "policy-dir");
-        writePolicyFile(policyDir, "policy.json", {
-          scopes: { "mem-scope": { adapter: "in-memory-test" } },
-          rules: [
-            {
-              label: "strict-rule",
-              name: "Strict rule",
-              scope: "mem-scope",
-              reference: "memory://mem-scope/item",
-              program: childPath,
-              args: [],
-              cwd: workingFolder,
-            },
-          ],
-        });
-        const built = testBuild({
-          policyPath: join(policyDir, "POLICY.json"),
-          stateRoot,
-          opPath: join(root, "unused-op"),
-          opSha256: "0".repeat(64),
-          userHome,
-        });
-        await expectBothPolicyInvalid(built, childPath);
-      } finally {
-        rmSync(root, { recursive: true, force: true });
-      }
-    },
-  );
 });

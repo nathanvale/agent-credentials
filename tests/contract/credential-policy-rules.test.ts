@@ -4,7 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { testBuild } from "../../src/builds/test.ts";
-import { readOnePasswordSecretReference } from "../../src/shared/secret-references.ts";
+import { readSecretReference } from "../../src/shared/secret-references.ts";
 import {
   makeFixtureId,
   makeFixtureOpReference,
@@ -22,24 +22,48 @@ async function expectBothPolicyInvalid(
     built.contract,
     built.setup,
   )(["check", "--json"]);
-  expect(checkResult).toMatchObject({
-    kind: "envelope",
-    exitCode: 3,
-    envelope: {
-      result: { causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID" },
-    },
-  });
+  if (
+    checkResult.kind !== "envelope" ||
+    checkResult.exitCode !== 3 ||
+    checkResult.envelope.result.causeCode !==
+      "DOMAIN_CREDENTIALS_POLICY_INVALID"
+  ) {
+    const detail =
+      checkResult.kind === "envelope"
+        ? `exit ${String(checkResult.exitCode)}`
+        : checkResult.kind;
+    throw new Error(
+      `Expected check DOMAIN_CREDENTIALS_POLICY_INVALID refusal, got ${detail}.`,
+    );
+  }
   const execResult = await runInProcess(
     built.contract,
     built.setup,
   )(["exec", "--label", "strict-rule", "--program", programPath, "--json"]);
-  expect(execResult).toMatchObject({
-    kind: "envelope",
-    exitCode: 3,
-    envelope: {
-      result: { causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID" },
-    },
-  });
+  if (
+    execResult.kind !== "envelope" ||
+    execResult.exitCode !== 3 ||
+    execResult.envelope.result.causeCode !== "DOMAIN_CREDENTIALS_POLICY_INVALID"
+  ) {
+    const detail =
+      execResult.kind === "envelope"
+        ? `exit ${String(execResult.exitCode)}`
+        : execResult.kind;
+    throw new Error(
+      `Expected exec DOMAIN_CREDENTIALS_POLICY_INVALID refusal, got ${detail}.`,
+    );
+  }
+}
+
+async function captureFailureMessage(
+  work: () => Promise<void>,
+): Promise<string | undefined> {
+  try {
+    await work();
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
 describe("credential policy rule and reference validation (spec check 6)", () => {
@@ -130,6 +154,9 @@ describe("credential policy rule and reference validation (spec check 6)", () =>
         `op://${vaultId}/${itemId}/`,
         `op://${vaultId}//credential`,
         `op://${vaultId}/${itemId}/bad\x01field`,
+        `op://${vaultId}/${itemId}/f1,label=other`,
+        `op://${vaultId}/${itemId}/f1,other`,
+        `op://${vaultId}/${itemId}/f1=other`,
       ];
 
       const invalidPolicies: readonly Record<string, unknown>[] = [
@@ -223,21 +250,120 @@ describe("credential policy rule and reference validation (spec check 6)", () =>
     }
   });
 
-  test("spec check 6 NC: planted validator accepting vault or item name diverges from real readOnePasswordSecretReference guard", () => {
-    const vaultId = makeFixtureId("a");
-    const itemId = makeFixtureId("b");
-    const vaultByName = `op://MyVault/${itemId}/credential`;
-    const itemByName = `op://${vaultId}/MyItem/credential`;
+  test("spec check 6 NC: planted adapters accepting vault-name or item-name references run through testBuild fail Check 6 policy-invalid assertions", async () => {
+    const root = testFolder("ac4-check6-nc-");
+    try {
+      const userHome = join(root, "home");
+      const workingFolder = join(root, "work");
+      const stateRoot = join(root, "state");
+      mkdirSync(userHome, { recursive: true, mode: 0o700 });
+      mkdirSync(workingFolder, { recursive: true, mode: 0o700 });
 
-    expect(readOnePasswordSecretReference(vaultByName)).toBeUndefined();
-    expect(readOnePasswordSecretReference(itemByName)).toBeUndefined();
+      const tokenPath = join(root, "sa-token");
+      writeFileSync(tokenPath, "tok-check6-nc\n", { mode: 0o600 });
+      const childPath = writeFixtureChild(root, {
+        secretSha256: sha256Hex("unused"),
+        args: [],
+        workingFolder,
+        home: userHome,
+      });
 
-    const plantedVaultNameValidator = (raw: string): boolean =>
-      /^op:\/\/[^/]+\/[a-z2-7]{26}\/[^/]+$/.test(raw);
-    const plantedItemNameValidator = (raw: string): boolean =>
-      /^op:\/\/[a-z2-7]{26}\/[^/]+\/[^/]+$/.test(raw);
+      const vaultId = makeFixtureId("a");
+      const itemId = makeFixtureId("b");
+      const vaultByName = `op://MyVault/${itemId}/credential`;
+      const itemByName = `op://${vaultId}/MyItem/credential`;
 
-    expect(plantedVaultNameValidator(vaultByName)).toBe(true);
-    expect(plantedItemNameValidator(itemByName)).toBe(true);
+      const baseScope = {
+        adapter: "service-account",
+        vaultId,
+        tokenSource: { kind: "host-secret-file", path: tokenPath },
+      };
+      const baseRule = {
+        label: "strict-rule",
+        name: "Strict rule",
+        scope: "fixture-scope",
+        program: childPath,
+        args: [],
+        cwd: workingFolder,
+      };
+
+      const vaultNamePolicyPath = writePolicyFile(
+        join(root, "vault-name-policy"),
+        "policy.json",
+        {
+          scopes: { "fixture-scope": baseScope },
+          rules: [{ ...baseRule, reference: vaultByName }],
+        },
+      );
+      const itemNamePolicyPath = writePolicyFile(
+        join(root, "item-name-policy"),
+        "policy.json",
+        {
+          scopes: { "fixture-scope": baseScope },
+          rules: [{ ...baseRule, reference: itemByName }],
+        },
+      );
+
+      await expectBothPolicyInvalid(
+        testBuild({
+          policyPath: vaultNamePolicyPath,
+          stateRoot,
+          opPath: join(root, "unused-op"),
+          opSha256: "0".repeat(64),
+          userHome,
+        }),
+        childPath,
+      );
+      await expectBothPolicyInvalid(
+        testBuild({
+          policyPath: itemNamePolicyPath,
+          stateRoot,
+          opPath: join(root, "unused-op"),
+          opSha256: "0".repeat(64),
+          userHome,
+        }),
+        childPath,
+      );
+
+      const plantedVaultBuilt = testBuild({
+        policyPath: vaultNamePolicyPath,
+        stateRoot,
+        opPath: join(root, "unused-op"),
+        opSha256: "0".repeat(64),
+        userHome,
+        overrideServiceAccountAdapter: (base) => ({
+          ...base,
+          validateSecretReference: (reference) =>
+            /^op:\/\/[^/]+\/[a-z2-7]{26}\/[^/]+$/.test(reference)
+              ? readSecretReference(reference)
+              : undefined,
+        }),
+      });
+      const vaultFailure = await captureFailureMessage(() =>
+        expectBothPolicyInvalid(plantedVaultBuilt, childPath),
+      );
+      expect(vaultFailure).toContain("DOMAIN_CREDENTIALS_POLICY_INVALID");
+
+      const plantedItemBuilt = testBuild({
+        policyPath: itemNamePolicyPath,
+        stateRoot,
+        opPath: join(root, "unused-op"),
+        opSha256: "0".repeat(64),
+        userHome,
+        overrideServiceAccountAdapter: (base) => ({
+          ...base,
+          validateSecretReference: (reference) =>
+            /^op:\/\/[a-z2-7]{26}\/[^/]+\/[^/]+$/.test(reference)
+              ? readSecretReference(reference)
+              : undefined,
+        }),
+      });
+      const itemFailure = await captureFailureMessage(() =>
+        expectBothPolicyInvalid(plantedItemBuilt, childPath),
+      );
+      expect(itemFailure).toContain("DOMAIN_CREDENTIALS_POLICY_INVALID");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

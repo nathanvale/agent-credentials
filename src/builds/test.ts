@@ -9,6 +9,7 @@ import type {
   CredentialAdapter,
   CredentialAdapterName,
 } from "../shared/credential-adapter.ts";
+import type { CredentialPolicySeam } from "../shared/credential-policy.ts";
 import { buildHostSeam, type HostSeam } from "../shared/host-seam.ts";
 import { requireAbsolutePath } from "../shared/secret-references.ts";
 import { runBuild } from "./launch-shim.ts";
@@ -25,10 +26,15 @@ type TestBuildSettings = {
   readonly opSha256: string;
   readonly userHome?: string;
   readonly uid?: number;
+  readonly ownerUidForPath?: (path: string, statUid: number) => number;
   readonly callerFolder?: () => string;
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly inMemorySecrets?: ReadonlyMap<string, string>;
   readonly onInMemoryRead?: () => void;
+  readonly matchAccessRule?: CredentialPolicySeam["match"];
+  readonly overrideServiceAccountAdapter?: (
+    base: CredentialAdapter,
+  ) => CredentialAdapter;
 };
 
 export function testBuild(settings: TestBuildSettings): CredentialsCli {
@@ -41,14 +47,19 @@ export function testBuild(settings: TestBuildSettings): CredentialsCli {
     callerFolder: settings.callerFolder ?? baseHost.callerFolder,
     environment: settings.environment ?? {},
     uid: settings.uid ?? baseHost.uid,
+    ownerUidForPath: settings.ownerUidForPath ?? baseHost.ownerUidForPath,
   };
   const opPath = requireAbsolutePath(settings.opPath, "opPath");
-  const serviceAccount = buildServiceAccountAdapter({
+  const baseServiceAccount = buildServiceAccountAdapter({
     opPath,
     opVerifier: buildSha256Verifier(settings.opSha256),
     userHome: host.userHome,
     hostUid: host.uid,
   });
+  const serviceAccount =
+    settings.overrideServiceAccountAdapter === undefined
+      ? baseServiceAccount
+      : settings.overrideServiceAccountAdapter(baseServiceAccount);
   const inMemory = buildInMemoryTestAdapter(
     settings.inMemorySecrets ?? new Map(),
     settings.onInMemoryRead,
@@ -58,12 +69,17 @@ export function testBuild(settings: TestBuildSettings): CredentialsCli {
     [inMemory.name, inMemory],
   ]);
 
-  return credentialsCli({
-    policyPath: requireAbsolutePath(settings.policyPath, "policyPath"),
-    stateRoot: requireAbsolutePath(settings.stateRoot, "stateRoot"),
-    adapters,
-    host,
-  });
+  return credentialsCli(
+    {
+      policyPath: requireAbsolutePath(settings.policyPath, "policyPath"),
+      stateRoot: requireAbsolutePath(settings.stateRoot, "stateRoot"),
+      adapters,
+      host,
+    },
+    settings.matchAccessRule === undefined
+      ? undefined
+      : { match: settings.matchAccessRule },
+  );
 }
 
 function compiledTestSettings(): TestBuildSettings {

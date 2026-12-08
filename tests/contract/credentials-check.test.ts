@@ -15,6 +15,48 @@ import {
 } from "../support/credentials-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
 
+function hasPrefixedFlag(argv: readonly string[], flag: string): boolean {
+  return argv.some((arg) => arg === flag || arg.startsWith(`${flag}=`));
+}
+
+function assertSingleCheckOpRecordSafe(
+  rec: ReturnType<typeof readOpRecords>[number],
+  callerFolder?: string,
+): void {
+  if (rec.argv.includes("read")) {
+    throw new Error("Disallowed op read command during credentials check.");
+  }
+  const isAllowedGet =
+    (rec.argv[0] === "vault" || rec.argv[0] === "item") &&
+    rec.argv[1] === "get";
+  if (!isAllowedGet) {
+    throw new Error(
+      `Unexpected op subcommand during credentials check: ${rec.argv.join(" ")}.`,
+    );
+  }
+  if (rec.cwd !== "/" || rec.cwd === callerFolder) {
+    throw new Error(`Unexpected op cwd during credentials check: ${rec.cwd}.`);
+  }
+  if (hasPrefixedFlag(rec.argv, "--reveal")) {
+    throw new Error("Disallowed --reveal flag during credentials check.");
+  }
+  if (hasPrefixedFlag(rec.argv, "--format")) {
+    throw new Error("Disallowed --format flag during credentials check.");
+  }
+}
+
+function assertCheckOpRecordsSafe(
+  records: ReturnType<typeof readOpRecords>,
+  callerFolder?: string,
+): void {
+  if (records.length === 0) {
+    throw new Error("Expected at least one op check record.");
+  }
+  for (const rec of records) {
+    assertSingleCheckOpRecordSafe(rec, callerFolder);
+  }
+}
+
 describe("credentials check contract (spec check 3 and round 4 carried check)", () => {
   test("spec check 3: check and check --label report readiness including ruleless scope, run op from '/' with 4 vars, never call op read or --reveal or --format json, and write no case", async () => {
     const root = testFolder("ac4-check3-");
@@ -150,9 +192,8 @@ describe("credentials check contract (spec check 3 and round 4 carried check)", 
       expect(scopeRecords).toHaveLength(2);
       expect(scopeRecords[0]?.argv).toEqual(["vault", "get", vaultA]);
       expect(scopeRecords[1]?.argv).toEqual(["vault", "get", vaultB]);
+      assertCheckOpRecordsSafe(scopeRecords, callerFolder);
       for (const rec of scopeRecords) {
-        expect(rec.cwd).toBe("/");
-        expect(rec.cwd).not.toBe(callerFolder);
         expect(Object.keys(rec.env).sort()).toEqual([
           "HOME",
           "LANG",
@@ -160,9 +201,6 @@ describe("credentials check contract (spec check 3 and round 4 carried check)", 
           "PATH",
         ]);
         expect(rec.env.OP_SERVICE_ACCOUNT_TOKEN).toBe(tokenValue);
-        expect(rec.argv).not.toContain("read");
-        expect(rec.argv).not.toContain("--reveal");
-        expect(rec.argv).not.toContain("--format");
       }
 
       rmSync(recordFile, { force: true });
@@ -201,16 +239,13 @@ describe("credentials check contract (spec check 3 and round 4 carried check)", 
         "--fields",
         "label=credential",
       ]);
-      expect(labelRecords[0]?.cwd).toBe("/");
+      assertCheckOpRecordsSafe(labelRecords, callerFolder);
       expect(Object.keys(labelRecords[0]?.env ?? {}).sort()).toEqual([
         "HOME",
         "LANG",
         "OP_SERVICE_ACCOUNT_TOKEN",
         "PATH",
       ]);
-      expect(labelRecords[0]?.argv).not.toContain("read");
-      expect(labelRecords[0]?.argv).not.toContain("--reveal");
-      expect(labelRecords[0]?.argv).not.toContain("--format");
 
       const memMissing = await runInProcess(
         built.contract,
@@ -330,9 +365,7 @@ describe("credentials check contract (spec check 3 and round 4 carried check)", 
         exitCode: 0,
         envelope: {
           result: {
-            data: {
-              scopes: [{ scope: "scope-a", readiness: "unavailable" }],
-            },
+            data: { scopes: [{ scope: "scope-a", readiness: "unavailable" }] },
           },
         },
       });
@@ -345,16 +378,13 @@ describe("credentials check contract (spec check 3 and round 4 carried check)", 
         kind: "envelope",
         exitCode: 0,
         envelope: {
-          result: {
-            data: { label: "op-label", readiness: "unavailable" },
-          },
+          result: { data: { label: "op-label", readiness: "unavailable" } },
         },
       });
       expect(readOpRecords(recordFile)).toEqual([]);
 
-      const oversizedRecord = join(root, "op-oversized.jsonl");
       const oversizedOp = writeOpDouble(root, {
-        recordFile: oversizedRecord,
+        recordFile: join(root, "op-oversized.jsonl"),
         secretValue: "unused",
         mode: "oversized",
         fileName: "op-oversized.ts",
@@ -374,9 +404,7 @@ describe("credentials check contract (spec check 3 and round 4 carried check)", 
         kind: "envelope",
         exitCode: 0,
         envelope: {
-          result: {
-            data: { label: "op-label", readiness: "unavailable" },
-          },
+          result: { data: { label: "op-label", readiness: "unavailable" } },
         },
       });
     } finally {
@@ -384,34 +412,87 @@ describe("credentials check contract (spec check 3 and round 4 carried check)", 
     }
   });
 
-  test("spec check 3 & round 4 NCs: planted op-read checkReference and caller-folder spawn fail the op-double record assertions", () => {
+  test("spec check 3 NC: planted checkReference calling op read through credentials check --label fails Check 3 op-double record assertions", async () => {
     const root = testFolder("ac4-check3-nc-");
     try {
-      const callerFolder = join(root, "caller");
-      mkdirSync(callerFolder, { recursive: true, mode: 0o700 });
+      const userHome = join(root, "home");
+      const workingFolder = join(root, "work");
+      const stateRoot = join(root, "state");
+      mkdirSync(userHome, { recursive: true, mode: 0o700 });
+      mkdirSync(workingFolder, { recursive: true, mode: 0o700 });
+
+      const tokenPath = join(root, "sa-token");
+      writeFileSync(tokenPath, "tok-check3-nc\n", { mode: 0o600 });
       const recordFile = join(root, "nc-record.jsonl");
       const opDouble = writeOpDouble(root, {
         recordFile,
         secretValue: "nc-secret",
       });
-
-      const opRef = makeFixtureOpReference("a", "b", "credential");
-      Bun.spawnSync([opDouble.path, "read", opRef], {
-        cwd: callerFolder,
-        env: {
-          PATH: [join("/", "usr", "bin"), join("/", "bin")].join(":"),
-          LANG: "C",
-          HOME: root,
-          OP_SERVICE_ACCOUNT_TOKEN: "tok",
-        },
-        stdout: "pipe",
-        stderr: "pipe",
+      const childPath = writeFixtureChild(root, {
+        secretSha256: sha256Hex("unused"),
+        args: [],
+        workingFolder,
+        home: userHome,
       });
+
+      const vaultA = makeFixtureId("a");
+      const opRef = makeFixtureOpReference("a", "b", "credential");
+      const policyPath = writePolicyFile(
+        join(root, "policy-dir"),
+        "policy.json",
+        {
+          scopes: {
+            "scope-a": {
+              adapter: "service-account",
+              vaultId: vaultA,
+              tokenSource: { kind: "host-secret-file", path: tokenPath },
+            },
+          },
+          rules: [
+            {
+              label: "op-label",
+              name: "OP label",
+              scope: "scope-a",
+              reference: opRef,
+              program: childPath,
+              args: [],
+              cwd: workingFolder,
+            },
+          ],
+        },
+      );
+
+      const plantedBuilt = testBuild({
+        policyPath,
+        stateRoot,
+        opPath: opDouble.path,
+        opSha256: opDouble.sha256,
+        userHome,
+        overrideServiceAccountAdapter: (base) => ({
+          ...base,
+          checkReference: async (reference, scopeSettings, programs) => {
+            const read = await base.readSecret(
+              reference,
+              scopeSettings,
+              programs,
+            );
+            return read.kind === "secret" ? { kind: "ready" } : read;
+          },
+        }),
+      });
+
+      const result = await runInProcess(
+        plantedBuilt.contract,
+        plantedBuilt.setup,
+      )(["check", "--label", "op-label", "--json"]);
+      expect(result).toMatchObject({ kind: "envelope", exitCode: 0 });
 
       const records = readOpRecords(recordFile);
       expect(records).toHaveLength(1);
-      expect(records[0]?.argv[0]).toBe("read");
-      expect(records[0]?.cwd).not.toBe("/");
+      expect(records[0]?.argv).toEqual(["read", opRef]);
+      expect(() => assertCheckOpRecordsSafe(records)).toThrow(
+        "Disallowed op read command during credentials check.",
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

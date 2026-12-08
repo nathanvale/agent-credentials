@@ -212,7 +212,9 @@ export function readOnePasswordSecretReference(
     fieldRaw === undefined ||
     fieldRaw.length === 0 ||
     fieldRaw === "." ||
-    fieldRaw.includes("..")
+    fieldRaw.includes("..") ||
+    fieldRaw.includes(",") ||
+    fieldRaw.includes("=")
   )
     return undefined;
   const vaultId = readOnePasswordId(vaultRaw);

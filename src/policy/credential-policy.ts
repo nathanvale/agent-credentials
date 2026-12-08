@@ -20,6 +20,7 @@ import type {
   CredentialPolicyRead,
   SecretDelivery,
 } from "../shared/credential-policy.ts";
+import type { HostSeam } from "../shared/host-seam.ts";
 import {
   type AbsolutePath,
   readAbsolutePath,
@@ -97,14 +98,17 @@ function isExactRealpath(pathValue: string): boolean {
   }
 }
 
+type PolicyHostOwnership = Pick<HostSeam, "uid" | "ownerUidForPath">;
+
 function validatePolicyFolderCustody(
   policyFolder: string,
-  hostUid: number,
+  host: PolicyHostOwnership,
 ): boolean {
   try {
     const stat = lstatSync(policyFolder);
     if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
-    if (stat.uid !== hostUid || (stat.mode & 0o777) !== 0o700) return false;
+    const ownerUid = host.ownerUidForPath(policyFolder, stat.uid);
+    if (ownerUid !== host.uid || (stat.mode & 0o777) !== 0o700) return false;
     return isExactRealpath(policyFolder);
   } catch {
     return false;
@@ -113,7 +117,7 @@ function validatePolicyFolderCustody(
 
 function openPrivateOwnedFile(
   filePath: AbsolutePath,
-  hostUid: number,
+  host: PolicyHostOwnership,
   readText: boolean,
 ): { readonly ok: true; readonly text: string } | { readonly ok: false } {
   if (!isExactRealpath(filePath.value)) return { ok: false };
@@ -125,9 +129,10 @@ function openPrivateOwnedFile(
     try {
       const stat = fstatSync(fd);
       const mode = stat.mode & 0o777;
+      const ownerUid = host.ownerUidForPath(filePath.value, stat.uid);
       if (
         !stat.isFile() ||
-        stat.uid !== hostUid ||
+        ownerUid !== host.uid ||
         (mode !== 0o600 && mode !== 0o400)
       )
         return { ok: false };
@@ -145,7 +150,7 @@ function openPrivateOwnedFile(
 
 function validateTokenFileCustody(
   tokenPath: AbsolutePath,
-  hostUid: number,
+  host: PolicyHostOwnership,
 ): boolean {
   try {
     const preStat = lstatSync(tokenPath.value);
@@ -153,18 +158,19 @@ function validateTokenFileCustody(
   } catch (error) {
     return isErrorCode(error, "ENOENT");
   }
-  if (!openPrivateOwnedFile(tokenPath, hostUid, false).ok) return false;
+  if (!openPrivateOwnedFile(tokenPath, host, false).ok) return false;
   return !isInsideGitWorkTree(dirname(tokenPath.value));
 }
 
 function validateProgramCustody(
   program: AbsolutePath,
-  hostUid: number,
+  host: PolicyHostOwnership,
 ): boolean {
   try {
     const stat = lstatSync(program.value);
     if (!stat.isFile() || stat.isSymbolicLink()) return false;
-    if (stat.uid !== hostUid && stat.uid !== 0) return false;
+    const ownerUid = host.ownerUidForPath(program.value, stat.uid);
+    if (ownerUid !== host.uid && ownerUid !== 0) return false;
     if ((stat.mode & 0o022) !== 0) return false;
     if (!isExactRealpath(program.value)) return false;
     const parentStat = lstatSync(dirname(program.value));
@@ -178,12 +184,13 @@ function validateProgramCustody(
 
 function validateWorkingFolderCustody(
   workingFolder: AbsolutePath,
-  hostUid: number,
+  host: PolicyHostOwnership,
 ): boolean {
   try {
     const stat = lstatSync(workingFolder.value);
     if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
-    if (stat.uid !== hostUid || (stat.mode & 0o022) !== 0) return false;
+    const ownerUid = host.ownerUidForPath(workingFolder.value, stat.uid);
+    if (ownerUid !== host.uid || (stat.mode & 0o022) !== 0) return false;
     return isExactRealpath(workingFolder.value);
   } catch {
     return false;
@@ -197,7 +204,7 @@ function readAdapterName(value: unknown): CredentialAdapterName | undefined {
 
 function readTokenSource(
   value: unknown,
-  hostUid: number,
+  host: PolicyHostOwnership,
 ): TokenSource | undefined {
   const fields = asRecord(value);
   if (fields === undefined) return undefined;
@@ -218,7 +225,7 @@ function readTokenSource(
   if (kind === "host-secret-file") {
     if (!hasOnlyKeys(fields, hostFileTokenSourceKeys)) return undefined;
     const path = readAbsolutePath(fields.get("path"));
-    if (path === undefined || !validateTokenFileCustody(path, hostUid))
+    if (path === undefined || !validateTokenFileCustody(path, host))
       return undefined;
     return Object.freeze({ kind: "host-secret-file", path });
   }
@@ -229,7 +236,7 @@ function readScopeSettings(
   scopeKey: string,
   rawSettings: unknown,
   adapters: AdapterRegistry,
-  hostUid: number,
+  host: PolicyHostOwnership,
 ): SecretScopeSettings | undefined {
   const scope = readSecretScope(scopeKey);
   const settingsFields = asRecord(rawSettings);
@@ -242,10 +249,7 @@ function readScopeSettings(
   }
   if (!hasOnlyKeys(settingsFields, serviceAccountScopeKeys)) return undefined;
   const vaultId = readOnePasswordId(settingsFields.get("vaultId"));
-  const tokenSource = readTokenSource(
-    settingsFields.get("tokenSource"),
-    hostUid,
-  );
+  const tokenSource = readTokenSource(settingsFields.get("tokenSource"), host);
   if (vaultId === undefined || tokenSource === undefined) return undefined;
   return Object.freeze({ scope, adapter: adapterName, vaultId, tokenSource });
 }
@@ -253,18 +257,13 @@ function readScopeSettings(
 function readScopes(
   rawScopes: unknown,
   adapters: AdapterRegistry,
-  hostUid: number,
+  host: PolicyHostOwnership,
 ): ReadonlyMap<string, SecretScopeSettings> | undefined {
   const scopeEntries = asRecord(rawScopes);
   if (scopeEntries === undefined) return undefined;
   const parsed = new Map<string, SecretScopeSettings>();
   for (const [scopeKey, rawSettings] of scopeEntries) {
-    const settings = readScopeSettings(
-      scopeKey,
-      rawSettings,
-      adapters,
-      hostUid,
-    );
+    const settings = readScopeSettings(scopeKey, rawSettings, adapters, host);
     if (settings === undefined) return undefined;
     parsed.set(settings.scope.value, settings);
   }
@@ -304,7 +303,7 @@ function readSingleRule(
   rawRule: unknown,
   scopes: ReadonlyMap<string, SecretScopeSettings>,
   adapters: AdapterRegistry,
-  hostUid: number,
+  host: PolicyHostOwnership,
 ): AccessRule | undefined {
   const fields = asRecord(rawRule);
   if (fields === undefined || !hasOnlyKeys(fields, ruleKeys)) return undefined;
@@ -332,8 +331,8 @@ function readSingleRule(
     return undefined;
 
   if (
-    !validateProgramCustody(program, hostUid) ||
-    !validateWorkingFolderCustody(workingFolder, hostUid)
+    !validateProgramCustody(program, host) ||
+    !validateWorkingFolderCustody(workingFolder, host)
   )
     return undefined;
 
@@ -380,20 +379,20 @@ function readSingleRule(
 
 function readPolicyText(
   policyPath: AbsolutePath,
-  hostUid: number,
+  host: PolicyHostOwnership,
 ): string | undefined {
-  if (!validatePolicyFolderCustody(dirname(policyPath.value), hostUid))
+  if (!validatePolicyFolderCustody(dirname(policyPath.value), host))
     return undefined;
-  const opened = openPrivateOwnedFile(policyPath, hostUid, true);
+  const opened = openPrivateOwnedFile(policyPath, host, true);
   return opened.ok ? opened.text : undefined;
 }
 
 export function readCredentialPolicy(
   policyPath: AbsolutePath,
   adapters: AdapterRegistry,
-  hostUid: number,
+  host: PolicyHostOwnership,
 ): CredentialPolicyRead {
-  const text = readPolicyText(policyPath, hostUid);
+  const text = readPolicyText(policyPath, host);
   if (text === undefined) return { ok: false, reason: "policy-unreadable" };
 
   let parsedJson: unknown;
@@ -407,7 +406,7 @@ export function readCredentialPolicy(
   if (root === undefined || !hasOnlyKeys(root, rootKeys))
     return { ok: false, reason: "policy-shape-invalid" };
 
-  const scopes = readScopes(root.get("scopes"), adapters, hostUid);
+  const scopes = readScopes(root.get("scopes"), adapters, host);
   const rawRules = root.get("rules");
   if (scopes === undefined || !Array.isArray(rawRules))
     return { ok: false, reason: "policy-sections-invalid" };
@@ -415,7 +414,7 @@ export function readCredentialPolicy(
   const rules: AccessRule[] = [];
   const seenLabels = new Set<string>();
   for (const rawRule of rawRules) {
-    const rule = readSingleRule(rawRule, scopes, adapters, hostUid);
+    const rule = readSingleRule(rawRule, scopes, adapters, host);
     if (rule === undefined || seenLabels.has(rule.label.value))
       return { ok: false, reason: "policy-rule-invalid" };
     seenLabels.add(rule.label.value);

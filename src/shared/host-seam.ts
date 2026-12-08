@@ -12,6 +12,7 @@ export type HostSeam = {
   readonly callerFolder: () => string;
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly uid: number;
+  readonly ownerUidForPath: (path: string, statUid: number) => number;
 };
 
 export type BuildSettings = {
@@ -43,5 +44,6 @@ export function buildHostSeam(): HostSeam {
     callerFolder: () => process.cwd(),
     environment: process.env,
     uid: info.uid,
+    ownerUidForPath: (_path: string, statUid: number): number => statUid,
   };
 }

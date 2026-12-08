@@ -151,6 +151,35 @@ export async function matchExecRule(
   return { ok: true, rule, scopeSettings, adapter };
 }
 
+function prepareSecretDelivery(
+  delivery: AccessRule["delivery"],
+  userHome: BuildSettings["host"]["userHome"],
+  secretValue: string,
+): {
+  readonly stdinBytes: Uint8Array | undefined;
+  readonly childEnvironment: Readonly<Record<string, string>>;
+} {
+  switch (delivery.kind) {
+    case "stdin":
+      return {
+        stdinBytes: new TextEncoder().encode(secretValue),
+        childEnvironment: buildChildEnvironment(userHome),
+      };
+    case "env":
+      return {
+        stdinBytes: undefined,
+        childEnvironment: buildChildEnvironment(userHome, {
+          variable: delivery.variable,
+          value: secretValue,
+        }),
+      };
+    default: {
+      const unhandled: never = delivery;
+      throw new Error(`Unhandled secret delivery: ${String(unhandled)}`);
+    }
+  }
+}
+
 export async function runExecRule(
   settings: BuildSettings,
   state: StateAddonInstance,
@@ -213,19 +242,12 @@ export async function runExecRule(
           runState.failure = { kind: "unavailable" };
           return;
         case "secret": {
-          const delivery = prepared.rule.delivery;
           const secretValue = secretRead.secret.consume();
-          const stdinBytes =
-            delivery.kind === "stdin"
-              ? new TextEncoder().encode(secretValue)
-              : undefined;
-          const childEnvironment =
-            delivery.kind === "env"
-              ? buildChildEnvironment(settings.host.userHome, {
-                  variable: delivery.variable,
-                  value: secretValue,
-                })
-              : buildChildEnvironment(settings.host.userHome);
+          const { stdinBytes, childEnvironment } = prepareSecretDelivery(
+            prepared.rule.delivery,
+            settings.host.userHome,
+            secretValue,
+          );
           const launched = await transaction.record(
             "program.exec",
             (recorded) =>
