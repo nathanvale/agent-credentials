@@ -317,6 +317,27 @@ describe("check:1password-ids", () => {
     }
   });
 
+  test("fails with Repair: on regional 1Password web links (1password.eu and 1password.ca)", () => {
+    for (const domain of ["1password.eu", "1password.ca"]) {
+      const { root, base } = initRepoWithBase("id-check-weblink-regional-");
+      try {
+        const vaultId = makeDigitFreeId();
+        const itemId = makeGeneratedId(11);
+        const regionalLink = `https://start.${domain}/vaults/${vaultId}/allitems/${itemId}`;
+
+        writeFileSync(join(root, "regional-link.txt"), `${regionalLink}\n`);
+        git(root, "add", "regional-link.txt");
+        git(root, "commit", "-m", `feat: add ${domain} web link`);
+        const result = runIdCheck(["--repo", root, "--base", base]);
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr).toContain("regional-link.txt");
+        expect(result.stderr).toContain("Repair:");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
   test("ignores cwd .env BASE override when invoked with --no-install --env-file=/dev/null", () => {
     const { root } = initRepoWithBase("id-check-dotenv-isolation-");
     try {

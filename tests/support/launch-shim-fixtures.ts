@@ -35,7 +35,10 @@ type Check5Workspace = {
   readonly tokenValue: string;
   readonly secretValue: string;
   readonly fakeOpPath: string;
-  readonly fakePolicyPath: string;
+  readonly fakeDotfilesBinOpPath: string;
+  readonly fakeDotfilesOpPath: string;
+  readonly fakeHomePolicyPath: string;
+  readonly fakeXdgPolicyPath: string;
   readonly markers: LaunchShimMarkers;
   readonly plantedEnv: Readonly<Record<string, string>>;
 };
@@ -62,12 +65,6 @@ const stdinBytes = await new Response(Bun.stdin.stream()).bytes();
 const actualSha = createHash("sha256").update(stdinBytes).digest("hex");
 if (actualSha !== ${JSON.stringify(expected.secretSha256)}) process.exit(11);
 
-const envKeys = Object.keys(process.env).sort();
-if (JSON.stringify(envKeys) !== JSON.stringify(["HOME", "LANG", "PATH"])) process.exit(13);
-if (process.env.HOME !== ${JSON.stringify(expected.home)}) process.exit(13);
-if (process.env.LANG !== "C") process.exit(13);
-if (process.env.PATH !== ${JSON.stringify(expectedPath)}) process.exit(13);
-
 const hookRun = Bun.spawnSync(["./hook"], {
   cwd: process.cwd(),
   stdout: "pipe",
@@ -75,6 +72,12 @@ const hookRun = Bun.spawnSync(["./hook"], {
   timeout: 10_000,
 });
 if (hookRun.exitCode !== 0) process.exit(hookRun.exitCode);
+
+const envKeys = Object.keys(process.env).sort();
+if (JSON.stringify(envKeys) !== JSON.stringify(["HOME", "LANG", "PATH"])) process.exit(13);
+if (process.env.HOME !== ${JSON.stringify(expected.home)}) process.exit(13);
+if (process.env.LANG !== "C") process.exit(13);
+if (process.env.PATH !== ${JSON.stringify(expectedPath)}) process.exit(13);
 
 if (realpathSync(process.cwd()) !== realpathSync(${JSON.stringify(expected.workingFolder)})) {
   process.exit(14);
@@ -99,6 +102,7 @@ export function createCheck5Workspace(
   const fakeXdg = join(root, "fake-xdg");
   const fakeDotfiles = join(root, "fake-dotfiles");
 
+  const fakeDotfilesBin = join(fakeDotfiles, "bin");
   for (const folder of [
     callerFolder,
     workingFolder,
@@ -107,6 +111,7 @@ export function createCheck5Workspace(
     fakeHome,
     fakeXdg,
     fakeDotfiles,
+    fakeDotfilesBin,
   ]) {
     mkdirSync(folder, { recursive: true, mode: 0o700 });
   }
@@ -154,11 +159,13 @@ export function createCheck5Workspace(
     `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(markers.bunOptions)}, "bun-options");\n`,
   );
 
+  const fakeOpScript = `#!${shPath}\n${touchPath} '${markers.fakeOp}'\nprintf 'planted-secret\\n'\n`;
   const fakeOpPath = join(fakeBin, "op");
-  writeExecutable(
-    fakeOpPath,
-    `#!${shPath}\n${touchPath} '${markers.fakeOp}'\nprintf 'planted-secret\\n'\n`,
-  );
+  const fakeDotfilesBinOpPath = join(fakeDotfilesBin, "op");
+  const fakeDotfilesOpPath = join(fakeDotfiles, "op");
+  writeExecutable(fakeOpPath, fakeOpScript);
+  writeExecutable(fakeDotfilesBinOpPath, fakeOpScript);
+  writeExecutable(fakeDotfilesOpPath, fakeOpScript);
 
   const tokenValue = "ops_check5_real_token_value";
   const tokenPath = join(root, "sa-token");
@@ -198,10 +205,25 @@ export function createCheck5Workspace(
     ],
   });
 
-  const fakePolicyPath = writePolicyFile(
-    join(fakeXdg, "agent-credentials"),
+  const fakePolicy = {
+    scopes: {
+      "fixture-scope": {
+        adapter: "service-account",
+        vaultId: makeFixtureId("a"),
+        tokenSource: { kind: "host-secret-file", path: tokenPath },
+      },
+    },
+    rules: [],
+  };
+  const fakeHomePolicyPath = writePolicyFile(
+    join(fakeHome, ".config", "my-agent-dojo", "agent-credentials"),
     "policy.json",
-    { scopes: {}, rules: [] },
+    fakePolicy,
+  );
+  const fakeXdgPolicyPath = writePolicyFile(
+    join(fakeXdg, "my-agent-dojo", "agent-credentials"),
+    "policy.json",
+    fakePolicy,
   );
 
   const plantedEnv: Record<string, string> = {
@@ -228,7 +250,10 @@ export function createCheck5Workspace(
     tokenValue,
     secretValue,
     fakeOpPath,
-    fakePolicyPath,
+    fakeDotfilesBinOpPath,
+    fakeDotfilesOpPath,
+    fakeHomePolicyPath,
+    fakeXdgPolicyPath,
     markers,
     plantedEnv,
   };

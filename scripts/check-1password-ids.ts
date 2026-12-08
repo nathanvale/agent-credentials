@@ -6,7 +6,7 @@ const standaloneIdPattern =
   /(?<![A-Za-z0-9+/_-])[a-z2-7]{26}(?![A-Za-z0-9+/=_-])/g;
 const opReferencePattern = /op:\/\/((?:(?!op:\/\/)[^\r\n"'`<>])+)/g;
 const onePasswordWebLinkPattern =
-  /https?:\/\/[^\s"'`<>]*1password\.com\/[^\s"'`<>]+/gi;
+  /https?:\/\/[^\s"'`<>]*1password\.(?:com|eu|ca)\/[^\s"'`<>]+/gi;
 const onePasswordIdShape = /^[a-z2-7]{26}$/;
 const defaultAllowedOpVaults = new Set([
   "fixture",

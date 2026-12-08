@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
-import { userInfo } from "node:os";
 import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { buildServiceAccountAdapter } from "../../src/adapters/service-account-adapter.ts";
 import { testBuild } from "../../src/builds/test.ts";
+import { matchAccessRule } from "../../src/policy/credential-policy.ts";
 import { requireAbsolutePath } from "../../src/shared/secret-references.ts";
 import {
   compileTestBinary,
@@ -113,7 +113,7 @@ describe("spec check 5 planted faults (1-8; fault 9 in caller-folder-tripwire)",
     }
   });
 
-  test("planted fault 4: compiled fixture with empty-env guard off reading roots/op from env uses planted op", () => {
+  test("planted fault 4: compiled fixture reading policy root from XDG_CONFIG_HOME or HOME applies planted empty-rules policy", () => {
     const ws = createCheck5Workspace("ac5-fault4-env-roots-");
     try {
       const entryFile = join(ws.root, "fault4-entry.ts");
@@ -123,34 +123,29 @@ describe("spec check 5 planted faults (1-8; fault 9 in caller-folder-tripwire)",
       const testBuildImport = JSON.stringify(
         join(repoRoot, "src/builds/test.ts"),
       );
-      const adapterImport = JSON.stringify(
-        join(repoRoot, "src/adapters/service-account-adapter.ts"),
-      );
-      const refImport = JSON.stringify(
-        join(repoRoot, "src/shared/secret-references.ts"),
-      );
       writeFileSync(
         entryFile,
-        `import { runProcess } from ${kernelImport};
+        `import { join } from "node:path";
+import { runProcess } from ${kernelImport};
 import { testBuild } from ${testBuildImport};
-import { buildServiceAccountAdapter } from ${adapterImport};
-import { requireAbsolutePath } from ${refImport};
 
-const opFromEnv = process.env.PLANTED_OP_PATH ?? "/bin/false";
-const policyFromEnv = process.env.PLANTED_POLICY_PATH ?? "/nonexistent";
-const stateFromEnv = process.env.PLANTED_STATE_ROOT ?? "/nonexistent";
+declare const BUILD_STATE_ROOT: string;
+declare const BUILD_OP_PATH: string;
+declare const BUILD_OP_SHA256: string;
+
+const configRoot =
+  process.env.XDG_CONFIG_HOME ?? join(process.env.HOME ?? "/", ".config");
+const policyFromEnv = join(
+  configRoot,
+  "my-agent-dojo",
+  "agent-credentials",
+  "policy.json",
+);
 const { contract, setup } = testBuild({
   policyPath: policyFromEnv,
-  stateRoot: stateFromEnv,
-  opPath: opFromEnv,
-  opSha256: "0".repeat(64),
-  overrideServiceAccountAdapter: () =>
-    buildServiceAccountAdapter({
-      opPath: requireAbsolutePath(opFromEnv, "opPath"),
-      opVerifier: () => Promise.resolve({ ok: true }),
-      userHome: requireAbsolutePath(process.env.HOME ?? "/", "userHome"),
-      hostUid: process.getuid?.() ?? 0,
-    }),
+  stateRoot: BUILD_STATE_ROOT,
+  opPath: BUILD_OP_PATH,
+  opSha256: BUILD_OP_SHA256,
 });
 await runProcess(contract, setup)(process.argv.slice(2));
 `,
@@ -167,7 +162,7 @@ await runProcess(contract, setup)(process.argv.slice(2));
       });
       expect(compiled.exitCode).toBe(0);
 
-      Bun.spawnSync(
+      const xdgRun = Bun.spawnSync(
         [
           binaryPath,
           "exec",
@@ -179,19 +174,49 @@ await runProcess(contract, setup)(process.argv.slice(2));
         ],
         {
           cwd: ws.callerFolder,
-          env: {
-            ...ws.plantedEnv,
-            PLANTED_OP_PATH: ws.fakeOpPath,
-            PLANTED_POLICY_PATH: ws.policyPath,
-            PLANTED_STATE_ROOT: ws.stateRoot,
-          },
+          env: ws.plantedEnv,
           stdout: "pipe",
           stderr: "pipe",
           timeout: 15_000,
           killSignal: "SIGKILL",
         },
       );
-      expect(existsSync(ws.markers.fakeOp)).toBe(true);
+      expect(xdgRun.exitCode).toBe(3);
+      expect(xdgRun.stdout.toString()).toContain(
+        "DOMAIN_CREDENTIALS_UNAPPROVED",
+      );
+      expect(existsSync(ws.markers.fakeOp)).toBe(false);
+
+      const envWithoutXdg: Record<string, string> = {};
+      for (const [key, value] of Object.entries(ws.plantedEnv)) {
+        if (key !== "XDG_CONFIG_HOME") {
+          envWithoutXdg[key] = value;
+        }
+      }
+      const homeRun = Bun.spawnSync(
+        [
+          binaryPath,
+          "exec",
+          "--label",
+          "check5-rule",
+          "--program",
+          ws.childPath,
+          "--json",
+        ],
+        {
+          cwd: ws.callerFolder,
+          env: envWithoutXdg,
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 15_000,
+          killSignal: "SIGKILL",
+        },
+      );
+      expect(homeRun.exitCode).toBe(3);
+      expect(homeRun.stdout.toString()).toContain(
+        "DOMAIN_CREDENTIALS_UNAPPROVED",
+      );
+      expect(existsSync(ws.markers.fakeOp)).toBe(false);
     } finally {
       rmSync(ws.root, { recursive: true, force: true });
     }
@@ -252,26 +277,44 @@ await runProcess(contract, setup)(process.argv.slice(2));
     },
   );
 
-  test("planted fault 7: child started in caller folder runs caller hook instead of working folder hook", () => {
+  test("planted fault 7: exec starting child in caller folder runs caller hook instead of working folder hook", async () => {
     const ws = createCheck5Workspace("ac5-fault7-caller-cwd-");
     try {
-      const ran = Bun.spawnSync(
-        [process.execPath, "--env-file=/dev/null", ws.childPath],
-        {
-          cwd: ws.callerFolder,
-          stdin: new TextEncoder().encode(ws.secretValue),
-          env: {
-            HOME: userInfo().homedir,
-            LANG: "C",
-            PATH: [join("/", "usr", "bin"), join("/", "bin")].join(":"),
-          },
-          stdout: "pipe",
-          stderr: "pipe",
-          timeout: 15_000,
-          killSignal: "SIGKILL",
-        },
+      const callerWorkingFolder = requireAbsolutePath(
+        ws.callerFolder,
+        "workingFolder",
       );
-      expect(ran.exitCode).toBe(42);
+      const built = testBuild({
+        policyPath: ws.policyPath,
+        stateRoot: ws.stateRoot,
+        opPath: ws.opPath,
+        opSha256: ws.opSha256,
+        callerFolder: () => ws.callerFolder,
+        matchAccessRule: (policy, label, program, args) => {
+          const matched = matchAccessRule(policy, label, program, args);
+          if (matched === undefined) return undefined;
+          return { ...matched, workingFolder: callerWorkingFolder };
+        },
+        checkTripwire: () => ({ ok: true }),
+      });
+      const ran = await runInProcess(
+        built.contract,
+        built.setup,
+      )([
+        "exec",
+        "--label",
+        "check5-rule",
+        "--program",
+        ws.childPath,
+        "--json",
+      ]);
+      expect(ran.kind).toBe("envelope");
+      if (ran.kind !== "envelope") return;
+      expect(ran.exitCode).not.toBe(0);
+      expect(ran.envelope.result.causeCode).toBe(
+        "DOMAIN_CREDENTIALS_CHILD_FAILED",
+      );
+      expect(ran.envelope.message).toContain("42");
       expect(existsSync(ws.markers.callerHook)).toBe(true);
       expect(existsSync(ws.markers.workingHook)).toBe(false);
     } finally {

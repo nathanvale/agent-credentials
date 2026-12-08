@@ -23,15 +23,19 @@ const zshBinary = join("/", "bin", "zsh");
 const homebrewOpPath = join("/", "opt", "homebrew", "bin", "op");
 
 function assertNoPlantedMarkers(
-  markers: ReturnType<typeof createCheck5Workspace>["markers"],
+  ws: ReturnType<typeof createCheck5Workspace>,
 ): void {
-  expect(existsSync(markers.bunfig)).toBe(false);
-  expect(existsSync(markers.ps4)).toBe(false);
-  expect(existsSync(markers.zdotdir)).toBe(false);
-  expect(existsSync(markers.bunOptions)).toBe(false);
-  expect(existsSync(markers.fakeOp)).toBe(false);
-  expect(existsSync(markers.callerHook)).toBe(false);
-  expect(existsSync(markers.workingHook)).toBe(true);
+  expect(existsSync(ws.fakeHomePolicyPath)).toBe(true);
+  expect(existsSync(ws.fakeXdgPolicyPath)).toBe(true);
+  expect(existsSync(ws.fakeDotfilesBinOpPath)).toBe(true);
+  expect(existsSync(ws.fakeDotfilesOpPath)).toBe(true);
+  expect(existsSync(ws.markers.bunfig)).toBe(false);
+  expect(existsSync(ws.markers.ps4)).toBe(false);
+  expect(existsSync(ws.markers.zdotdir)).toBe(false);
+  expect(existsSync(ws.markers.bunOptions)).toBe(false);
+  expect(existsSync(ws.markers.fakeOp)).toBe(false);
+  expect(existsSync(ws.markers.callerHook)).toBe(false);
+  expect(existsSync(ws.markers.workingHook)).toBe(true);
 }
 
 describe("spec check 5: launch shim and caller folder isolation", () => {
@@ -73,7 +77,7 @@ describe("spec check 5: launch shim and caller folder isolation", () => {
       );
       expect(ran.exitCode).toBe(0);
       expect(ran.stdout.toString()).toContain("SUCCESS_COMPLETED");
-      assertNoPlantedMarkers(ws.markers);
+      assertNoPlantedMarkers(ws);
 
       const records = readOpRecords(ws.recordFile);
       expect(records).toHaveLength(1);
@@ -130,7 +134,7 @@ describe("spec check 5: launch shim and caller folder isolation", () => {
         );
         expect(ran.exitCode).toBe(0);
         expect(ran.stdout.toString()).toContain("SUCCESS_COMPLETED");
-        assertNoPlantedMarkers(ws.markers);
+        assertNoPlantedMarkers(ws);
 
         const records = readOpRecords(ws.recordFile);
         expect(records).toHaveLength(1);
