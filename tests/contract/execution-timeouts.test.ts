@@ -9,9 +9,21 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { runInProcess } from "agent-cli-kernel";
+import {
+  type ProgramRequest,
+  type ProgramResult,
+  type ProgramsCapability,
+  runInProcess,
+} from "agent-cli-kernel";
+import { buildServiceAccountAdapter } from "../../src/adapters/service-account-adapter.ts";
 import { testBuild } from "../../src/builds/test.ts";
-import { readMilliseconds } from "../../src/shared/secret-references.ts";
+import {
+  readAbsolutePath,
+  readMilliseconds,
+  readOnePasswordId,
+  readOnePasswordSecretReference,
+  readSecretScope,
+} from "../../src/shared/secret-references.ts";
 import {
   makeFixtureId,
   makeFixtureOpReference,
@@ -24,6 +36,7 @@ import {
   killPidBestEffort,
   parsePidsRecord,
   waitForFileContent,
+  waitForSettlementOrDeadline,
   writeSigtermIgnoringGroupProgram,
   writeStallingOpDouble,
 } from "../support/execution-timeout-fixtures.ts";
@@ -120,8 +133,10 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
         survivors: [],
       });
     } finally {
-      if (childPid !== undefined) killGroupBestEffort(childPid);
-      if (grandchildPid !== undefined) killPidBestEffort(grandchildPid);
+      if (childPid !== undefined && isProcessAlive(childPid))
+        killGroupBestEffort(childPid);
+      if (grandchildPid !== undefined && isProcessAlive(grandchildPid))
+        killPidBestEffort(grandchildPid);
       rmSync(root, { recursive: true, force: true });
     }
   }, 15_000);
@@ -235,7 +250,7 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
           "repair-custody",
         );
       }
-      expect(execOutcome.elapsedMs).toBeLessThanOrEqual(15_500);
+      expect(execOutcome.elapsedMs).toBeLessThanOrEqual(15_000);
 
       expect(scopeOutcome.result).toMatchObject({
         kind: "envelope",
@@ -249,7 +264,7 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
           },
         },
       });
-      expect(scopeOutcome.elapsedMs).toBeLessThanOrEqual(15_500);
+      expect(scopeOutcome.elapsedMs).toBeLessThanOrEqual(15_000);
 
       expect(refOutcome.result).toMatchObject({
         kind: "envelope",
@@ -261,7 +276,7 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
           },
         },
       });
-      expect(refOutcome.elapsedMs).toBeLessThanOrEqual(15_500);
+      expect(refOutcome.elapsedMs).toBeLessThanOrEqual(15_000);
 
       expect(assertNoSurvivors(recordedPids)).toEqual({
         allDead: true,
@@ -269,8 +284,8 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
       });
     } finally {
       for (const pid of recordedPids) {
-        killGroupBestEffort(pid);
-        killPidBestEffort(pid);
+        if (isProcessAlive(pid)) killGroupBestEffort(pid);
+        if (isProcessAlive(pid)) killPidBestEffort(pid);
       }
       rmSync(root, { recursive: true, force: true });
     }
@@ -308,8 +323,10 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
       expect(check.allDead).toBe(false);
       expect(check.survivors).toEqual([grandchildPid]);
     } finally {
-      if (childPid !== undefined) killGroupBestEffort(childPid);
-      if (grandchildPid !== undefined) killPidBestEffort(grandchildPid);
+      if (childPid !== undefined && isProcessAlive(childPid))
+        killGroupBestEffort(childPid);
+      if (grandchildPid !== undefined && isProcessAlive(grandchildPid))
+        killPidBestEffort(grandchildPid);
       rmSync(root, { recursive: true, force: true });
     }
   }, 10_000);
@@ -317,6 +334,7 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
   test("negative control: disabling adapter stall timer past 15 s fails the within-bound check", async () => {
     const root = testFolder("ac6-check9-nc-stall-");
     let opPid: number | undefined;
+    let runPromise: Promise<unknown> | undefined;
     try {
       const userHome = join(root, "home");
       const workingFolder = join(root, "work");
@@ -365,33 +383,117 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
         serviceAccountHelperTimeoutMs: extendedTimeout,
       });
 
-      let finished = false;
-      const runPromise = runInProcess(
+      const pendingRun = runInProcess(
         built.contract,
         built.setup,
-      )(["check", "--json"]).finally(() => {
-        finished = true;
-      });
+      )(["check", "--json"]);
+      runPromise = pendingRun;
 
-      opPid = Number(await waitForFileContent(pidFile, 5_000));
+      const [rawPid, outcome] = await Promise.all([
+        waitForFileContent(pidFile, 5_000),
+        waitForSettlementOrDeadline(pendingRun, 15_000),
+      ]);
+      opPid = Number(rawPid);
       expect(Number.isSafeInteger(opPid) && opPid > 0).toBe(true);
-      expect(finished).toBe(false);
+      expect(outcome.kind).toBe("deadline-exceeded");
       expect(isProcessAlive(opPid)).toBe(true);
 
-      killGroupBestEffort(opPid);
-      killPidBestEffort(opPid);
-      await runPromise;
+      if (isProcessAlive(opPid)) killGroupBestEffort(opPid);
+      if (isProcessAlive(opPid)) killPidBestEffort(opPid);
+      await pendingRun;
 
       expect(assertNoSurvivors([opPid])).toEqual({
         allDead: true,
         survivors: [],
       });
     } finally {
-      if (opPid !== undefined) {
+      if (opPid !== undefined && isProcessAlive(opPid)) {
         killGroupBestEffort(opPid);
-        killPidBestEffort(opPid);
+        if (isProcessAlive(opPid)) killPidBestEffort(opPid);
+      }
+      if (runPromise !== undefined) {
+        await runPromise.catch(() => undefined);
       }
       rmSync(root, { recursive: true, force: true });
     }
-  }, 10_000);
+  }, 30_000);
+
+  test("readToken and runOpInspect share one 14 s deadline budget across macos-keychain lookup and op call", async () => {
+    const securityBin = join("/", "usr", "bin", "security");
+    const opPath = readAbsolutePath(join("/", "opt", "homebrew", "bin", "op"));
+    const userHome = readAbsolutePath(join("/", "Users", "fixture-user"));
+    const scope = readSecretScope("fixture-scope");
+    const vaultId = readOnePasswordId(makeFixtureId("c"));
+    const parsedRef = readOnePasswordSecretReference(
+      makeFixtureOpReference("c", "d", "credential"),
+    );
+    if (!opPath || !userHome || !scope || !vaultId || !parsedRef) {
+      throw new Error("Fixture values failed to parse.");
+    }
+    const scopeSettings = {
+      scope,
+      adapter: "service-account" as const,
+      vaultId,
+      tokenSource: {
+        kind: "macos-keychain" as const,
+        service: "svc",
+        account: "acct",
+      },
+    };
+    const ok = (stdout: string): ProgramResult => ({
+      stdout,
+      stderr: "",
+      exitCode: 0,
+      terminationConfirmed: true,
+      outputTruncated: false,
+    });
+    const runCase = async (keychainElapsedMs: number) => {
+      let currentMs = 1_000;
+      const requests: ProgramRequest[] = [];
+      const programs: ProgramsCapability = {
+        inspect: (request) => {
+          requests.push(request);
+          if (request.executable === securityBin) {
+            currentMs += keychainElapsedMs;
+            return Promise.resolve(ok("ops_token_shared\n"));
+          }
+          return Promise.resolve(ok("secret-from-op\n"));
+        },
+        supplied: () => Promise.reject(new Error("unused")),
+        domain: () => {
+          throw new Error("unused");
+        },
+      };
+      const adapter = buildServiceAccountAdapter({
+        opPath,
+        opVerifier: () => Promise.resolve({ ok: true }),
+        userHome,
+        hostUid: 501,
+        now: () => currentMs,
+      });
+      const readResult = await adapter.readSecret(
+        parsedRef.reference,
+        scopeSettings,
+        programs,
+      );
+      return { readResult, requests };
+    };
+
+    const split = await runCase(8_000);
+    expect(split.readResult.kind).toBe("secret");
+    expect(split.requests[1]?.timeoutMilliseconds).toBe(4_000);
+    expect(split.requests[1]?.shutdownMilliseconds).toBe(2_000);
+
+    const tight = await runCase(13_400);
+    expect(tight.readResult.kind).toBe("secret");
+    expect(tight.requests[1]?.timeoutMilliseconds).toBe(300);
+    expect(tight.requests[1]?.shutdownMilliseconds).toBe(300);
+
+    const exhausted = await runCase(14_000);
+    expect(exhausted.readResult).toEqual({
+      kind: "unavailable",
+      reason: "op-terminated",
+    });
+    expect(exhausted.requests).toHaveLength(1);
+  });
 });

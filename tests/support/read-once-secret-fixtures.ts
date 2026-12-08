@@ -190,6 +190,14 @@ export function runCredentialsSubprocess(
     timeout: 15_000,
     killSignal: "SIGKILL",
   });
+  if (
+    ran.exitedDueToTimeout ||
+    (ran.signalCode !== undefined && ran.signalCode !== null)
+  ) {
+    throw new Error(
+      `Credentials subprocess did not exit cleanly (exitedDueToTimeout=${String(ran.exitedDueToTimeout)}, signalCode=${String(ran.signalCode)}).`,
+    );
+  }
   return {
     exitCode: ran.exitCode,
     stdout: ran.stdout.toString(),

@@ -33,7 +33,7 @@ import {
   type SecretReference,
 } from "../shared/secret-references.ts";
 
-const defaultHelperTimeoutMilliseconds = 13_000;
+const defaultHelperTimeoutMilliseconds = 12_000;
 const defaultHelperShutdownMilliseconds = 2_000;
 const helperOutputLimitBytes = 65_536;
 const tokenOutputLimitBytes = 16_384;
@@ -244,20 +244,45 @@ async function runOpInspect(input: {
   }
 }
 
+function splitRemainingBudget(
+  remainingBudgetMs: number,
+  maxTimeoutMs: number,
+  maxShutdownMs: number,
+):
+  | {
+      readonly timeoutMilliseconds: number;
+      readonly shutdownMilliseconds: number;
+    }
+  | undefined {
+  if (remainingBudgetMs < 2) return undefined;
+  if (remainingBudgetMs <= maxShutdownMs) {
+    const shutdownMilliseconds = Math.floor(remainingBudgetMs / 2);
+    return {
+      timeoutMilliseconds: remainingBudgetMs - shutdownMilliseconds,
+      shutdownMilliseconds,
+    };
+  }
+  const shutdownMilliseconds = maxShutdownMs;
+  const timeoutMilliseconds = Math.min(
+    maxTimeoutMs,
+    remainingBudgetMs - shutdownMilliseconds,
+  );
+  if (timeoutMilliseconds < 1) return undefined;
+  return { timeoutMilliseconds, shutdownMilliseconds };
+}
+
 export function buildServiceAccountAdapter(settings: {
   readonly opPath: AbsolutePath;
   readonly opVerifier: OpVerifier;
   readonly userHome: AbsolutePath;
   readonly hostUid: number;
   readonly helperTimeoutMilliseconds?: Milliseconds;
-  readonly helperShutdownMilliseconds?: Milliseconds;
+  readonly now?: () => number;
 }): CredentialAdapter {
   const timeoutMilliseconds =
     settings.helperTimeoutMilliseconds?.value ??
     defaultHelperTimeoutMilliseconds;
-  const shutdownMilliseconds =
-    settings.helperShutdownMilliseconds?.value ??
-    defaultHelperShutdownMilliseconds;
+  const now = settings.now ?? ((): number => performance.now());
 
   const runAuthorizedOp = async (
     scopeSettings: SecretScopeSettings,
@@ -266,23 +291,33 @@ export function buildServiceAccountAdapter(settings: {
   ): Promise<OpInspectOutcome> => {
     if (scopeSettings.adapter !== "service-account")
       return { ok: false, reason: "adapter-mismatch" };
+    const totalBudgetMs =
+      timeoutMilliseconds + defaultHelperShutdownMilliseconds;
+    const deadlineMs = now() + totalBudgetMs;
     const token = await readToken({
       tokenSource: scopeSettings.tokenSource,
       userHome: settings.userHome,
       hostUid: settings.hostUid,
       programs,
       timeoutMilliseconds,
-      shutdownMilliseconds,
+      shutdownMilliseconds: defaultHelperShutdownMilliseconds,
     });
     if (token === undefined) return { ok: false, reason: "token-unavailable" };
+    const remainingBudgetMs = Math.floor(deadlineMs - now());
+    const opBudget = splitRemainingBudget(
+      remainingBudgetMs,
+      timeoutMilliseconds,
+      defaultHelperShutdownMilliseconds,
+    );
+    if (opBudget === undefined) return { ok: false, reason: "op-terminated" };
     return await runOpInspect({
       opPath: settings.opPath,
       args,
       userHome: settings.userHome,
       token,
       programs,
-      timeoutMilliseconds,
-      shutdownMilliseconds,
+      timeoutMilliseconds: opBudget.timeoutMilliseconds,
+      shutdownMilliseconds: opBudget.shutdownMilliseconds,
     });
   };
 

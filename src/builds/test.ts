@@ -40,7 +40,6 @@ type TestBuildSettings = {
     base: CredentialAdapter,
   ) => CredentialAdapter;
   readonly serviceAccountHelperTimeoutMs?: Milliseconds;
-  readonly serviceAccountHelperShutdownMs?: Milliseconds;
 };
 
 export function testBuild(settings: TestBuildSettings): CredentialsCli {
@@ -64,11 +63,6 @@ export function testBuild(settings: TestBuildSettings): CredentialsCli {
     ...(settings.serviceAccountHelperTimeoutMs === undefined
       ? {}
       : { helperTimeoutMilliseconds: settings.serviceAccountHelperTimeoutMs }),
-    ...(settings.serviceAccountHelperShutdownMs === undefined
-      ? {}
-      : {
-          helperShutdownMilliseconds: settings.serviceAccountHelperShutdownMs,
-        }),
   });
   const serviceAccount =
     settings.overrideServiceAccountAdapter === undefined

@@ -147,6 +147,44 @@ setInterval(() => {}, 60_000);
   return writeExecutableWithSha256(opPath, code);
 }
 
+export function waitForSettlementOrDeadline<T>(
+  work: Promise<T>,
+  deadlineMs: number,
+): Promise<
+  | { readonly kind: "settled"; readonly value: T }
+  | { readonly kind: "deadline-exceeded" }
+> {
+  return new Promise((resolve, reject) => {
+    const controller = new AbortController();
+    let done = false;
+    const onAbort = (): void => {
+      if (done) return;
+      done = true;
+      resolve({ kind: "deadline-exceeded" });
+    };
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => {
+      controller.abort();
+    }, deadlineMs);
+    void work.then(
+      (value) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        controller.signal.removeEventListener("abort", onAbort);
+        resolve({ kind: "settled", value });
+      },
+      (error: unknown) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        controller.signal.removeEventListener("abort", onAbort);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
+
 export function parsePidsRecord(raw: string): {
   readonly childPid: number;
   readonly grandchildPid: number;
