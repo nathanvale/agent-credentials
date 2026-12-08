@@ -1,0 +1,132 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { buildLaunchShim } from "../../src/builds/launch-shim.ts";
+import { readAbsolutePath } from "../../src/shared/secret-references.ts";
+import { testFolder } from "../support/test-folder.ts";
+
+const repoRoot = join(import.meta.dir, "../..");
+
+function collectReachableFiles(entryFile: string): Set<string> {
+  const visited = new Set<string>();
+  const queue = [resolve(entryFile)];
+  const importPattern =
+    /(?:import|export)\s+(?:type\s+)?[\s\S]*?from\s+["'](\.[^"']+)["']/g;
+  while (queue.length > 0) {
+    const current = queue.pop();
+    if (current === undefined || visited.has(current)) continue;
+    visited.add(current);
+    const source = readFileSync(current, "utf8");
+    importPattern.lastIndex = 0;
+    let match = importPattern.exec(source);
+    while (match !== null) {
+      const specifier = match[1];
+      if (specifier !== undefined) {
+        queue.push(resolve(dirname(current), specifier));
+      }
+      match = importPattern.exec(source);
+    }
+  }
+  return visited;
+}
+
+describe("release build isolation and compiled binary guards", () => {
+  test("src/builds/release.ts and src/builds/live.ts cannot statically reach in-memory-test-adapter.ts", () => {
+    const releaseFiles = collectReachableFiles(
+      join(repoRoot, "src/builds/release.ts"),
+    );
+    const liveFiles = collectReachableFiles(
+      join(repoRoot, "src/builds/live.ts"),
+    );
+    const forbidden = resolve(
+      repoRoot,
+      "src/adapters/in-memory-test-adapter.ts",
+    );
+    expect(releaseFiles.has(forbidden)).toBe(false);
+    expect(liveFiles.has(forbidden)).toBe(false);
+  });
+
+  test("importing src/builds/release.ts and src/builds/live.ts has zero import side effects", async () => {
+    const previousExitCode = process.exitCode;
+    const releaseMod = await import("../../src/builds/release.ts");
+    const liveMod = await import("../../src/builds/live.ts");
+    expect(typeof releaseMod.releaseBuild).toBe("function");
+    expect(typeof releaseMod.releaseBuildPaths).toBe("function");
+    expect(typeof liveMod.liveBuild).toBe("function");
+    const root = testFolder("ac3-live-");
+    try {
+      const paths = releaseMod.releaseBuildPaths(root);
+      expect(paths.policyPath.value).toContain("policy.json");
+      const live = liveMod.liveBuild({
+        policyPath: join(root, "policy.json"),
+        stateRoot: join(root, "state"),
+      });
+      expect(live.contract).toBeDefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    expect(process.exitCode).toBe(previousExitCode);
+  });
+
+  test("buildLaunchShim produces #!/bin/zsh -f with /usr/bin/env -i", () => {
+    const binaryPath = readAbsolutePath(join("/", "bin", "credentials-bin"));
+    expect(binaryPath).toBeDefined();
+    if (binaryPath === undefined) return;
+    const shim = buildLaunchShim(binaryPath);
+    expect(shim.startsWith("#!/bin/zsh -f\n")).toBe(true);
+    expect(shim).toContain("env -i");
+    expect(shim).toContain(binaryPath.value);
+  });
+
+  test("pinned Bun 1.4.5 compiled test build enforces empty-env guard and disables bunfig/dotenv autoload", () => {
+    const root = testFolder("ac3-compile-");
+    try {
+      const binaryPath = join(root, "credentials-test");
+      const compile = Bun.spawnSync(
+        [
+          process.execPath,
+          "build",
+          "--compile",
+          "--no-compile-autoload-bunfig",
+          "--no-compile-autoload-dotenv",
+          join(repoRoot, "src/builds/test.ts"),
+          "--outfile",
+          binaryPath,
+        ],
+        { cwd: repoRoot, stdout: "pipe", stderr: "pipe", timeout: 30_000 },
+      );
+      expect(compile.exitCode).toBe(0);
+
+      writeFileSync(
+        join(root, "bunfig.toml"),
+        'preload = ["./nonexistent-preload.ts"]\n',
+      );
+      writeFileSync(join(root, ".env"), "PLANTED_ENV_VAR=from-dotenv\n");
+
+      const directNonEmpty = Bun.spawnSync([binaryPath, "pending", "--json"], {
+        cwd: root,
+        env: { PLANTED: "1" },
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 15_000,
+      });
+      expect(directNonEmpty.exitCode).toBe(3);
+      expect(directNonEmpty.stdout.toString()).toContain(
+        "DOMAIN_CREDENTIALS_UNAVAILABLE",
+      );
+
+      const cleanEnv = Bun.spawnSync([binaryPath, "--help"], {
+        cwd: root,
+        env: {},
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 15_000,
+      });
+      expect(cleanEnv.exitCode).toBe(0);
+      expect(cleanEnv.stdout.toString()).toContain("exec");
+      expect(cleanEnv.stdout.toString()).toContain("pending");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

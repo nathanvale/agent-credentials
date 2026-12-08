@@ -1,14 +1,203 @@
-# Repository glossary
+# Agent Credentials
 
-This file owns this repository's domain words.
-Follow [the glossary map](GLOSSARY-MAP.md) for context glossaries.
-While designing, run `domain-modeling`: it finds the terms and records them here.
+Policy-gated credential execution for agents. A host-owned credential policy decides which approved program may receive which secret, without exposing secret bytes to the caller.
 
 ## Language
 
-Add terms as `**Term**:` followed by their meaning.
-Use `_Avoid_:` for words a name must refuse.
+Inside a spec or document that has used a qualified term once, its short form (rule, scope, reference, policy, delivery, verifier) means the qualified term. Elsewhere, and in code, use the qualified term.
 
-### Domain words
+### Policy and access
 
-## Words that need a qualifier
+**Credential policy**:
+The host-owned file declaring allowed **Secret scopes** and **Access rules** for one machine.
+_Avoid_: policy (unqualified, outside the policy file), allowlist, config (for the credential policy)
+
+**Secret scope**:
+A 1Password vault or macOS Keychain service that is part of a **Credential policy** and mapped to one **Credential adapter**; see also **Secret reference**.
+Here Secret scope means a policy-allowed container of secrets, not an OAuth permission or a kernel state lock scope.
+_Avoid_: scope (unqualified, outside the policy file), vault (when a Keychain service is also meant), namespace
+
+**Secret reference**:
+The address of one secret in its **Credential adapter**'s own form (1Password: `op://<vault id>/<item id>/<field>`, by ID; Keychain: `keychain://<service>/<account>`), held only in a **Credential policy**, never in a repository; see also **Secret label**.
+_Avoid_: reference (unqualified, for a secret reference), ref (in prose), secret URI, locator
+
+**Secret label**:
+The plain name a caller passes and an **Access rule** carries; the **Credential policy** maps it to one **Secret reference** and its readable name, so a new store never changes a caller.
+_Avoid_: ref, alias, key (for the label)
+
+**Access rule**:
+One approved binding that is part of a **Credential policy**, pairing a **Secret reference** with an exact program, exact arguments, a **Working folder**, a **Secret delivery**, and a timeout.
+Approval here means an exact match in the **Credential policy**, not a single-use **Grant** from the kernel's **Approval add-on**.
+_Avoid_: rule (unqualified), grant (owned by the kernel's approval add-on), allowance, entry
+
+**Secret delivery**:
+The channel by which an approved program receives a secret from an **Access rule**, either standard input or one named environment variable; see also **Read-once secret**.
+Here Secret delivery means the transfer channel, not software delivery or the runtime event of passing the secret.
+_Avoid_: delivery (unqualified, outside an access rule), injection, inject, channel, transport
+
+**Working folder**:
+The resolved folder that an **Access rule** declares for its approved program to start in; see also **Caller folder**.
+This is always the approved program's start folder, never the folder where `credentials` was started.
+_Avoid_: cwd, working directory, directory, rule folder, folder (unqualified)
+
+**Caller folder**:
+The resolved folder where `credentials` was started; see also **Working folder**.
+Used only for the tripwire check and never passed to the approved program.
+_Avoid_: caller's folder, caller cwd, caller directory
+
+**Readiness**:
+Whether the **Credential policy** is valid and a **Secret scope**'s **Credential adapter** can serve secrets, reported as ready, missing, or unavailable without reading a secret value.
+_Avoid_: custody (for readiness; custody means safekeeping or ownership of secrets or records), health, status
+
+### Secret backends and builds
+
+**Credential adapter**:
+An **Adapter** behind the credential **Seam** that checks **Readiness** and reads a **Read-once secret** for one or more **Secret scopes**. Its four kinds are **Service-account adapter**, **Desktop-app adapter**, **Keychain adapter**, and **In-memory test adapter**.
+_Avoid_: provider, backend (for the adapter module)
+
+**Service-account adapter**:
+A kind of **Credential adapter** that reads 1Password secrets headlessly using a **Service-account token**.
+_Avoid_: service account backend, op service adapter
+
+**Service-account token**:
+The 1Password service-account credential that authorizes the **Service-account adapter** on a machine, sourced from the macOS login Keychain or a local token file.
+_Avoid_: secret zero, bootstrap secret, bootstrap token
+
+**Playground**:
+A 1Password vault where one repository's agents and tests create, read and delete throwaway items; see also **Playground service account** and **Secret scope**.
+Here Playground means a vault holding no real secret, one per repository; the agy, Neon and job sandboxes are not Playgrounds.
+_Avoid_: Agent Playground (the former shared vault), sandbox, test vault
+
+**Playground service account**:
+The 1Password service account that can read and write items in exactly one **Playground** and cannot share it; see also **Playground**.
+_Avoid_: playground account, test service account
+
+**Playground token**:
+A kind of **Service-account token** that authorizes one **Playground service account**, kept in the laptop's login Keychain.
+_Avoid_: playground secret, test token
+
+**Playground key**:
+The one name a repository's **Playground**, **Playground service account** and Keychain service share; its format is owned by the coordination rules' Playground contract.
+_Avoid_: playground name, vault slug
+
+**Desktop-app adapter**:
+A kind of **Credential adapter** that reads 1Password secrets through the interactive 1Password desktop app with owner biometric unlock.
+_Avoid_: desktop adapter, interactive adapter, Touch ID adapter
+
+**Keychain adapter**:
+A kind of **Credential adapter** that checks and reads read-only items from the macOS login Keychain.
+_Avoid_: Bun.secrets adapter, macOS adapter
+
+**In-memory test adapter**:
+A kind of **Credential adapter** backed by in-memory fixture data, compiled only into the **Test build**.
+_Avoid_: fake adapter, mock adapter, memory adapter
+
+**Read-once secret**:
+A private wrapper holding one secret value that yields its bytes at most once, clears itself on consumption, and redacts itself in all string, JSON, and inspect forms; see also **Secret delivery**.
+_Avoid_: one-shot secret, single-use secret
+
+**Release build**:
+The compiled `credentials` binary with fixed user-home and vendor tool roots, excluding the **In-memory test adapter**; see also **Test build**.
+_Avoid_: prod build, production build
+
+**Live build**:
+The compiled `credentials` binary with the **Release build**'s adapters, `op` path and **`op` verifier**, and fixture roots; used by the live checks and the registry check; see also **Release build**.
+_Avoid_: staging build, check build
+
+**`op` verifier**:
+The build-time check that the `op` binary at the fixed path is the vendor's: `codesign` against the 1Password requirement in the **Release build** and **Live build**, a SHA-256 match on the `op` double in the **Test build**.
+_Avoid_: signature check (unqualified), op validator
+
+**Rule digest**:
+The first 12 hex characters of the SHA-256 of an **Access rule**'s canonical JSON (sorted keys, defaults filled, no whitespace); it keys the rule's lock and names the rule in audit facts.
+_Avoid_: rule index, rule id
+
+**Test build**:
+The compiled `credentials` binary with fixture roots that registers the **In-memory test adapter** for contract tests; see also **Release build**.
+_Avoid_: dev build, debug build, fixture build
+
+**Launch shim**:
+The `#!/bin/zsh -f` script that invokes a compiled `credentials` binary under `/usr/bin/env -i` with an empty environment.
+_Avoid_: wrapper script (for the launch shim)
+
+**Credential execution**:
+Running one approved program via the **Exec command** with a secret from an **Access rule** inside a kernel state transaction.
+
+**Exec command**:
+The `credentials exec` changing command that executes an approved program with a secret from the **Credential policy**.
+
+**Pending case**:
+A held or unresolved **Credential execution** case reported by `credentials pending`.
+
+**1password ID**:
+A 26-character lowercase base32 (`[a-z2-7]{26}`) 1Password vault or item identifier (`OnePasswordId` in code), held only in a host-owned **Credential policy** and refused in tracked files and commit history; also spelled **One-password ID** in TypeScript symbols.
+
+**One-password ID**:
+TypeScript identifier spelling (`OnePasswordId`) of a **1password ID**.
+
+**Adapter registry**:
+The build-time map of registered **Credential adapters** compiled into a build.
+
+**Token source**:
+The configured origin of a **Service-account token** for a **Secret scope** (`macos-keychain` or `host-secret-file`).
+
+**Codesign verifier**:
+The **Release build** and **Live build** **`op` verifier** checking `/opt/homebrew/bin/op` with macOS `codesign` against the 1Password requirement.
+
+**SHA256 verifier**:
+The **Test build** **`op` verifier** checking the `op` double against its expected SHA-256 digest.
+
+**Host seam**:
+The injected **Seam** supplying host-owned user home, **Caller folder**, environment, and built **Child environment** to a build.
+
+**Child environment**:
+The minimal environment (`PATH`, `LANG`, `HOME`, plus an approved **Safe env var name** when configured) passed to an approved program.
+
+**Safe env var name**:
+A branded environment variable name (`SafeEnvVarName`) approved for **Secret delivery** outside denied system and runtime prefixes.
+
+**Absolute path**:
+A branded filesystem path (`AbsolutePath`) beginning with `/` and containing no control bytes.
+
+**Milliseconds**:
+A branded non-negative integer duration (`Milliseconds`) used for **Access rule** timeouts and helper bounds.
+
+**Shared edge**:
+A module under `src/shared/` holding shared types, **Credential causes**, branded values, and seams imported across subject folders.
+
+**Credential causes**:
+The domain cause rows declared for `credentials` stations.
+
+**Contract test**:
+A test under `tests/contract/` proving a public CLI or script contract against real processes, fixtures, and independent readers.
+
+### Wrapper cutover
+
+**Wrapper caller**:
+A script or configuration that invokes the retired `with-one-password-token` Bash wrapper and is moved during the **Cutover window**; a document that names the wrapper is a mention, not a caller. Its interactive specialization is **Output caller**.
+Here Wrapper caller refers only to callers of the legacy Bash wrapper, not to callers of the `credentials` launch shim.
+_Avoid_: legacy caller, old caller, bash caller
+
+**Output caller**:
+A kind of **Wrapper caller** that requires the child program's standard output or interactive terminal and therefore moves directly to the owner-attended 1Password desktop app outside `credentials`.
+_Avoid_: interactive caller, terminal caller, passthrough caller
+
+**Rule caller**:
+A kind of **Wrapper caller** that moves to an **Access rule**: any wrapper caller that is not an **Output caller**.
+_Avoid_: normal caller, exec caller
+
+**Cutover record**:
+The private, host-held list of every **Wrapper caller**, its class (**Output caller** or not), the evidence for that class, and its new route.
+_Avoid_: caller inventory, migration list
+
+**Cutover window**:
+The merges, in a fixed order, in which repositories move every **Wrapper caller** off `with-one-password-token` and delete both wrapper copies.
+_Avoid_: migration window, switchover
+
+### Words owned upstream
+
+This repository uses the following terms without redefining them. Each belongs to its upstream glossary:
+
+- **agent-cli-kernel** (`GLOSSARY-MAP.md` and its context glossaries): **Pin**, **Installed kernel**, **Add-on**, **Add-on selection**, **State add-on**, **Journal**, **Case**, **Unresolved case**, **supersedeUnresolved**, **Programs add-on**, **Diagnostics add-on**, **Approval add-on**, **Grant**, **Repair action**, **Kernel station**, and **Plain renderer**.
+- **bun-typescript-template** (`GLOSSARY.md`): **Generated repository**, **Template upgrade**, **Check command**, **Hosted check**, **Gate**, **Lint rule**, **Refusal**, **Repair**, **Negative control**, and **Planted fault**.
+- **codebase-design** (`SKILL.md`): **Module**, **Interface**, **Seam**, and **Adapter**.

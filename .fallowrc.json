@@ -132,7 +132,12 @@
     "zones": [
       {
         "name": "entry",
-        "patterns": ["src/cli.ts", "src/commands.ts", "src/commands/**"]
+        "patterns": [
+          "src/cli.ts",
+          "src/commands.ts",
+          "src/commands/**",
+          "src/builds/**"
+        ]
       },
       {
         "name": "rules",
