@@ -416,7 +416,7 @@ describe("spec check 10: live service-account Playground contract", () => {
         expect(stdinPsOutput.includes(secretValue)).toBe(false);
 
         const itemGetResult = runOp(
-          ["item", "get", itemId, "--vault", vaultId, "--format", "json"],
+          ["item", "get", itemId, "--vault", vaultId],
           userHome,
           token,
         );
