@@ -128,6 +128,19 @@ export async function matchExecRule(
       message: "No access rule approves this invocation.",
     };
 
+  const tripwire = policySeam.checkTripwire(
+    settings.host.callerFolder(),
+    rule.workingFolder,
+    settings.host.userHome,
+  );
+  if (!tripwire.ok)
+    return {
+      ok: false,
+      causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
+      message:
+        "The caller folder conflicts with the access rule working folder.",
+    };
+
   const scopeSettings = loaded.policy.scopes.get(rule.scope.value);
   const adapter =
     scopeSettings === undefined

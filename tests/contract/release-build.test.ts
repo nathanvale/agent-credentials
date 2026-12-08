@@ -7,31 +7,27 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { buildLaunchShim } from "../../src/builds/launch-shim.ts";
 import { readAbsolutePath } from "../../src/shared/secret-references.ts";
 import { testFolder } from "../support/test-folder.ts";
 
 const repoRoot = join(import.meta.dir, "../..");
 
+const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
+
 function collectReachableFiles(entryFile: string): Set<string> {
   const visited = new Set<string>();
   const queue = [resolve(entryFile)];
-  const importPattern =
-    /(?:import|export)\s+(?:type\s+)?[\s\S]*?from\s+["'](\.[^"']+)["']/g;
   while (queue.length > 0) {
     const current = queue.pop();
     if (current === undefined || visited.has(current)) continue;
     visited.add(current);
     const source = readFileSync(current, "utf8");
-    importPattern.lastIndex = 0;
-    let match = importPattern.exec(source);
-    while (match !== null) {
-      const specifier = match[1];
-      if (specifier !== undefined) {
-        queue.push(resolve(dirname(current), specifier));
+    for (const scanned of tsTranspiler.scanImports(source)) {
+      if (scanned.path.startsWith(".")) {
+        queue.push(resolve(dirname(current), scanned.path));
       }
-      match = importPattern.exec(source);
     }
   }
   return visited;
@@ -51,6 +47,60 @@ describe("release build isolation and compiled binary guards", () => {
     );
     expect(releaseFiles.has(forbidden)).toBe(false);
     expect(liveFiles.has(forbidden)).toBe(false);
+  });
+
+  test("positive control: Bun.Transpiler import scan catches planted static, bare, and dynamic imports of in-memory-test-adapter.ts", () => {
+    const root = testFolder("ac5-transpiler-scan-");
+    try {
+      const forbidden = resolve(
+        repoRoot,
+        "src/adapters/in-memory-test-adapter.ts",
+      );
+      const rawRelative = relative(root, forbidden);
+      const relativeSpecifier = rawRelative.startsWith(".")
+        ? rawRelative
+        : `./${rawRelative}`;
+      const plantedStatic = join(root, "planted-static.ts");
+      const plantedDynamic = join(root, "planted-dynamic.ts");
+      const plantedBare = join(root, "planted-bare.ts");
+      writeFileSync(
+        plantedStatic,
+        `import { buildInMemoryTestAdapter } from ${JSON.stringify(relativeSpecifier)};\nexport const x = buildInMemoryTestAdapter;\n`,
+      );
+      writeFileSync(
+        plantedDynamic,
+        `export async function load() { return await import(${JSON.stringify(relativeSpecifier)}); }\n`,
+      );
+      writeFileSync(
+        plantedBare,
+        `import ${JSON.stringify(relativeSpecifier)};\n`,
+      );
+
+      expect(collectReachableFiles(plantedStatic).has(forbidden)).toBe(true);
+      expect(collectReachableFiles(plantedDynamic).has(forbidden)).toBe(true);
+      expect(collectReachableFiles(plantedBare).has(forbidden)).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("importing src/cli.ts has zero import side effects", () => {
+    const cliPath = join(repoRoot, "src/cli.ts");
+    const ran = Bun.spawnSync(
+      [process.execPath, "-e", `await import(${JSON.stringify(cliPath)});`],
+      {
+        cwd: repoRoot,
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 15_000,
+        killSignal: "SIGKILL",
+      },
+    );
+    expect({
+      exitCode: ran.exitCode,
+      stdout: ran.stdout.toString(),
+      stderr: ran.stderr.toString(),
+    }).toEqual({ exitCode: 0, stdout: "", stderr: "" });
   });
 
   test("importing src/builds/release.ts and src/builds/live.ts has zero import side effects and pins release build constants", async () => {

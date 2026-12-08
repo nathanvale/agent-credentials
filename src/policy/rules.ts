@@ -68,3 +68,25 @@ export function ruleDigest(rule: AccessRuleFields): string {
     .digest("hex")
     .slice(0, 12);
 }
+
+function isStrictlyInside(childPath: string, parentPath: string): boolean {
+  if (childPath === parentPath) return false;
+  if (parentPath === "/") return childPath.startsWith("/");
+  return childPath.startsWith(`${parentPath}/`);
+}
+
+export function checkCallerFolderTripwirePath(
+  resolvedCaller: string,
+  resolvedWorking: string,
+  resolvedUserHome: string | undefined,
+): boolean {
+  if (resolvedCaller === resolvedWorking) return false;
+  if (isStrictlyInside(resolvedCaller, resolvedWorking)) return false;
+  if (isStrictlyInside(resolvedWorking, resolvedCaller)) {
+    if (resolvedCaller === "/") return true;
+    if (resolvedUserHome !== undefined && resolvedCaller === resolvedUserHome)
+      return true;
+    return false;
+  }
+  return true;
+}

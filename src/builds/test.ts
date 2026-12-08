@@ -32,6 +32,7 @@ type TestBuildSettings = {
   readonly inMemorySecrets?: ReadonlyMap<string, string>;
   readonly onInMemoryRead?: () => void;
   readonly matchAccessRule?: CredentialPolicySeam["match"];
+  readonly checkTripwire?: CredentialPolicySeam["checkTripwire"];
   readonly overrideServiceAccountAdapter?: (
     base: CredentialAdapter,
   ) => CredentialAdapter;
@@ -76,9 +77,17 @@ export function testBuild(settings: TestBuildSettings): CredentialsCli {
       adapters,
       host,
     },
-    settings.matchAccessRule === undefined
+    settings.matchAccessRule === undefined &&
+      settings.checkTripwire === undefined
       ? undefined
-      : { match: settings.matchAccessRule },
+      : {
+          ...(settings.matchAccessRule === undefined
+            ? {}
+            : { match: settings.matchAccessRule }),
+          ...(settings.checkTripwire === undefined
+            ? {}
+            : { checkTripwire: settings.checkTripwire }),
+        },
   );
 }
 

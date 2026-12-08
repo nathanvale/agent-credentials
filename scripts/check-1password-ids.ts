@@ -5,8 +5,15 @@ import { startChild, streamErrorMessage } from "./process-runner.ts";
 const standaloneIdPattern =
   /(?<![A-Za-z0-9+/_-])[a-z2-7]{26}(?![A-Za-z0-9+/=_-])/g;
 const opReferencePattern = /op:\/\/((?:(?!op:\/\/)[^\r\n"'`<>])+)/g;
+const onePasswordWebLinkPattern =
+  /https?:\/\/[^\s"'`<>]*1password\.com\/[^\s"'`<>]+/gi;
 const onePasswordIdShape = /^[a-z2-7]{26}$/;
-const allowedOpVaults = new Set(["fixture", "known-vault"]);
+const defaultAllowedOpVaults = new Set([
+  "fixture",
+  "known-vault",
+  "agent-credentials-playground",
+]);
+const repoAllowedOpVaults = new Set(["fixture", "known-vault"]);
 const gitLimitMilliseconds = 20_000;
 const maxOutputBytes = 50 * 1024 * 1024;
 const repairText =
@@ -88,49 +95,71 @@ async function runGit(
   return { ok: true, stdout: finished.stdout };
 }
 
+function hasWebLinkOnePasswordId(line: string): boolean {
+  onePasswordWebLinkPattern.lastIndex = 0;
+  let linkMatch = onePasswordWebLinkPattern.exec(line);
+  while (linkMatch !== null) {
+    const tokens = (linkMatch[0] ?? "").split(/[/?&=#]/);
+    if (tokens.some((token) => onePasswordIdShape.test(token))) return true;
+    linkMatch = onePasswordWebLinkPattern.exec(line);
+  }
+  return false;
+}
+
+function scanLineOpReferences(
+  line: string,
+  lineLocation: string,
+  allowedVaults: ReadonlySet<string>,
+): Finding[] {
+  const findings: Finding[] = [];
+  opReferencePattern.lastIndex = 0;
+  let match = opReferencePattern.exec(line);
+  while (match !== null) {
+    const body = (match[1] ?? "").trim();
+    const parts = body.split("/");
+    const vault = parts[0] ?? "";
+    const item = parts[1] ?? "";
+    if (onePasswordIdShape.test(vault) || onePasswordIdShape.test(item)) {
+      findings.push({
+        location: lineLocation,
+        reason: "contains an op:// reference with a 26-character 1Password ID",
+      });
+    } else if (parts.length >= 2 && vault !== "" && !allowedVaults.has(vault)) {
+      findings.push({
+        location: lineLocation,
+        reason:
+          "contains a non-exempt op:// reference outside allowed fixture vaults",
+      });
+    }
+    match = opReferencePattern.exec(line);
+  }
+  return findings;
+}
+
 function scanTextForIds(
   text: string,
   location: string,
-  checkNonFixtureOpRef: boolean,
+  allowedVaults: ReadonlySet<string>,
 ): Finding[] {
   const findings: Finding[] = [];
   const lines = text.split(/\r?\n/);
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] ?? "";
-    const lineNo = index + 1;
+    const lineLocation = `${location}:${String(index + 1)}`;
     standaloneIdPattern.lastIndex = 0;
     if (standaloneIdPattern.test(line)) {
       findings.push({
-        location: `${location}:${String(lineNo)}`,
+        location: lineLocation,
         reason: "contains a 26-character 1Password ID",
       });
+    } else if (hasWebLinkOnePasswordId(line)) {
+      findings.push({
+        location: lineLocation,
+        reason:
+          "contains a 1Password web link with a 26-character 1Password ID",
+      });
     }
-    opReferencePattern.lastIndex = 0;
-    let match = opReferencePattern.exec(line);
-    while (match !== null) {
-      const body = (match[1] ?? "").trim();
-      const parts = body.split("/");
-      const vault = parts[0] ?? "";
-      const item = parts[1] ?? "";
-      if (onePasswordIdShape.test(vault) || onePasswordIdShape.test(item)) {
-        findings.push({
-          location: `${location}:${String(lineNo)}`,
-          reason:
-            "contains an op:// reference with a 26-character 1Password ID",
-        });
-      } else if (
-        checkNonFixtureOpRef &&
-        vault !== "" &&
-        !allowedOpVaults.has(vault)
-      ) {
-        findings.push({
-          location: `${location}:${String(lineNo)}`,
-          reason:
-            "contains an added op:// reference outside op://fixture/ and op://known-vault/",
-        });
-      }
-      match = opReferencePattern.exec(line);
-    }
+    findings.push(...scanLineOpReferences(line, lineLocation, allowedVaults));
   }
   return findings;
 }
@@ -149,7 +178,10 @@ async function resolveMergeBase(
   return result;
 }
 
-async function scanTrackedFiles(repo: string): Promise<{
+async function scanTrackedFiles(
+  repo: string,
+  allowedVaults: ReadonlySet<string>,
+): Promise<{
   readonly findings: Finding[];
   readonly error?: string;
 }> {
@@ -166,14 +198,14 @@ async function scanTrackedFiles(repo: string): Promise<{
   for (const file of files) {
     const shown = await runGit(repo, ["show", `HEAD:${file}`]);
     if (!shown.ok) return { findings: [], error: shown.message };
-    findings.push(...scanTextForIds(shown.stdout, file, false));
+    findings.push(...scanTextForIds(shown.stdout, file, allowedVaults));
   }
   return { findings };
 }
 
 function scanHistoryPatch(
   patchOutput: string,
-  checkNonFixtureOpRef: boolean,
+  allowedVaults: ReadonlySet<string>,
 ): Finding[] {
   const findings: Finding[] = [];
   let currentCommit = "HEAD";
@@ -191,7 +223,9 @@ function scanHistoryPatch(
       continue;
     }
     if (inHeader) {
-      findings.push(...scanTextForIds(line, `commit ${currentCommit}`, false));
+      findings.push(
+        ...scanTextForIds(line, `commit ${currentCommit}`, allowedVaults),
+      );
       continue;
     }
     if (line.startsWith("+++ b/")) {
@@ -204,7 +238,7 @@ function scanHistoryPatch(
         currentFile === ""
           ? `commit ${currentCommit}`
           : `commit ${currentCommit} (${currentFile})`;
-      findings.push(...scanTextForIds(added, label, checkNonFixtureOpRef));
+      findings.push(...scanTextForIds(added, label, allowedVaults));
     }
   }
   return findings;
@@ -213,7 +247,7 @@ function scanHistoryPatch(
 async function scanHistoryRange(
   repo: string,
   mergeBase: string,
-  checkNonFixtureOpRef: boolean,
+  allowedVaults: ReadonlySet<string>,
 ): Promise<{ readonly findings: Finding[]; readonly error?: string }> {
   const range = `${mergeBase}..HEAD`;
   const log = await runGit(repo, [
@@ -224,10 +258,10 @@ async function scanHistoryRange(
     range,
   ]);
   if (!log.ok) return { findings: [], error: log.message };
-  return { findings: scanHistoryPatch(log.stdout, checkNonFixtureOpRef) };
+  return { findings: scanHistoryPatch(log.stdout, allowedVaults) };
 }
 
-async function runOnePasswordIdCheck(
+export async function runOnePasswordIdCheck(
   args: readonly string[],
   defaultRepo: string,
 ): Promise<{ readonly exitCode: number; readonly stderr: string }> {
@@ -242,14 +276,18 @@ async function runOnePasswordIdCheck(
   const mergeBase = await resolveMergeBase(options.repo, options.base);
   if (!mergeBase.ok) return { exitCode: 2, stderr: `${mergeBase.message}\n` };
 
-  const tracked = await scanTrackedFiles(options.repo);
+  const allowedVaults = options.explicitRepo
+    ? repoAllowedOpVaults
+    : defaultAllowedOpVaults;
+
+  const tracked = await scanTrackedFiles(options.repo, allowedVaults);
   if (tracked.error !== undefined)
     return { exitCode: 2, stderr: `${tracked.error}\n` };
 
   const history = await scanHistoryRange(
     options.repo,
     mergeBase.stdout,
-    options.explicitRepo,
+    allowedVaults,
   );
   if (history.error !== undefined)
     return { exitCode: 2, stderr: `${history.error}\n` };

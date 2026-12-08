@@ -19,6 +19,7 @@ import type {
   CredentialPolicy,
   CredentialPolicyRead,
   SecretDelivery,
+  TripwireCheck,
 } from "../shared/credential-policy.ts";
 import type { HostSeam } from "../shared/host-seam.ts";
 import {
@@ -32,7 +33,7 @@ import {
   readSecretScope,
   type SecretLabel,
 } from "../shared/secret-references.ts";
-import { ruleDigest } from "./rules.ts";
+import { checkCallerFolderTripwirePath, ruleDigest } from "./rules.ts";
 
 const rootKeys = new Set(["scopes", "rules"]);
 const serviceAccountScopeKeys = new Set(["adapter", "vaultId", "tokenSource"]);
@@ -442,4 +443,33 @@ export function matchAccessRule(
       rule.args.length === args.length &&
       rule.args.every((expected, index) => expected === args[index]),
   );
+}
+
+function resolveNativeRealpath(pathValue: string): string | undefined {
+  try {
+    return realpathSync.native(pathValue);
+  } catch {
+    return undefined;
+  }
+}
+
+export function checkCallerFolderTripwire(
+  callerFolder: string,
+  workingFolder: AbsolutePath,
+  userHome: AbsolutePath,
+): TripwireCheck {
+  const resolvedCaller = resolveNativeRealpath(callerFolder);
+  const resolvedWorking = resolveNativeRealpath(workingFolder.value);
+  if (resolvedCaller === undefined || resolvedWorking === undefined)
+    return { ok: false, reason: "caller-folder-unresolvable" };
+  const resolvedHome = resolveNativeRealpath(userHome.value);
+  if (
+    !checkCallerFolderTripwirePath(
+      resolvedCaller,
+      resolvedWorking,
+      resolvedHome,
+    )
+  )
+    return { ok: false, reason: "caller-folder-conflict" };
+  return { ok: true };
 }

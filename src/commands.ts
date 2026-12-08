@@ -6,6 +6,7 @@ import { buildCheckCommand } from "./execution/check.ts";
 import { buildExecCommand } from "./execution/exec.ts";
 import { buildPendingCommand } from "./execution/pending.ts";
 import {
+  checkCallerFolderTripwire,
   matchAccessRule,
   readCredentialPolicy,
 } from "./policy/credential-policy.ts";
@@ -27,6 +28,7 @@ export function credentialsCli(
   settings: BuildSettings,
   policyOverrides?: {
     readonly match?: CredentialPolicySeam["match"];
+    readonly checkTripwire?: CredentialPolicySeam["checkTripwire"];
   },
 ): CredentialsCli {
   const state = stateAddon({
@@ -37,6 +39,7 @@ export function credentialsCli(
     read: (policyPath) =>
       readCredentialPolicy(policyPath, settings.adapters, settings.host),
     match: policyOverrides?.match ?? matchAccessRule,
+    checkTripwire: policyOverrides?.checkTripwire ?? checkCallerFolderTripwire,
   };
   const check = buildCheckCommand(settings, policySeam);
   const exec = buildExecCommand(settings, policySeam, state);
