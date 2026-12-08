@@ -124,7 +124,7 @@ function openPrivateOwnedFile(
   try {
     const fd = openSync(
       filePath.value,
-      constants.O_RDONLY | constants.O_NOFOLLOW,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
     try {
       const stat = fstatSync(fd);
@@ -138,7 +138,9 @@ function openPrivateOwnedFile(
         return { ok: false };
       return {
         ok: true,
-        text: readText ? readFileSync(fd, "utf8") : "",
+        text: readText
+          ? new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(fd))
+          : "",
       };
     } finally {
       closeSync(fd);

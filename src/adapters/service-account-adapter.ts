@@ -122,13 +122,18 @@ function readTokenFile(
 ): string | undefined {
   try {
     if (realpathSync.native(path.value) !== path.value) return undefined;
-    const fd = openSync(path.value, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const fd = openSync(
+      path.value,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
     try {
       const stat = fstatSync(fd);
       if (!stat.isFile() || stat.uid !== hostUid) return undefined;
       const mode = stat.mode & 0o777;
       if (mode !== 0o600 && mode !== 0o400) return undefined;
-      const raw = readFileSync(fd, "utf8");
+      const raw = new TextDecoder("utf-8", { fatal: true }).decode(
+        readFileSync(fd),
+      );
       const trimmed = raw.replace(/\r?\n$/, "");
       return trimmed.length > 0 ? trimmed : undefined;
     } finally {
