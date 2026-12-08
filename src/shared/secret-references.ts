@@ -5,6 +5,7 @@ const ruleDigestBrand: unique symbol = Symbol("RuleDigest");
 const absolutePathBrand: unique symbol = Symbol("AbsolutePath");
 const safeEnvVarNameBrand: unique symbol = Symbol("SafeEnvVarName");
 const onePasswordIdBrand: unique symbol = Symbol("OnePasswordId");
+const onePasswordAccountBrand: unique symbol = Symbol("OnePasswordAccount");
 const secretReferenceBrand: unique symbol = Symbol("SecretReference");
 
 export type Milliseconds = {
@@ -39,6 +40,11 @@ export type SafeEnvVarName = {
 
 export type OnePasswordId = {
   readonly [onePasswordIdBrand]: "OnePasswordId";
+  readonly value: string;
+};
+
+export type OnePasswordAccount = {
+  readonly [onePasswordAccountBrand]: "OnePasswordAccount";
   readonly value: string;
 };
 
@@ -177,6 +183,23 @@ export function readOnePasswordId(raw: unknown): OnePasswordId | undefined {
     return undefined;
   return Object.freeze({
     [onePasswordIdBrand]: "OnePasswordId" as const,
+    value: raw,
+  });
+}
+
+export function readOnePasswordAccount(
+  raw: unknown,
+): OnePasswordAccount | undefined {
+  if (
+    typeof raw !== "string" ||
+    raw.length === 0 ||
+    raw.trim() !== raw ||
+    raw.startsWith("-") ||
+    controlCharacterPattern.test(raw)
+  )
+    return undefined;
+  return Object.freeze({
+    [onePasswordAccountBrand]: "OnePasswordAccount" as const,
     value: raw,
   });
 }

@@ -137,7 +137,16 @@ describe("release build isolation and compiled binary guards", () => {
       );
       expect(releaseSource).toContain("buildCodesignVerifier()");
       expect(releaseSource).toContain("buildServiceAccountAdapter");
+      expect(releaseSource).toContain("buildDesktopAppAdapter");
       expect(releaseSource).not.toContain("in-memory-test");
+      const liveSource = readFileSync(
+        join(repoRoot, "src/builds/live.ts"),
+        "utf8",
+      );
+      expect(liveSource).toContain("buildCodesignVerifier()");
+      expect(liveSource).toContain("buildServiceAccountAdapter");
+      expect(liveSource).toContain("buildDesktopAppAdapter");
+      expect(liveSource).not.toContain("in-memory-test");
       const live = liveMod.liveBuild({
         policyPath: join(root, "policy.json"),
         stateRoot: join(root, "state"),

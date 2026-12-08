@@ -10,9 +10,7 @@ import {
 import { dirname, join } from "node:path";
 import type {
   AdapterRegistry,
-  CredentialAdapterName,
   SecretScopeSettings,
-  TokenSource,
 } from "../shared/credential-adapter.ts";
 import type {
   AccessRule,
@@ -25,21 +23,20 @@ import type { HostSeam } from "../shared/host-seam.ts";
 import {
   type AbsolutePath,
   readAbsolutePath,
-  readOnePasswordId,
   readRuleDigest,
   readRuleMilliseconds,
   readSafeEnvVarName,
   readSecretLabel,
-  readSecretScope,
   type SecretLabel,
 } from "../shared/secret-references.ts";
 import { checkCallerFolderTripwirePath, ruleDigest } from "./rules.ts";
+import {
+  checkRecordKeys,
+  readRecordMap,
+  readSecretScopes,
+} from "./secret-scopes.ts";
 
 const rootKeys = new Set(["scopes", "rules"]);
-const serviceAccountScopeKeys = new Set(["adapter", "vaultId", "tokenSource"]);
-const inMemoryScopeKeys = new Set(["adapter"]);
-const keychainTokenSourceKeys = new Set(["kind", "service", "account"]);
-const hostFileTokenSourceKeys = new Set(["kind", "path"]);
 const stdinDeliveryKeys = new Set(["kind"]);
 const envDeliveryKeys = new Set(["kind", "variable"]);
 const ruleKeys = new Set([
@@ -53,22 +50,6 @@ const ruleKeys = new Set([
   "delivery",
   "timeoutMs",
 ]);
-
-function hasOnlyKeys(
-  fields: ReadonlyMap<string, unknown>,
-  allowed: ReadonlySet<string>,
-): boolean {
-  for (const key of fields.keys()) {
-    if (!allowed.has(key)) return false;
-  }
-  return true;
-}
-
-function asRecord(value: unknown): ReadonlyMap<string, unknown> | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    return undefined;
-  return new Map(Object.entries(value));
-}
 
 function isErrorCode(error: unknown, code: string): boolean {
   return (
@@ -200,90 +181,17 @@ function validateWorkingFolderCustody(
   }
 }
 
-function readAdapterName(value: unknown): CredentialAdapterName | undefined {
-  if (value === "service-account" || value === "in-memory-test") return value;
-  return undefined;
-}
-
-function readTokenSource(
-  value: unknown,
-  host: PolicyHostOwnership,
-): TokenSource | undefined {
-  const fields = asRecord(value);
-  if (fields === undefined) return undefined;
-  const kind = fields.get("kind");
-  if (kind === "macos-keychain") {
-    if (!hasOnlyKeys(fields, keychainTokenSourceKeys)) return undefined;
-    const service = fields.get("service");
-    const account = fields.get("account");
-    if (
-      typeof service !== "string" ||
-      service.length === 0 ||
-      typeof account !== "string" ||
-      account.length === 0
-    )
-      return undefined;
-    return Object.freeze({ kind: "macos-keychain", service, account });
-  }
-  if (kind === "host-secret-file") {
-    if (!hasOnlyKeys(fields, hostFileTokenSourceKeys)) return undefined;
-    const path = readAbsolutePath(fields.get("path"));
-    if (path === undefined || !validateTokenFileCustody(path, host))
-      return undefined;
-    return Object.freeze({ kind: "host-secret-file", path });
-  }
-  return undefined;
-}
-
-function readScopeSettings(
-  scopeKey: string,
-  rawSettings: unknown,
-  adapters: AdapterRegistry,
-  host: PolicyHostOwnership,
-): SecretScopeSettings | undefined {
-  const scope = readSecretScope(scopeKey);
-  const settingsFields = asRecord(rawSettings);
-  if (scope === undefined || settingsFields === undefined) return undefined;
-  const adapterName = readAdapterName(settingsFields.get("adapter"));
-  if (adapterName === undefined || !adapters.has(adapterName)) return undefined;
-  if (adapterName !== "service-account") {
-    if (!hasOnlyKeys(settingsFields, inMemoryScopeKeys)) return undefined;
-    return Object.freeze({ scope, adapter: adapterName });
-  }
-  if (!hasOnlyKeys(settingsFields, serviceAccountScopeKeys)) return undefined;
-  const vaultId = readOnePasswordId(settingsFields.get("vaultId"));
-  const tokenSource = readTokenSource(settingsFields.get("tokenSource"), host);
-  if (vaultId === undefined || tokenSource === undefined) return undefined;
-  return Object.freeze({ scope, adapter: adapterName, vaultId, tokenSource });
-}
-
-function readScopes(
-  rawScopes: unknown,
-  adapters: AdapterRegistry,
-  host: PolicyHostOwnership,
-): ReadonlyMap<string, SecretScopeSettings> | undefined {
-  const scopeEntries = asRecord(rawScopes);
-  if (scopeEntries === undefined) return undefined;
-  const parsed = new Map<string, SecretScopeSettings>();
-  for (const [scopeKey, rawSettings] of scopeEntries) {
-    const settings = readScopeSettings(scopeKey, rawSettings, adapters, host);
-    if (settings === undefined) return undefined;
-    parsed.set(settings.scope.value, settings);
-  }
-  return parsed;
-}
-
 function readDelivery(rawDelivery: unknown): SecretDelivery | undefined {
   if (rawDelivery === undefined) return Object.freeze({ kind: "stdin" });
-  const fields = asRecord(rawDelivery);
+  const fields = readRecordMap(rawDelivery);
   if (fields === undefined) return undefined;
   const kind = fields.get("kind");
   if (kind === "stdin") {
-    if (!hasOnlyKeys(fields, stdinDeliveryKeys)) return undefined;
+    if (!checkRecordKeys(fields, stdinDeliveryKeys)) return undefined;
     return Object.freeze({ kind: "stdin" });
   }
   if (kind === "env") {
-    if (!hasOnlyKeys(fields, envDeliveryKeys)) return undefined;
+    if (!checkRecordKeys(fields, envDeliveryKeys)) return undefined;
     const variable = readSafeEnvVarName(fields.get("variable"));
     if (variable === undefined) return undefined;
     return Object.freeze({ kind: "env", variable });
@@ -308,8 +216,9 @@ function readSingleRule(
   adapters: AdapterRegistry,
   host: PolicyHostOwnership,
 ): AccessRule | undefined {
-  const fields = asRecord(rawRule);
-  if (fields === undefined || !hasOnlyKeys(fields, ruleKeys)) return undefined;
+  const fields = readRecordMap(rawRule);
+  if (fields === undefined || !checkRecordKeys(fields, ruleKeys))
+    return undefined;
   const label = readSecretLabel(fields.get("label"));
   const name = fields.get("name");
   const scopeRaw = fields.get("scope");
@@ -405,11 +314,13 @@ export function readCredentialPolicy(
     return { ok: false, reason: "policy-json-invalid" };
   }
 
-  const root = asRecord(parsedJson);
-  if (root === undefined || !hasOnlyKeys(root, rootKeys))
+  const root = readRecordMap(parsedJson);
+  if (root === undefined || !checkRecordKeys(root, rootKeys))
     return { ok: false, reason: "policy-shape-invalid" };
 
-  const scopes = readScopes(root.get("scopes"), adapters, host);
+  const scopes = readSecretScopes(root.get("scopes"), adapters, (tokenPath) =>
+    validateTokenFileCustody(tokenPath, host),
+  );
   const rawRules = root.get("rules");
   if (scopes === undefined || !Array.isArray(rawRules))
     return { ok: false, reason: "policy-sections-invalid" };

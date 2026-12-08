@@ -1,8 +1,7 @@
 import { join } from "node:path";
-import {
-  buildCodesignVerifier,
-  buildServiceAccountAdapter,
-} from "../adapters/service-account-adapter.ts";
+import { buildDesktopAppAdapter } from "../adapters/desktop-app-adapter.ts";
+import { buildCodesignVerifier } from "../adapters/one-password-cli.ts";
+import { buildServiceAccountAdapter } from "../adapters/service-account-adapter.ts";
 import { type CredentialsCli, credentialsCli } from "../commands.ts";
 import type {
   CredentialAdapter,
@@ -27,14 +26,21 @@ export function liveBuild(settings: LiveBuildSettings): CredentialsCli {
     join("/", "opt", "homebrew", "bin", "op"),
     "opPath",
   );
+  const opVerifier = buildCodesignVerifier();
   const serviceAccount = buildServiceAccountAdapter({
     opPath,
-    opVerifier: buildCodesignVerifier(),
+    opVerifier,
     userHome: host.userHome,
     hostUid: host.uid,
   });
+  const desktopApp = buildDesktopAppAdapter({
+    opPath,
+    opVerifier,
+    userHome: host.userHome,
+  });
   const adapters = new Map<CredentialAdapterName, CredentialAdapter>([
     [serviceAccount.name, serviceAccount],
+    [desktopApp.name, desktopApp],
   ]);
 
   return credentialsCli({

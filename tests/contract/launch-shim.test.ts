@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { programsAddon } from "agent-cli-kernel/addons/programs";
-import { buildCodesignVerifier } from "../../src/adapters/service-account-adapter.ts";
+import { buildCodesignVerifier } from "../../src/adapters/one-password-cli.ts";
 import { buildLaunchShim } from "../../src/builds/launch-shim.ts";
 import { readAbsolutePath } from "../../src/shared/secret-references.ts";
 import { readOpRecords } from "../support/credentials-fixtures.ts";

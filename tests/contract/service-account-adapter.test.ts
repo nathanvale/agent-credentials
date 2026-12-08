@@ -15,10 +15,8 @@ import {
   runInProcess,
 } from "agent-cli-kernel";
 import { programsAddon } from "agent-cli-kernel/addons/programs";
-import {
-  buildCodesignVerifier,
-  buildServiceAccountAdapter,
-} from "../../src/adapters/service-account-adapter.ts";
+import { buildCodesignVerifier } from "../../src/adapters/one-password-cli.ts";
+import { buildServiceAccountAdapter } from "../../src/adapters/service-account-adapter.ts";
 import { testBuild } from "../../src/builds/test.ts";
 import {
   readAbsolutePath,

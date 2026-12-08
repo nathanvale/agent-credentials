@@ -1,0 +1,116 @@
+import type { ProgramsCapability } from "agent-cli-kernel";
+import type {
+  CredentialAdapter,
+  OpVerifier,
+  OpVerifierCheck,
+  ReferenceReadiness,
+  ScopeReadiness,
+  SecretRead,
+  SecretScopeSettings,
+} from "../shared/credential-adapter.ts";
+import { buildChildEnvironment } from "../shared/host-seam.ts";
+import type {
+  AbsolutePath,
+  Milliseconds,
+  SecretReference,
+} from "../shared/secret-references.ts";
+import {
+  readOnePasswordScopeReference,
+  readOpMilliseconds,
+  readOpSecret,
+  runOp,
+} from "./one-password-cli.ts";
+
+export function buildDesktopAppAdapter(settings: {
+  readonly opPath: AbsolutePath;
+  readonly opVerifier: OpVerifier;
+  readonly userHome: AbsolutePath;
+  readonly helperTimeoutMilliseconds?: Milliseconds;
+}): CredentialAdapter {
+  const timing = readOpMilliseconds(settings.helperTimeoutMilliseconds);
+  const environment = buildChildEnvironment(settings.userHome);
+
+  const checkDesktopAccount = async (
+    account: string,
+    programs: ProgramsCapability,
+  ): Promise<ScopeReadiness> => {
+    const ran = await runOp({
+      opPath: settings.opPath,
+      args: ["whoami", "--account", account],
+      environment,
+      programs,
+      timeoutMilliseconds: timing.timeoutMilliseconds,
+      shutdownMilliseconds: timing.shutdownMilliseconds,
+    });
+    if (!ran.ok) return { kind: "unavailable", reason: ran.reason };
+    if (ran.result.exitCode !== 0)
+      return { kind: "unavailable", reason: "op-desktop-unavailable" };
+    return { kind: "ready" };
+  };
+
+  return {
+    name: "desktop-app",
+    reportsMissingOnCheck: false,
+    verify: (programs: ProgramsCapability): Promise<OpVerifierCheck> =>
+      settings.opVerifier(settings.opPath, programs),
+    validateSecretReference: (
+      reference: string,
+      scopeSettings: SecretScopeSettings,
+    ): SecretReference | undefined => {
+      if (scopeSettings.adapter !== "desktop-app") return undefined;
+      return readOnePasswordScopeReference(reference, scopeSettings.vaultId)
+        ?.reference;
+    },
+    checkScope: async (
+      scopeSettings: SecretScopeSettings,
+      programs: ProgramsCapability,
+    ): Promise<ScopeReadiness> => {
+      if (scopeSettings.adapter !== "desktop-app")
+        return { kind: "unavailable", reason: "adapter-mismatch" };
+      return await checkDesktopAccount(scopeSettings.account.value, programs);
+    },
+    checkReference: async (
+      reference: SecretReference,
+      scopeSettings: SecretScopeSettings,
+      programs: ProgramsCapability,
+    ): Promise<ReferenceReadiness> => {
+      if (scopeSettings.adapter !== "desktop-app")
+        return { kind: "unavailable", reason: "adapter-mismatch" };
+      const parsed = readOnePasswordScopeReference(
+        reference.value,
+        scopeSettings.vaultId,
+      );
+      if (parsed === undefined)
+        return { kind: "unavailable", reason: "reference-invalid" };
+      return await checkDesktopAccount(scopeSettings.account.value, programs);
+    },
+    readSecret: async (
+      reference: SecretReference,
+      scopeSettings: SecretScopeSettings,
+      programs: ProgramsCapability,
+    ): Promise<SecretRead> => {
+      if (scopeSettings.adapter !== "desktop-app")
+        return { kind: "unavailable", reason: "adapter-mismatch" };
+      const parsed = readOnePasswordScopeReference(
+        reference.value,
+        scopeSettings.vaultId,
+      );
+      if (parsed === undefined)
+        return { kind: "unavailable", reason: "reference-invalid" };
+      const ran = await runOp({
+        opPath: settings.opPath,
+        args: [
+          "read",
+          "--account",
+          scopeSettings.account.value,
+          parsed.reference.value,
+        ],
+        environment,
+        programs,
+        timeoutMilliseconds: timing.timeoutMilliseconds,
+        shutdownMilliseconds: timing.shutdownMilliseconds,
+      });
+      return readOpSecret(ran);
+    },
+  };
+}

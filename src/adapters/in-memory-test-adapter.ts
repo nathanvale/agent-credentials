@@ -18,6 +18,7 @@ export function buildInMemoryTestAdapter(
 ): CredentialAdapter {
   return {
     name: "in-memory-test",
+    reportsMissingOnCheck: true,
     verify: (): Promise<OpVerifierCheck> => Promise.resolve({ ok: true }),
     validateSecretReference: (
       reference: string,

@@ -141,7 +141,9 @@ export function writeOpDouble(
       | "missing"
       | "vault-missing"
       | "oversized"
-      | "empty";
+      | "empty"
+      | "locked"
+      | "stall";
     readonly fileName?: string;
   },
 ): { readonly path: string; readonly sha256: string } {
@@ -159,6 +161,14 @@ const record = {
 appendFileSync(${JSON.stringify(options.recordFile)}, JSON.stringify(record) + "\\n");
 
 const mode = ${JSON.stringify(mode)};
+if (mode === "stall") {
+  await new Promise((resolve) => setTimeout(resolve, 30_000));
+  process.exit(1);
+}
+if (mode === "locked") {
+  process.stderr.write("[ERROR] desktop app locked SENSITIVE-STDERR-MARKER\\n");
+  process.exit(1);
+}
 if (mode === "oversized") {
   process.stdout.write("x".repeat(70000));
   process.exit(0);
@@ -166,6 +176,10 @@ if (mode === "oversized") {
 if (mode === "vault-missing") {
   process.stderr.write('"vault" isn\\'t a vault.\\n');
   process.exit(1);
+}
+if (argv[0] === "whoami") {
+  process.stdout.write("Account: fixture\\n");
+  process.exit(0);
 }
 if (argv[0] === "vault" && argv[1] === "get") {
   if (mode === "missing") {

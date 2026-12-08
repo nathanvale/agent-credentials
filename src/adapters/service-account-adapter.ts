@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -8,11 +7,7 @@ import {
   realpathSync,
 } from "node:fs";
 import { join } from "node:path";
-import {
-  boundary,
-  type ProgramResult,
-  type ProgramsCapability,
-} from "agent-cli-kernel";
+import { boundary, type ProgramsCapability } from "agent-cli-kernel";
 import type {
   CredentialAdapter,
   OpVerifier,
@@ -24,26 +19,21 @@ import type {
   TokenSource,
 } from "../shared/credential-adapter.ts";
 import { buildChildEnvironment } from "../shared/host-seam.ts";
-import { ReadOnceSecret } from "../shared/read-once-secret.ts";
-import {
-  type AbsolutePath,
-  type Milliseconds,
-  readOnePasswordSecretReference,
-  requireAbsolutePath,
-  type SecretReference,
+import type {
+  AbsolutePath,
+  Milliseconds,
+  SecretReference,
 } from "../shared/secret-references.ts";
+import {
+  type OpRunCheck,
+  readOnePasswordScopeReference,
+  readOpMilliseconds,
+  readOpReadiness,
+  readOpSecret,
+  runOp,
+} from "./one-password-cli.ts";
 
-const defaultHelperTimeoutMilliseconds = 12_000;
-const defaultHelperShutdownMilliseconds = 2_000;
-const helperOutputLimitBytes = 65_536;
 const tokenOutputLimitBytes = 16_384;
-const rootAbsolutePath = requireAbsolutePath("/", "root");
-const onePasswordRequirement =
-  '=identifier "com.1password.op" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "2BUA8C4S2C"';
-const scopeNotFoundPattern =
-  /isn't a vault|\bvault\b.*(?:not found|could not be found|does not exist)|\baccount\b.*(?:not found|could not be found|does not exist)/i;
-const missingItemPattern =
-  /isn't an item|isn't a field|could not find item|\bitem\b.*(?:not found|could not be found|does not exist)/i;
 
 function opEnvironment(
   userHome: AbsolutePath,
@@ -53,68 +43,6 @@ function opEnvironment(
     ...buildChildEnvironment(userHome),
     OP_SERVICE_ACCOUNT_TOKEN: token,
   });
-}
-
-function classifyOpFailure(
-  stderr: string,
-):
-  | { readonly kind: "missing" }
-  | { readonly kind: "unavailable"; readonly reason: string } {
-  if (scopeNotFoundPattern.test(stderr)) {
-    return { kind: "unavailable", reason: "op-scope-not-found" };
-  }
-  if (missingItemPattern.test(stderr)) {
-    return { kind: "missing" };
-  }
-  return { kind: "unavailable", reason: "op-failed" };
-}
-
-export function buildCodesignVerifier(): OpVerifier {
-  const codesignPath = join("/", "usr", "bin", "codesign");
-  return async (
-    opPath: AbsolutePath,
-    programs: ProgramsCapability,
-  ): Promise<OpVerifierCheck> => {
-    try {
-      const result = await programs.inspect({
-        executable: boundary.path(codesignPath),
-        args: [
-          "--verify",
-          "--strict",
-          "--test-requirement",
-          onePasswordRequirement,
-          opPath.value,
-        ],
-        workingFolder: boundary.path("/"),
-        environment: buildChildEnvironment(rootAbsolutePath),
-        timeoutMilliseconds: defaultHelperTimeoutMilliseconds,
-        outputLimitBytes: tokenOutputLimitBytes,
-        shutdownMilliseconds: defaultHelperShutdownMilliseconds,
-      });
-      if (
-        result.terminationConfirmed &&
-        !result.outputTruncated &&
-        result.exitCode === 0
-      )
-        return { ok: true };
-      return { ok: false, reason: "codesign-failed" };
-    } catch {
-      return { ok: false, reason: "codesign-unavailable" };
-    }
-  };
-}
-
-export function buildSha256Verifier(expectedSha256: string): OpVerifier {
-  return (opPath: AbsolutePath): Promise<OpVerifierCheck> => {
-    try {
-      const bytes = readFileSync(opPath.value);
-      const actual = createHash("sha256").update(bytes).digest("hex");
-      if (actual === expectedSha256) return Promise.resolve({ ok: true });
-      return Promise.resolve({ ok: false, reason: "sha256-mismatch" });
-    } catch {
-      return Promise.resolve({ ok: false, reason: "op-unreadable" });
-    }
-  };
 }
 
 function readTokenFile(
@@ -211,39 +139,6 @@ async function readToken(input: {
   }
 }
 
-type OpInspectOutcome =
-  | { readonly ok: true; readonly result: ProgramResult }
-  | { readonly ok: false; readonly reason: string };
-
-async function runOpInspect(input: {
-  readonly opPath: AbsolutePath;
-  readonly args: readonly string[];
-  readonly userHome: AbsolutePath;
-  readonly token: string;
-  readonly programs: ProgramsCapability;
-  readonly timeoutMilliseconds: number;
-  readonly shutdownMilliseconds: number;
-}): Promise<OpInspectOutcome> {
-  try {
-    const result = await input.programs.inspect({
-      executable: boundary.path(input.opPath.value),
-      args: input.args,
-      workingFolder: boundary.path("/"),
-      environment: opEnvironment(input.userHome, input.token),
-      timeoutMilliseconds: input.timeoutMilliseconds,
-      outputLimitBytes: helperOutputLimitBytes,
-      shutdownMilliseconds: input.shutdownMilliseconds,
-    });
-    if (result.outputTruncated)
-      return { ok: false, reason: "op-output-truncated" };
-    if (!result.terminationConfirmed || result.exitCode === null)
-      return { ok: false, reason: "op-terminated" };
-    return { ok: true, result };
-  } catch {
-    return { ok: false, reason: "op-launch-failed" };
-  }
-}
-
 function splitRemainingBudget(
   remainingBudgetMs: number,
   maxTimeoutMs: number,
@@ -279,42 +174,37 @@ export function buildServiceAccountAdapter(settings: {
   readonly helperTimeoutMilliseconds?: Milliseconds;
   readonly now?: () => number;
 }): CredentialAdapter {
-  const timeoutMilliseconds =
-    settings.helperTimeoutMilliseconds?.value ??
-    defaultHelperTimeoutMilliseconds;
+  const timing = readOpMilliseconds(settings.helperTimeoutMilliseconds);
   const now = settings.now ?? ((): number => performance.now());
 
   const runAuthorizedOp = async (
     scopeSettings: SecretScopeSettings,
     args: readonly string[],
     programs: ProgramsCapability,
-  ): Promise<OpInspectOutcome> => {
+  ): Promise<OpRunCheck> => {
     if (scopeSettings.adapter !== "service-account")
       return { ok: false, reason: "adapter-mismatch" };
-    const totalBudgetMs =
-      timeoutMilliseconds + defaultHelperShutdownMilliseconds;
-    const deadlineMs = now() + totalBudgetMs;
+    const deadlineMs = now() + timing.totalMilliseconds;
     const token = await readToken({
       tokenSource: scopeSettings.tokenSource,
       userHome: settings.userHome,
       hostUid: settings.hostUid,
       programs,
-      timeoutMilliseconds,
-      shutdownMilliseconds: defaultHelperShutdownMilliseconds,
+      timeoutMilliseconds: timing.timeoutMilliseconds,
+      shutdownMilliseconds: timing.shutdownMilliseconds,
     });
     if (token === undefined) return { ok: false, reason: "token-unavailable" };
     const remainingBudgetMs = Math.floor(deadlineMs - now());
     const opBudget = splitRemainingBudget(
       remainingBudgetMs,
-      timeoutMilliseconds,
-      defaultHelperShutdownMilliseconds,
+      timing.timeoutMilliseconds,
+      timing.shutdownMilliseconds,
     );
     if (opBudget === undefined) return { ok: false, reason: "op-terminated" };
-    return await runOpInspect({
+    return await runOp({
       opPath: settings.opPath,
       args,
-      userHome: settings.userHome,
-      token,
+      environment: opEnvironment(settings.userHome, token),
       programs,
       timeoutMilliseconds: opBudget.timeoutMilliseconds,
       shutdownMilliseconds: opBudget.shutdownMilliseconds,
@@ -323,6 +213,7 @@ export function buildServiceAccountAdapter(settings: {
 
   return {
     name: "service-account",
+    reportsMissingOnCheck: true,
     verify: (programs: ProgramsCapability): Promise<OpVerifierCheck> =>
       settings.opVerifier(settings.opPath, programs),
     validateSecretReference: (
@@ -330,13 +221,8 @@ export function buildServiceAccountAdapter(settings: {
       scopeSettings: SecretScopeSettings,
     ): SecretReference | undefined => {
       if (scopeSettings.adapter !== "service-account") return undefined;
-      const parsed = readOnePasswordSecretReference(reference);
-      if (
-        parsed === undefined ||
-        parsed.vaultId.value !== scopeSettings.vaultId.value
-      )
-        return undefined;
-      return parsed.reference;
+      return readOnePasswordScopeReference(reference, scopeSettings.vaultId)
+        ?.reference;
     },
     checkScope: async (
       scopeSettings: SecretScopeSettings,
@@ -361,11 +247,11 @@ export function buildServiceAccountAdapter(settings: {
     ): Promise<ReferenceReadiness> => {
       if (scopeSettings.adapter !== "service-account")
         return { kind: "unavailable", reason: "adapter-mismatch" };
-      const parsed = readOnePasswordSecretReference(reference.value);
-      if (
-        parsed === undefined ||
-        parsed.vaultId.value !== scopeSettings.vaultId.value
-      )
+      const parsed = readOnePasswordScopeReference(
+        reference.value,
+        scopeSettings.vaultId,
+      );
+      if (parsed === undefined)
         return { kind: "unavailable", reason: "reference-invalid" };
       const ran = await runAuthorizedOp(
         scopeSettings,
@@ -381,8 +267,7 @@ export function buildServiceAccountAdapter(settings: {
         programs,
       );
       if (!ran.ok) return { kind: "unavailable", reason: ran.reason };
-      if (ran.result.exitCode !== 0)
-        return classifyOpFailure(ran.result.stderr);
+      if (ran.result.exitCode !== 0) return readOpReadiness(ran.result.stderr);
       return { kind: "ready" };
     },
     readSecret: async (
@@ -395,18 +280,7 @@ export function buildServiceAccountAdapter(settings: {
         ["read", reference.value],
         programs,
       );
-      if (!ran.ok) return { kind: "unavailable", reason: ran.reason };
-      if (ran.result.exitCode !== 0)
-        return classifyOpFailure(ran.result.stderr);
-      const secretValue = ran.result.stdout.endsWith("\n")
-        ? ran.result.stdout.slice(0, -1)
-        : ran.result.stdout;
-      if (secretValue.length === 0)
-        return { kind: "unavailable", reason: "op-empty-secret" };
-      return {
-        kind: "secret",
-        secret: new ReadOnceSecret(secretValue),
-      };
+      return readOpSecret(ran);
     },
   };
 }
