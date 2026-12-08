@@ -1,20 +1,32 @@
 import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { inspect } from "node:util";
 import { ReadOnceSecret } from "../../src/shared/read-once-secret.ts";
 import {
   makeFixtureId,
   makeFixtureOpReference,
+  sha256Hex,
   writePolicyFile,
 } from "../support/credentials-fixtures.ts";
 import {
   collectFilesRecursively,
+  createSecretScanWorkspace,
   type ObservableSinks,
+  readLeakyOpMarkers,
   runCredentialsSubprocess,
+  scanCapturedRun,
   scanSinksForLeaks,
+  setupPrintingChildSuite,
   writeCliRunner,
+  writeDiagnosticsProbeRecord,
   writeLeakyOpDouble,
   writePrintingChild,
 } from "../support/read-once-secret-fixtures.ts";
@@ -77,152 +89,27 @@ describe("spec check 7: ReadOnceSecret redaction and five-sink secret leak scan"
     }
   });
 
-  test("approved program printing secret and args to stdout and stderr leaves zero bytes across all five sinks", () => {
+  test("approved program printing secret and args to stdout and stderr leaves zero bytes across all five sinks", async () => {
     const root = testFolder("ac6-check7-child-");
     try {
-      const userHome = join(root, "home");
-      const workingFolder = join(root, "work");
-      const callerFolder = join(root, "caller");
-      const stateRoot = join(root, "state");
-      const diagnosticsStateHome = join(root, "xdg-state");
-      mkdirSync(userHome, { recursive: true, mode: 0o700 });
-      mkdirSync(workingFolder, { recursive: true, mode: 0o700 });
-      mkdirSync(callerFolder, { recursive: true, mode: 0o700 });
-      mkdirSync(diagnosticsStateHome, { recursive: true, mode: 0o700 });
-      chmodSync(diagnosticsStateHome, 0o700);
-
+      const ws = createSecretScanWorkspace(root);
       const secretValue = `SECRET_SENTINEL_${randomBytes(10).toString("hex")}`;
       const argOne = `ARG_ALPHA_${randomBytes(6).toString("hex")}`;
       const argTwo = `ARG_BETA_${randomBytes(6).toString("hex")}`;
+      const expectedArgs: readonly string[] = [argOne, argTwo];
       const forbiddenValues = [secretValue, argOne, argTwo];
 
-      const tokenPath = join(root, "sa-token");
-      writeFileSync(tokenPath, `ops_tok_${randomBytes(8).toString("hex")}\n`, {
-        mode: 0o600,
-      });
-      const opDouble = writeLeakyOpDouble(root, {
-        fileName: "op-normal.ts",
+      const suite = setupPrintingChildSuite(
+        root,
+        ws,
         secretValue,
-        failWithLeak: false,
-      });
-
-      const stdinOkChild = writePrintingChild(root, {
-        fileName: "stdin-ok.ts",
-        delivery: { kind: "stdin" },
-        exitCode: 0,
-      });
-      const stdinFailChild = writePrintingChild(root, {
-        fileName: "stdin-fail.ts",
-        delivery: { kind: "stdin" },
-        exitCode: 7,
-      });
-      const envOkChild = writePrintingChild(root, {
-        fileName: "env-ok.ts",
-        delivery: { kind: "env", variable: "APP_API_TOKEN" },
-        exitCode: 0,
-      });
-      const envFailChild = writePrintingChild(root, {
-        fileName: "env-fail.ts",
-        delivery: { kind: "env", variable: "APP_API_TOKEN" },
-        exitCode: 9,
-      });
-
-      const opRef = makeFixtureOpReference("a", "b", "credential");
-      const policyPath = writePolicyFile(
-        join(root, "policy-dir"),
-        "policy.json",
-        {
-          scopes: {
-            "fixture-scope": {
-              adapter: "service-account",
-              vaultId: makeFixtureId("a"),
-              tokenSource: { kind: "host-secret-file", path: tokenPath },
-            },
-          },
-          rules: [
-            {
-              label: "stdin-ok",
-              name: "Stdin printing child exit 0",
-              scope: "fixture-scope",
-              reference: opRef,
-              program: stdinOkChild,
-              args: [argOne, argTwo],
-              cwd: workingFolder,
-              delivery: { kind: "stdin" },
-            },
-            {
-              label: "stdin-fail",
-              name: "Stdin printing child exit 7",
-              scope: "fixture-scope",
-              reference: opRef,
-              program: stdinFailChild,
-              args: [argOne, argTwo],
-              cwd: workingFolder,
-              delivery: { kind: "stdin" },
-            },
-            {
-              label: "env-ok",
-              name: "Env printing child exit 0",
-              scope: "fixture-scope",
-              reference: opRef,
-              program: envOkChild,
-              args: [argOne, argTwo],
-              cwd: workingFolder,
-              delivery: { kind: "env", variable: "APP_API_TOKEN" },
-            },
-            {
-              label: "env-fail",
-              name: "Env printing child exit 9",
-              scope: "fixture-scope",
-              reference: opRef,
-              program: envFailChild,
-              args: [argOne, argTwo],
-              cwd: workingFolder,
-              delivery: { kind: "env", variable: "APP_API_TOKEN" },
-            },
-          ],
-        },
+        expectedArgs,
       );
 
-      const runnerPath = writeCliRunner(root, {
-        policyPath,
-        stateRoot,
-        opPath: opDouble.path,
-        opSha256: opDouble.sha256,
-        userHome,
-        diagnosticsStateHome,
-      });
-
-      const cases = [
-        {
-          label: "stdin-ok",
-          program: stdinOkChild,
-          expectedExit: 0,
-          expectedCause: "SUCCESS_COMPLETED",
-        },
-        {
-          label: "stdin-fail",
-          program: stdinFailChild,
-          expectedExit: 3,
-          expectedCause: "DOMAIN_CREDENTIALS_CHILD_FAILED",
-        },
-        {
-          label: "env-ok",
-          program: envOkChild,
-          expectedExit: 0,
-          expectedCause: "SUCCESS_COMPLETED",
-        },
-        {
-          label: "env-fail",
-          program: envFailChild,
-          expectedExit: 3,
-          expectedCause: "DOMAIN_CREDENTIALS_CHILD_FAILED",
-        },
-      ] as const;
-
-      for (const entry of cases) {
+      for (const entry of suite.cases) {
+        rmSync(entry.markerFile, { force: true });
         const ran = runCredentialsSubprocess(
-          runnerPath,
+          suite.runnerPath,
           [
             "exec",
             "--label",
@@ -235,28 +122,41 @@ describe("spec check 7: ReadOnceSecret redaction and five-sink secret leak scan"
             argTwo,
             "--json",
           ],
-          callerFolder,
+          ws.callerFolder,
         );
         expect(ran.exitCode).toBe(entry.expectedExit);
+        expect(existsSync(entry.markerFile)).toBe(true);
+        expect(readFileSync(entry.markerFile, "utf8")).toBe("printed");
         const envelope: unknown = JSON.parse(ran.stdout);
         expect(envelope).toMatchObject({
           result: { causeCode: entry.expectedCause },
         });
-
-        const scan = scanSinksForLeaks(
-          {
-            stdout: ran.stdout,
-            stderr: ran.stderr,
-            envelopeJson: JSON.stringify(envelope),
-            diagnosticsRoot: diagnosticsStateHome,
-            stateRoot,
-          },
-          forbiddenValues,
-        );
-        expect(scan).toEqual({ clean: true, hits: [] });
+        expect(
+          scanCapturedRun(ran, JSON.stringify(envelope), ws, forbiddenValues),
+        ).toEqual({ clean: true, hits: [] });
       }
 
-      expect(collectFilesRecursively(stateRoot).length).toBeGreaterThan(0);
+      expect(collectFilesRecursively(ws.stateRoot).length).toBeGreaterThan(0);
+
+      const probeMarker = `DIAG_PROBE_${randomBytes(6).toString("hex")}`;
+      const diagnosticsFile = await writeDiagnosticsProbeRecord(
+        ws.diagnosticsStateHome,
+        probeMarker,
+      );
+      expect(diagnosticsFile).not.toBeNull();
+      if (diagnosticsFile === null) return;
+      expect(collectFilesRecursively(ws.diagnosticsStateHome)).toContain(
+        diagnosticsFile,
+      );
+      expect(
+        scanCapturedRun({ stdout: "", stderr: "" }, "", ws, [probeMarker]),
+      ).toEqual({
+        clean: false,
+        hits: [{ sink: `diagnostics:${diagnosticsFile}`, needle: probeMarker }],
+      });
+      expect(
+        scanCapturedRun({ stdout: "", stderr: "" }, "", ws, forbiddenValues),
+      ).toEqual({ clean: true, hits: [] });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -265,34 +165,26 @@ describe("spec check 7: ReadOnceSecret redaction and five-sink secret leak scan"
   test("op double leaking secret in stdout and stderr errors leaves zero bytes across all five sinks for exec, check, and check --label", () => {
     const root = testFolder("ac6-check7-op-");
     try {
-      const userHome = join(root, "home");
-      const workingFolder = join(root, "work");
-      const callerFolder = join(root, "caller");
-      const stateRoot = join(root, "state");
-      const diagnosticsStateHome = join(root, "xdg-state");
-      mkdirSync(userHome, { recursive: true, mode: 0o700 });
-      mkdirSync(workingFolder, { recursive: true, mode: 0o700 });
-      mkdirSync(callerFolder, { recursive: true, mode: 0o700 });
-      mkdirSync(diagnosticsStateHome, { recursive: true, mode: 0o700 });
-      chmodSync(diagnosticsStateHome, 0o700);
-
+      const ws = createSecretScanWorkspace(root);
       const secretValue = `OP_ERROR_SECRET_${randomBytes(10).toString("hex")}`;
       const argSentinel = `OP_ARG_VALUE_${randomBytes(6).toString("hex")}`;
       const forbiddenValues = [secretValue, argSentinel];
+      const opMarkerFile = join(root, "op-leak-marker.jsonl");
 
-      const tokenPath = join(root, "sa-token");
-      writeFileSync(tokenPath, `ops_tok_${randomBytes(8).toString("hex")}\n`, {
-        mode: 0o600,
-      });
       const opDouble = writeLeakyOpDouble(root, {
         fileName: "op-leaky-error.ts",
         secretValue,
         failWithLeak: true,
+        markerFile: opMarkerFile,
       });
 
+      const unusedChildMarker = join(root, "unused-child.marker");
       const unusedChild = writePrintingChild(root, {
         fileName: "unused-child.ts",
         delivery: { kind: "stdin" },
+        expectedSecretSha256: sha256Hex(secretValue),
+        expectedArgs: [argSentinel],
+        markerFile: unusedChildMarker,
         exitCode: 0,
       });
 
@@ -304,7 +196,7 @@ describe("spec check 7: ReadOnceSecret redaction and five-sink secret leak scan"
             "fixture-scope": {
               adapter: "service-account",
               vaultId: makeFixtureId("a"),
-              tokenSource: { kind: "host-secret-file", path: tokenPath },
+              tokenSource: { kind: "host-secret-file", path: ws.tokenPath },
             },
           },
           rules: [
@@ -315,7 +207,7 @@ describe("spec check 7: ReadOnceSecret redaction and five-sink secret leak scan"
               reference: makeFixtureOpReference("a", "b", "credential"),
               program: unusedChild,
               args: [argSentinel],
-              cwd: workingFolder,
+              cwd: ws.workingFolder,
             },
           ],
         },
@@ -323,13 +215,14 @@ describe("spec check 7: ReadOnceSecret redaction and five-sink secret leak scan"
 
       const runnerPath = writeCliRunner(root, {
         policyPath,
-        stateRoot,
+        stateRoot: ws.stateRoot,
         opPath: opDouble.path,
         opSha256: opDouble.sha256,
-        userHome,
-        diagnosticsStateHome,
+        userHome: ws.userHome,
+        diagnosticsStateHome: ws.diagnosticsStateHome,
       });
 
+      rmSync(opMarkerFile, { force: true });
       const execRan = runCredentialsSubprocess(
         runnerPath,
         [
@@ -342,32 +235,36 @@ describe("spec check 7: ReadOnceSecret redaction and five-sink secret leak scan"
           argSentinel,
           "--json",
         ],
-        callerFolder,
+        ws.callerFolder,
       );
       expect(execRan.exitCode).toBe(3);
+      expect(readLeakyOpMarkers(opMarkerFile)).toEqual([
+        { subcommand: "read", wroteStdout: true, wroteStderr: true },
+      ]);
+      expect(existsSync(unusedChildMarker)).toBe(false);
       const execEnvelope: unknown = JSON.parse(execRan.stdout);
       expect(execEnvelope).toMatchObject({
         result: { causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE" },
       });
       expect(
-        scanSinksForLeaks(
-          {
-            stdout: execRan.stdout,
-            stderr: execRan.stderr,
-            envelopeJson: JSON.stringify(execEnvelope),
-            diagnosticsRoot: diagnosticsStateHome,
-            stateRoot,
-          },
+        scanCapturedRun(
+          execRan,
+          JSON.stringify(execEnvelope),
+          ws,
           forbiddenValues,
         ),
       ).toEqual({ clean: true, hits: [] });
 
+      rmSync(opMarkerFile, { force: true });
       const checkRan = runCredentialsSubprocess(
         runnerPath,
         ["check", "--json"],
-        callerFolder,
+        ws.callerFolder,
       );
       expect(checkRan.exitCode).toBe(0);
+      expect(readLeakyOpMarkers(opMarkerFile)).toEqual([
+        { subcommand: "vault get", wroteStdout: true, wroteStderr: true },
+      ]);
       const checkEnvelope: unknown = JSON.parse(checkRan.stdout);
       expect(checkEnvelope).toMatchObject({
         result: {
@@ -378,24 +275,24 @@ describe("spec check 7: ReadOnceSecret redaction and five-sink secret leak scan"
         },
       });
       expect(
-        scanSinksForLeaks(
-          {
-            stdout: checkRan.stdout,
-            stderr: checkRan.stderr,
-            envelopeJson: JSON.stringify(checkEnvelope),
-            diagnosticsRoot: diagnosticsStateHome,
-            stateRoot,
-          },
+        scanCapturedRun(
+          checkRan,
+          JSON.stringify(checkEnvelope),
+          ws,
           forbiddenValues,
         ),
       ).toEqual({ clean: true, hits: [] });
 
+      rmSync(opMarkerFile, { force: true });
       const checkLabelRan = runCredentialsSubprocess(
         runnerPath,
         ["check", "--label", "leaky-op-rule", "--json"],
-        callerFolder,
+        ws.callerFolder,
       );
       expect(checkLabelRan.exitCode).toBe(0);
+      expect(readLeakyOpMarkers(opMarkerFile)).toEqual([
+        { subcommand: "item get", wroteStdout: true, wroteStderr: true },
+      ]);
       const checkLabelEnvelope: unknown = JSON.parse(checkLabelRan.stdout);
       expect(checkLabelEnvelope).toMatchObject({
         result: {
@@ -404,14 +301,10 @@ describe("spec check 7: ReadOnceSecret redaction and five-sink secret leak scan"
         },
       });
       expect(
-        scanSinksForLeaks(
-          {
-            stdout: checkLabelRan.stdout,
-            stderr: checkLabelRan.stderr,
-            envelopeJson: JSON.stringify(checkLabelEnvelope),
-            diagnosticsRoot: diagnosticsStateHome,
-            stateRoot,
-          },
+        scanCapturedRun(
+          checkLabelRan,
+          JSON.stringify(checkLabelEnvelope),
+          ws,
           forbiddenValues,
         ),
       ).toEqual({ clean: true, hits: [] });
@@ -420,17 +313,93 @@ describe("spec check 7: ReadOnceSecret redaction and five-sink secret leak scan"
     }
   });
 
-  test("negative control: planted debug print leaking secret or arg into any sink fails the leak scan", () => {
+  test("negative control: planted debug print leaking secret or arg through real subprocess capture and file sinks fails the leak scan", () => {
     const root = testFolder("ac6-check7-nc-");
     try {
+      const ws = createSecretScanWorkspace(root);
       const diagnosticsRoot = join(root, "diagnostics");
-      const stateRoot = join(root, "state");
+      const stateRoot = join(root, "state-nc");
       mkdirSync(diagnosticsRoot, { recursive: true, mode: 0o700 });
       mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
 
       const secretValue = `PLANTED_SECRET_${randomBytes(8).toString("hex")}`;
       const argValue = `PLANTED_ARG_${randomBytes(6).toString("hex")}`;
       const forbidden = [secretValue, argValue];
+
+      const opDouble = writeLeakyOpDouble(root, {
+        fileName: "op-nc.ts",
+        secretValue,
+        failWithLeak: false,
+      });
+      const policyPath = writePolicyFile(
+        join(root, "policy-dir"),
+        "policy.json",
+        {
+          scopes: {
+            "fixture-scope": {
+              adapter: "service-account",
+              vaultId: makeFixtureId("a"),
+              tokenSource: { kind: "host-secret-file", path: ws.tokenPath },
+            },
+          },
+          rules: [],
+        },
+      );
+
+      const stderrLeakRunner = writeCliRunner(root, {
+        fileName: "run-planted-stderr.ts",
+        policyPath,
+        stateRoot: ws.stateRoot,
+        opPath: opDouble.path,
+        opSha256: opDouble.sha256,
+        userHome: ws.userHome,
+        diagnosticsStateHome: ws.diagnosticsStateHome,
+        plantedLeak: { stderr: `debug secret=${secretValue}\n` },
+      });
+      const stderrRan = runCredentialsSubprocess(
+        stderrLeakRunner,
+        ["check", "--json"],
+        ws.callerFolder,
+      );
+      expect(stderrRan.exitCode).toBe(0);
+      const stderrEnvelope: unknown = JSON.parse(stderrRan.stdout);
+      const stderrSubprocessLeak = scanCapturedRun(
+        stderrRan,
+        JSON.stringify(stderrEnvelope),
+        ws,
+        forbidden,
+      );
+      expect(stderrSubprocessLeak.clean).toBe(false);
+      expect(stderrSubprocessLeak.hits).toEqual([
+        { sink: "stderr", needle: secretValue },
+      ]);
+
+      const stdoutLeakRunner = writeCliRunner(root, {
+        fileName: "run-planted-stdout.ts",
+        policyPath,
+        stateRoot: ws.stateRoot,
+        opPath: opDouble.path,
+        opSha256: opDouble.sha256,
+        userHome: ws.userHome,
+        diagnosticsStateHome: ws.diagnosticsStateHome,
+        plantedLeak: { stdout: `debug arg=${argValue}\n` },
+      });
+      const stdoutRan = runCredentialsSubprocess(
+        stdoutLeakRunner,
+        ["check", "--json"],
+        ws.callerFolder,
+      );
+      expect(stdoutRan.exitCode).toBe(0);
+      const stdoutSubprocessLeak = scanCapturedRun(
+        stdoutRan,
+        "",
+        ws,
+        forbidden,
+      );
+      expect(stdoutSubprocessLeak.clean).toBe(false);
+      expect(stdoutSubprocessLeak.hits).toEqual([
+        { sink: "stdout", needle: argValue },
+      ]);
 
       const cleanBase: ObservableSinks = {
         stdout: '{"result":{"causeCode":"SUCCESS_COMPLETED"}}',
@@ -443,22 +412,6 @@ describe("spec check 7: ReadOnceSecret redaction and five-sink secret leak scan"
         clean: true,
         hits: [],
       });
-
-      const stdoutLeak = scanSinksForLeaks(
-        { ...cleanBase, stdout: `debug: ${secretValue}` },
-        forbidden,
-      );
-      expect(stdoutLeak.clean).toBe(false);
-      expect(stdoutLeak.hits).toEqual([
-        { sink: "stdout", needle: secretValue },
-      ]);
-
-      const stderrLeak = scanSinksForLeaks(
-        { ...cleanBase, stderr: `debug arg=${argValue}` },
-        forbidden,
-      );
-      expect(stderrLeak.clean).toBe(false);
-      expect(stderrLeak.hits).toEqual([{ sink: "stderr", needle: argValue }]);
 
       const diagnosticsFile = join(diagnosticsRoot, "run.jsonl");
       writeFileSync(diagnosticsFile, `{"debug":"${secretValue}"}\n`, {

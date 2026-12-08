@@ -1,12 +1,19 @@
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   readFileSync,
   watch,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { writeExecutableWithSha256 } from "./credentials-fixtures.ts";
+import { testBuild } from "../../src/builds/test.ts";
+import {
+  makeFixtureId,
+  makeFixtureOpReference,
+  writeExecutableWithSha256,
+  writePolicyFile,
+} from "./credentials-fixtures.ts";
 
 export function isProcessAlive(pid: number): boolean {
   try {
@@ -183,6 +190,60 @@ export function waitForSettlementOrDeadline<T>(
       },
     );
   });
+}
+
+export function createStallOperationBuild(options: {
+  readonly root: string;
+  readonly name: string;
+  readonly tokenPath: string;
+  readonly dummyChild: string;
+  readonly workingFolder: string;
+  readonly userHome: string;
+  readonly callerFolder: string;
+}): {
+  readonly built: ReturnType<typeof testBuild>;
+  readonly pidFile: string;
+} {
+  const subRoot = join(options.root, options.name);
+  mkdirSync(subRoot, { recursive: true, mode: 0o700 });
+  const pidFile = join(subRoot, "op.pid");
+  const opDouble = writeStallingOpDouble(subRoot, {
+    fileName: "op-stall.ts",
+    pidFile,
+  });
+  const policyPath = writePolicyFile(
+    join(subRoot, "policy-dir"),
+    "policy.json",
+    {
+      scopes: {
+        "stall-scope": {
+          adapter: "service-account",
+          vaultId: makeFixtureId("a"),
+          tokenSource: { kind: "host-secret-file", path: options.tokenPath },
+        },
+      },
+      rules: [
+        {
+          label: "stall-rule",
+          name: "Stall rule",
+          scope: "stall-scope",
+          reference: makeFixtureOpReference("a", "b", "credential"),
+          program: options.dummyChild,
+          args: [],
+          cwd: options.workingFolder,
+        },
+      ],
+    },
+  );
+  const built = testBuild({
+    policyPath,
+    stateRoot: join(subRoot, "state"),
+    opPath: opDouble.path,
+    opSha256: opDouble.sha256,
+    userHome: options.userHome,
+    callerFolder: () => options.callerFolder,
+  });
+  return { built, pidFile };
 }
 
 export function parsePidsRecord(raw: string): {

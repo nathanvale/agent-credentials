@@ -31,6 +31,7 @@ import {
 } from "../support/credentials-fixtures.ts";
 import {
   assertNoSurvivors,
+  createStallOperationBuild,
   isProcessAlive,
   killGroupBestEffort,
   killPidBestEffort,
@@ -163,48 +164,16 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
       });
       chmodSync(dummyChild, 0o700);
 
-      const makeOperationBuild = (name: string) => {
-        const subRoot = join(root, name);
-        mkdirSync(subRoot, { recursive: true, mode: 0o700 });
-        const pidFile = join(subRoot, "op.pid");
-        const opDouble = writeStallingOpDouble(subRoot, {
-          fileName: "op-stall.ts",
-          pidFile,
-        });
-        const policyPath = writePolicyFile(
-          join(subRoot, "policy-dir"),
-          "policy.json",
-          {
-            scopes: {
-              "stall-scope": {
-                adapter: "service-account",
-                vaultId: makeFixtureId("a"),
-                tokenSource: { kind: "host-secret-file", path: tokenPath },
-              },
-            },
-            rules: [
-              {
-                label: "stall-rule",
-                name: "Stall rule",
-                scope: "stall-scope",
-                reference: makeFixtureOpReference("a", "b", "credential"),
-                program: dummyChild,
-                args: [],
-                cwd: workingFolder,
-              },
-            ],
-          },
-        );
-        const built = testBuild({
-          policyPath,
-          stateRoot: join(subRoot, "state"),
-          opPath: opDouble.path,
-          opSha256: opDouble.sha256,
+      const makeOperationBuild = (name: string) =>
+        createStallOperationBuild({
+          root,
+          name,
+          tokenPath,
+          dummyChild,
+          workingFolder,
           userHome,
-          callerFolder: () => callerFolder,
+          callerFolder,
         });
-        return { built, pidFile };
-      };
 
       const execCase = makeOperationBuild("exec-stall");
       const checkScopeCase = makeOperationBuild("check-scope-stall");
@@ -293,7 +262,8 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
 
   test("negative control: killing only parent PID without process-group stop leaves grandchild alive and fails survivor assertion", async () => {
     const root = testFolder("ac6-check9-nc-group-");
-    let childPid: number | undefined;
+    let spawnedProc: ReturnType<typeof Bun.spawn> | undefined;
+    let parentPid: number | undefined;
     let grandchildPid: number | undefined;
     try {
       const pidsFile = join(root, "pids.json");
@@ -311,22 +281,28 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
         stdout: "ignore",
         stderr: "ignore",
       });
+      spawnedProc = proc;
+      const capturedParentPid = proc.pid;
+      parentPid = capturedParentPid;
 
       const pids = parsePidsRecord(await waitForFileContent(pidsFile, 5_000));
-      childPid = pids.childPid;
       grandchildPid = pids.grandchildPid;
+      expect(pids.childPid).toBe(capturedParentPid);
 
-      process.kill(childPid, "SIGKILL");
+      process.kill(capturedParentPid, "SIGKILL");
       await proc.exited;
 
-      const check = assertNoSurvivors([childPid, grandchildPid]);
+      const check = assertNoSurvivors([capturedParentPid, grandchildPid]);
       expect(check.allDead).toBe(false);
       expect(check.survivors).toEqual([grandchildPid]);
     } finally {
-      if (childPid !== undefined && isProcessAlive(childPid))
-        killGroupBestEffort(childPid);
+      if (parentPid !== undefined) {
+        killGroupBestEffort(parentPid);
+        if (isProcessAlive(parentPid)) killPidBestEffort(parentPid);
+      }
       if (grandchildPid !== undefined && isProcessAlive(grandchildPid))
         killPidBestEffort(grandchildPid);
+      if (spawnedProc !== undefined) await spawnedProc.exited;
       rmSync(root, { recursive: true, force: true });
     }
   }, 10_000);
