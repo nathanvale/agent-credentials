@@ -312,23 +312,34 @@ export async function runExecRule(
   );
 
   if (outcome.kind !== "ran") {
-    if (outcome.kind === "held-lock")
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_HELD",
-        message: "Another run holds the lock for this access rule.",
-      };
-    if (outcome.kind === "unresolved-case")
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_UNRESOLVED",
-        message: "An unresolved case blocks this access rule.",
-      };
-    return {
-      kind: "unchanged",
-      causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-      message: "The state journal could not be opened.",
-    };
+    switch (outcome.kind) {
+      case "held-lock":
+      case "busy":
+        return {
+          kind: "unchanged",
+          causeCode: "DOMAIN_CREDENTIALS_HELD",
+          message: "Another run holds the lock for this access rule.",
+        };
+      case "unresolved-case":
+        return {
+          kind: "unchanged",
+          causeCode: "DOMAIN_CREDENTIALS_UNRESOLVED",
+          message: "An unresolved case blocks this access rule.",
+        };
+      case "unavailable":
+      case "denied":
+      case "approval-lost":
+      case "approval-unavailable":
+        return {
+          kind: "unchanged",
+          causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+          message: "The state journal could not be opened.",
+        };
+      default: {
+        const unhandled: never = outcome;
+        throw new Error(`Unhandled transaction refusal: ${String(unhandled)}`);
+      }
+    }
   }
 
   if (outcome.proof.transactionState === "unchanged") {
