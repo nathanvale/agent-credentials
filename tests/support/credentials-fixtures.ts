@@ -14,6 +14,32 @@ type OpCallRecord = {
   readonly env: Readonly<Record<string, string>>;
 };
 
+export const releaseAdapterNames = ["service-account", "desktop-app"] as const;
+
+export type ReleaseAdapterName = (typeof releaseAdapterNames)[number];
+
+export function makeReleaseScopeSettings(
+  adapter: ReleaseAdapterName,
+  options: {
+    readonly vaultId: string;
+    readonly tokenPath: string;
+    readonly account: string;
+  },
+): Readonly<Record<string, unknown>> {
+  if (adapter === "service-account") {
+    return {
+      adapter: "service-account",
+      vaultId: options.vaultId,
+      tokenSource: { kind: "host-secret-file", path: options.tokenPath },
+    };
+  }
+  return {
+    adapter: "desktop-app",
+    vaultId: options.vaultId,
+    account: options.account,
+  };
+}
+
 export function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }

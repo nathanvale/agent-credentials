@@ -173,7 +173,7 @@ export function buildServiceAccountAdapter(settings: {
   readonly hostUid: number;
   readonly helperTimeoutMilliseconds?: Milliseconds;
   readonly now?: () => number;
-}): CredentialAdapter {
+}): Extract<CredentialAdapter, { readonly reportsMissingOnCheck: true }> {
   const timing = readOpMilliseconds(settings.helperTimeoutMilliseconds);
   const now = settings.now ?? ((): number => performance.now());
 

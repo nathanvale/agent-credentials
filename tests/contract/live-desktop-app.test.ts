@@ -40,6 +40,9 @@ function discoverDesktopAccountUuid(userHome: string): string {
       timeout: 15_000,
     },
   );
+  if (listed.exitedDueToTimeout) {
+    throw new Error("Timed out listing desktop-app accounts.");
+  }
   if (listed.exitCode !== 0) {
     throw new Error(
       `Failed to list desktop-app accounts (exit ${String(listed.exitCode)}).`,
@@ -155,6 +158,7 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
           stderr: "pipe",
           timeout: 30_000,
         });
+        expect(scopeCheck.exitedDueToTimeout).toBe(false);
         expect(scopeCheck.exitCode).toBe(0);
         expect(scopeCheck.stdout.toString()).toContain("SUCCESS_UNCHANGED");
 
@@ -170,6 +174,7 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
             timeout: 30_000,
           },
         );
+        expect(labelCheck.exitedDueToTimeout).toBe(false);
         expect(labelCheck.exitCode).toBe(0);
         expect(labelCheck.stdout.toString()).toContain("SUCCESS_UNCHANGED");
         expect(labelCheck.stdout.toString()).not.toContain('"missing"');
@@ -193,6 +198,8 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
             stderr: "pipe",
           },
         );
+        const execStdoutPromise = new Response(execProc.stdout).text();
+        const execStderrPromise = new Response(execProc.stderr).text();
         let stdinPsOutput = "";
         try {
           await waitForFile(syncFolder, childReadyName, 30_000);
@@ -206,11 +213,15 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
           writeFileSync(childStopFile, "stop");
           await stopSpawnedProcess(execProc);
         }
-        const execStdout = await new Response(execProc.stdout).text();
+        const [execStdout, execStderr] = await Promise.all([
+          execStdoutPromise,
+          execStderrPromise,
+        ]);
         expect(execProc.exitCode).toBe(0);
         expect(execStdout).toContain("SUCCESS_COMPLETED");
         expect(stdinPsOutput.includes(created.secretValue)).toBe(false);
         expect(execStdout.includes(created.secretValue)).toBe(false);
+        expect(execStderr.includes(created.secretValue)).toBe(false);
 
         const unapproved = Bun.spawnSync(
           [
@@ -229,6 +240,7 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
             timeout: 15_000,
           },
         );
+        expect(unapproved.exitedDueToTimeout).toBe(false);
         expect(unapproved.exitCode).toBe(3);
         expect(unapproved.stdout.toString()).toContain(
           "DOMAIN_CREDENTIALS_UNAPPROVED",
@@ -240,6 +252,7 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
           stderr: "pipe",
           timeout: 15_000,
         });
+        expect(pending.exitedDueToTimeout).toBe(false);
         expect(pending.exitCode).toBe(0);
         expect(pending.stdout.toString()).toContain('"cases":[]');
       } finally {

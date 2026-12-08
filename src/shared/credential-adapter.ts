@@ -71,9 +71,8 @@ export type OpVerifier = (
   programs: ProgramsCapability,
 ) => Promise<OpVerifierCheck>;
 
-export type CredentialAdapter = {
+type CredentialAdapterBase = {
   readonly name: CredentialAdapterName;
-  readonly reportsMissingOnCheck: boolean;
   readonly verify: (programs: ProgramsCapability) => Promise<OpVerifierCheck>;
   readonly validateSecretReference: (
     reference: string,
@@ -83,17 +82,30 @@ export type CredentialAdapter = {
     scopeSettings: SecretScopeSettings,
     programs: ProgramsCapability,
   ) => Promise<ScopeReadiness>;
-  readonly checkReference: (
-    reference: SecretReference,
-    scopeSettings: SecretScopeSettings,
-    programs: ProgramsCapability,
-  ) => Promise<ReferenceReadiness>;
   readonly readSecret: (
     reference: SecretReference,
     scopeSettings: SecretScopeSettings,
     programs: ProgramsCapability,
   ) => Promise<SecretRead>;
 };
+
+export type CredentialAdapter =
+  | (CredentialAdapterBase & {
+      readonly reportsMissingOnCheck: true;
+      readonly checkReference: (
+        reference: SecretReference,
+        scopeSettings: SecretScopeSettings,
+        programs: ProgramsCapability,
+      ) => Promise<ReferenceReadiness>;
+    })
+  | (CredentialAdapterBase & {
+      readonly reportsMissingOnCheck: false;
+      readonly checkReference: (
+        reference: SecretReference,
+        scopeSettings: SecretScopeSettings,
+        programs: ProgramsCapability,
+      ) => Promise<ScopeReadiness>;
+    });
 
 export type AdapterRegistry = ReadonlyMap<
   CredentialAdapterName,

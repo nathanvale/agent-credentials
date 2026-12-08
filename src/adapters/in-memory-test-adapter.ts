@@ -15,7 +15,7 @@ import {
 export function buildInMemoryTestAdapter(
   secrets: ReadonlyMap<string, string>,
   onRead?: () => void,
-): CredentialAdapter {
+): Extract<CredentialAdapter, { readonly reportsMissingOnCheck: true }> {
   return {
     name: "in-memory-test",
     reportsMissingOnCheck: true,

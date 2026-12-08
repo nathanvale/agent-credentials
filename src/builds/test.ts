@@ -36,11 +36,11 @@ type TestBuildSettings = {
   readonly matchAccessRule?: CredentialPolicySeam["match"];
   readonly checkTripwire?: CredentialPolicySeam["checkTripwire"];
   readonly overrideServiceAccountAdapter?: (
-    base: CredentialAdapter,
+    base: Extract<CredentialAdapter, { readonly reportsMissingOnCheck: true }>,
   ) => CredentialAdapter;
   readonly serviceAccountHelperTimeoutMs?: Milliseconds;
   readonly overrideDesktopAppAdapter?: (
-    base: CredentialAdapter,
+    base: Extract<CredentialAdapter, { readonly reportsMissingOnCheck: false }>,
   ) => CredentialAdapter;
   readonly desktopAppHelperTimeoutMs?: Milliseconds;
 };

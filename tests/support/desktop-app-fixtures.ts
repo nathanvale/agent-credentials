@@ -1,9 +1,15 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { buildDesktopAppAdapter } from "../../src/adapters/desktop-app-adapter.ts";
+import { buildServiceAccountAdapter } from "../../src/adapters/service-account-adapter.ts";
+import { testBuild } from "../../src/builds/test.ts";
+import { readAbsolutePath } from "../../src/shared/secret-references.ts";
 import {
   makeFixtureId,
   makeFixtureOpReference,
+  makeReleaseScopeSettings,
+  type ReleaseAdapterName,
   type readOpRecords,
   sha256Hex,
   writeFixtureChild,
@@ -88,6 +94,22 @@ export function assertDesktopReadRecord(
   assertDesktopOpEnvironment(record, expectedHome);
 }
 
+function createWorkspaceDirs(root: string): {
+  readonly userHome: string;
+  readonly workingFolder: string;
+  readonly callerFolder: string;
+  readonly stateRoot: string;
+} {
+  const userHome = join(root, "home");
+  const workingFolder = join(root, "work");
+  const callerFolder = join(root, "caller");
+  const stateRoot = join(root, "state");
+  mkdirSync(userHome, { recursive: true, mode: 0o700 });
+  mkdirSync(workingFolder, { recursive: true, mode: 0o700 });
+  mkdirSync(callerFolder, { recursive: true, mode: 0o700 });
+  return { userHome, workingFolder, callerFolder, stateRoot };
+}
+
 export function createDesktopAppWorkspace(
   root: string,
   options?: {
@@ -122,13 +144,8 @@ export function createDesktopAppWorkspace(
   readonly opRef: string;
   readonly secretValue: string;
 } {
-  const userHome = join(root, "home");
-  const workingFolder = join(root, "work");
-  const callerFolder = join(root, "caller");
-  const stateRoot = join(root, "state");
-  mkdirSync(userHome, { recursive: true, mode: 0o700 });
-  mkdirSync(workingFolder, { recursive: true, mode: 0o700 });
-  mkdirSync(callerFolder, { recursive: true, mode: 0o700 });
+  const { userHome, workingFolder, callerFolder, stateRoot } =
+    createWorkspaceDirs(root);
 
   const secretValue =
     options?.secretValue ?? `desktop-secret-${randomBytes(8).toString("hex")}`;
@@ -185,5 +202,193 @@ export function createDesktopAppWorkspace(
     vaultId,
     opRef,
     secretValue,
+  };
+}
+
+export function readAdapterReportsMissingOnCheck(
+  adapterName: ReleaseAdapterName,
+): boolean {
+  const opPath = readAbsolutePath(join("/", "bin", "false"));
+  const userHome = readAbsolutePath(join("/", "tmp"));
+  if (opPath === undefined || userHome === undefined) {
+    throw new Error("Fixture paths were not absolute.");
+  }
+  const noopVerifier = () => Promise.resolve({ ok: true as const });
+  const adapter =
+    adapterName === "desktop-app"
+      ? buildDesktopAppAdapter({ opPath, opVerifier: noopVerifier, userHome })
+      : buildServiceAccountAdapter({
+          opPath,
+          opVerifier: noopVerifier,
+          userHome,
+          hostUid: 501,
+        });
+  return adapter.reportsMissingOnCheck;
+}
+
+export function siblingReleaseAdapter(
+  adapterName: ReleaseAdapterName,
+): ReleaseAdapterName {
+  return adapterName === "desktop-app" ? "service-account" : "desktop-app";
+}
+
+export function createReleaseSuiteWorkspace(
+  root: string,
+  adapterName: ReleaseAdapterName,
+  opMode: "normal" | "missing" | "oversized" = "normal",
+) {
+  const { userHome, workingFolder, callerFolder, stateRoot } =
+    createWorkspaceDirs(root);
+
+  const tokenValue = `ops_coexist_${adapterName}`;
+  const tokenPath = join(root, "sa-token");
+  writeFileSync(tokenPath, `${tokenValue}\n`, { mode: 0o600 });
+
+  const secretValue = `suite-secret-${adapterName}-${makeRandomFixtureAccount()}`;
+  const account = makeRandomFixtureAccount();
+  const siblingAccount = makeRandomFixtureAccount();
+  const recordFile = join(root, "op-suite.jsonl");
+  const opDouble = writeOpDouble(root, {
+    recordFile,
+    secretValue,
+    mode: opMode,
+  });
+
+  const childArgs = ["--mode", "stdin"];
+  const envArgs = ["--mode", "env"];
+  const stdinChild = writeFixtureChild(root, {
+    secretSha256: sha256Hex(secretValue),
+    args: childArgs,
+    workingFolder,
+    home: userHome,
+    delivery: { kind: "stdin" },
+    fileName: "stdin-child.ts",
+  });
+  const envChild = writeFixtureChild(root, {
+    secretSha256: sha256Hex(secretValue),
+    args: envArgs,
+    workingFolder,
+    home: userHome,
+    delivery: { kind: "env", variable: "DESKTOP_API_TOKEN" },
+    fileName: "env-child.ts",
+  });
+  const otherChild = writeFixtureChild(root, {
+    secretSha256: sha256Hex(secretValue),
+    args: ["--other"],
+    workingFolder,
+    home: userHome,
+    fileName: "other-child.ts",
+  });
+  const failingChild = writeFixtureChild(root, {
+    secretSha256: sha256Hex(secretValue),
+    args: [],
+    workingFolder,
+    home: userHome,
+    exitCode: 7,
+    fileName: "failing-child.ts",
+  });
+
+  const vaultA = makeFixtureId("a");
+  const vaultB = makeFixtureId("c");
+  const vaultC = makeFixtureId("d");
+  const opRef = makeFixtureOpReference("a", "b", "credential");
+  const policyPath = writePolicyFile(join(root, "policy-dir"), "policy.json", {
+    scopes: {
+      "primary-scope": makeReleaseScopeSettings(adapterName, {
+        vaultId: vaultA,
+        tokenPath,
+        account,
+      }),
+      "ruleless-scope": makeReleaseScopeSettings(adapterName, {
+        vaultId: vaultB,
+        tokenPath,
+        account,
+      }),
+      "sibling-scope": makeReleaseScopeSettings(
+        siblingReleaseAdapter(adapterName),
+        {
+          vaultId: vaultC,
+          tokenPath,
+          account: siblingAccount,
+        },
+      ),
+    },
+    rules: [
+      {
+        label: "rule-stdin",
+        name: "Explicit stdin rule",
+        scope: "primary-scope",
+        reference: opRef,
+        program: stdinChild,
+        args: childArgs,
+        cwd: workingFolder,
+        delivery: { kind: "stdin" },
+      },
+      {
+        label: "rule-default",
+        name: "Default stdin rule",
+        scope: "primary-scope",
+        reference: opRef,
+        program: stdinChild,
+        args: childArgs,
+        cwd: workingFolder,
+      },
+      {
+        label: "rule-env",
+        name: "Env delivery rule",
+        scope: "primary-scope",
+        reference: opRef,
+        program: envChild,
+        args: envArgs,
+        cwd: workingFolder,
+        delivery: { kind: "env", variable: "DESKTOP_API_TOKEN" },
+      },
+      {
+        label: "rule-other",
+        name: "Other program rule",
+        scope: "primary-scope",
+        reference: opRef,
+        program: otherChild,
+        args: ["--other"],
+        cwd: workingFolder,
+      },
+      {
+        label: "rule-fail",
+        name: "Failing child rule",
+        scope: "primary-scope",
+        reference: opRef,
+        program: failingChild,
+        args: [],
+        cwd: workingFolder,
+      },
+    ],
+  });
+
+  const built = testBuild({
+    policyPath,
+    stateRoot,
+    opPath: opDouble.path,
+    opSha256: opDouble.sha256,
+    userHome,
+    callerFolder: () => callerFolder,
+  });
+
+  return {
+    userHome,
+    workingFolder,
+    callerFolder,
+    stateRoot,
+    tokenValue,
+    secretValue,
+    account,
+    recordFile,
+    opDouble,
+    opRef,
+    stdinChild,
+    envChild,
+    otherChild,
+    failingChild,
+    policyPath,
+    built,
   };
 }

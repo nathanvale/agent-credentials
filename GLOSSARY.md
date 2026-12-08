@@ -13,7 +13,7 @@ The host-owned file declaring allowed **Secret scopes** and **Access rules** for
 _Avoid_: policy (unqualified, outside the policy file); allowlist; config (for the credential policy)
 
 **Secret scope**:
-A 1Password vault or macOS Keychain service that is part of a **Credential policy** and mapped to one **Credential adapter**; see also **Secret reference**.
+A 1Password vault (with a **Token source** for the **Service-account adapter** or an `account` field for the **Desktop-app adapter**) or macOS Keychain service that is part of a **Credential policy** and mapped to one **Credential adapter**; see also **Secret reference**.
 Here Secret scope means a policy-allowed container of secrets, not an OAuth permission or a state add-on coordination lock resource.
 _Avoid_: scope (unqualified, outside the policy file); vault (when a Keychain service is also meant); namespace
 
@@ -87,7 +87,7 @@ The one name a repository's **Playground**, **Playground service account** and K
 _Avoid_: playground name, vault slug
 
 **Desktop-app adapter**:
-A kind of **Credential adapter** that reads 1Password secrets through the interactive 1Password desktop app with owner biometric unlock, using the **Secret scope**'s 1Password account (`OnePasswordAccount`) and never reporting `missing` on check.
+A kind of **Credential adapter** that reads 1Password secrets through the interactive 1Password desktop app with owner biometric unlock, using the **Secret scope**'s `account` field (`OnePasswordAccount`, any non-flag 1Password account identifier, shorthand, or UUID passed to `op --account`, distinct from a 26-character **1Password ID**) and never reporting `missing` on check.
 _Avoid_: desktop adapter, interactive adapter, Touch ID adapter
 
 **Keychain adapter**:
@@ -136,7 +136,7 @@ The `credentials exec` changing command that executes an approved program with a
 A held or unresolved **Credential execution** case reported by `credentials pending`.
 
 **1Password ID**:
-A 26-character lowercase base32 (`[a-z2-7]{26}`) 1Password vault, item, or account identifier (`OnePasswordId` in code), held only in a host-owned **Credential policy** or **Tool secret map** and refused in tracked files and commit history.
+A 26-character lowercase base32 (`[a-z2-7]{26}`) 1Password vault, item, or account identifier (`OnePasswordId` in code), held only in a host-owned **Credential policy** or **Tool secret map** and refused in tracked files and commit history; distinct from a **Desktop-app adapter** scope's `account` (`OnePasswordAccount`), which accepts any non-flag account identifier, shorthand, or UUID passed to `op --account`.
 
 **Adapter registry**:
 The build-time map of registered **Credential adapters** compiled into a build.

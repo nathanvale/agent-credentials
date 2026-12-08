@@ -76,6 +76,9 @@ export function readPlaygroundToken(userHome: string): string {
       timeout: 15_000,
     },
   );
+  if (result.exitedDueToTimeout) {
+    throw new Error("Timed out reading Playground token from login Keychain.");
+  }
   if (result.exitCode !== 0) {
     throw new Error(
       `Failed to read Playground token from login Keychain (exit ${String(result.exitCode)}).`,
@@ -109,6 +112,11 @@ export function runPlaygroundOp(
     stderr: "pipe",
     timeout: 30_000,
   });
+  if (result.exitedDueToTimeout) {
+    throw new Error(
+      `Timed out running op ${args[0] ?? "command"} against Playground.`,
+    );
+  }
   return {
     exitCode: result.exitCode,
     stdout: result.stdout.toString(),
@@ -124,6 +132,9 @@ export function inspectProcessEnv(pid: number): string {
     stderr: "pipe",
     timeout: 10_000,
   });
+  if (result.exitedDueToTimeout) {
+    throw new Error(`ps eww -p ${String(pid)} timed out.`);
+  }
   if (result.exitCode !== 0) {
     throw new Error(
       `ps eww -p ${String(pid)} failed with exit ${String(result.exitCode)}`,
@@ -212,6 +223,9 @@ export function compileLiveBuildWithShim(
     ],
     { cwd: root, stdout: "pipe", stderr: "pipe", timeout: 60_000 },
   );
+  if (compile.exitedDueToTimeout) {
+    throw new Error("Timed out compiling live build.");
+  }
   if (compile.exitCode !== 0) {
     throw new Error(
       `Failed to compile live build (exit ${String(compile.exitCode)}): ${compile.stderr.toString()}`,

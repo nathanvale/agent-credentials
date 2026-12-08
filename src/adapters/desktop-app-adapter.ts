@@ -3,7 +3,6 @@ import type {
   CredentialAdapter,
   OpVerifier,
   OpVerifierCheck,
-  ReferenceReadiness,
   ScopeReadiness,
   SecretRead,
   SecretScopeSettings,
@@ -27,7 +26,7 @@ export function buildDesktopAppAdapter(settings: {
   readonly opVerifier: OpVerifier;
   readonly userHome: AbsolutePath;
   readonly helperTimeoutMilliseconds?: Milliseconds;
-}): CredentialAdapter {
+}): Extract<CredentialAdapter, { readonly reportsMissingOnCheck: false }> {
   const timing = readOpMilliseconds(settings.helperTimeoutMilliseconds);
   const environment = buildChildEnvironment(settings.userHome);
 
@@ -74,7 +73,7 @@ export function buildDesktopAppAdapter(settings: {
       reference: SecretReference,
       scopeSettings: SecretScopeSettings,
       programs: ProgramsCapability,
-    ): Promise<ReferenceReadiness> => {
+    ): Promise<ScopeReadiness> => {
       if (scopeSettings.adapter !== "desktop-app")
         return { kind: "unavailable", reason: "adapter-mismatch" };
       const parsed = readOnePasswordScopeReference(

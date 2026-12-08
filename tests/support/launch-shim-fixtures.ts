@@ -4,6 +4,8 @@ import { join } from "node:path";
 import {
   makeFixtureId,
   makeFixtureOpReference,
+  makeReleaseScopeSettings,
+  type ReleaseAdapterName,
   sha256Hex,
   writeOpDouble,
   writePolicyFile,
@@ -33,6 +35,7 @@ type Check5Workspace = {
   readonly opSha256: string;
   readonly recordFile: string;
   readonly tokenValue: string;
+  readonly account: string;
   readonly secretValue: string;
   readonly fakeOpPath: string;
   readonly fakeDotfilesBinOpPath: string;
@@ -89,7 +92,10 @@ process.exit(0);
 
 export function createCheck5Workspace(
   prefix: string,
-  options?: { readonly missingToken?: boolean },
+  options?: {
+    readonly missingToken?: boolean;
+    readonly adapter?: ReleaseAdapterName;
+  },
 ): Check5Workspace {
   const root = testFolder(prefix);
   const callerFolder = join(root, "caller");
@@ -184,14 +190,16 @@ export function createCheck5Workspace(
     home: userInfo().homedir,
   });
 
+  const adapter: ReleaseAdapterName = options?.adapter ?? "service-account";
+  const account = "acct-check5-fixture";
+  const scopeSettings = makeReleaseScopeSettings(adapter, {
+    vaultId: makeFixtureId("a"),
+    tokenPath,
+    account,
+  });
+
   const policyPath = writePolicyFile(policyFolder, "policy.json", {
-    scopes: {
-      "fixture-scope": {
-        adapter: "service-account",
-        vaultId: makeFixtureId("a"),
-        tokenSource: { kind: "host-secret-file", path: tokenPath },
-      },
-    },
+    scopes: { "fixture-scope": scopeSettings },
     rules: [
       {
         label: "check5-rule",
@@ -206,13 +214,7 @@ export function createCheck5Workspace(
   });
 
   const fakePolicy = {
-    scopes: {
-      "fixture-scope": {
-        adapter: "service-account",
-        vaultId: makeFixtureId("a"),
-        tokenSource: { kind: "host-secret-file", path: tokenPath },
-      },
-    },
+    scopes: { "fixture-scope": scopeSettings },
     rules: [],
   };
   const fakeHomePolicyPath = writePolicyFile(
@@ -248,6 +250,7 @@ export function createCheck5Workspace(
     opSha256: opDouble.sha256,
     recordFile,
     tokenValue,
+    account,
     secretValue,
     fakeOpPath,
     fakeDotfilesBinOpPath,
