@@ -3,22 +3,46 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "packageManager": "bun@1.4.4",
+  "main": "src/cli.ts",
+  "devEngines": {
+    "packageManager": {
+      "name": "bun",
+      "version": "1.4.5",
+      "onFail": "error"
+    }
+  },
   "scripts": {
     "start": "bun run src/cli.ts",
-    "check": "bun run check:bundles && bun run lint && bun run format:check && bun run typecheck && bun run test && bun run --silent quality:fallow",
+    "check": "bun run check:static && turbo run build test --output-logs=errors-only",
+    "check:static": "bun run check:standards-block && bun run check:file-size && bun run check:toolchain && bun run check:bundles && bun run lint && bun run lint:md && bun run format:check && bun run typecheck && turbo boundaries && bun run --silent quality:fallow && bun run --silent quality:fallow:prune-check && bun run --silent quality:fallow:gate",
+    "build": "bun scripts/build-bundles.ts",
     "build:bundles": "bun scripts/build-bundles.ts",
     "check:bundles": "bun scripts/build-bundles.ts --check",
     "regenerate": "bun run build:bundles",
-    "check:changesets": "bun run --bun changeset status --since origin/main && bun scripts/check-gated-paths.ts",
+    "check:changesets": "bun scripts/check-gated-paths.ts && bun run --bun changeset status --since \"${BASE:-origin/main}\"",
     "check:recorded-health-sizes": "bun scripts/check-recorded-health-sizes.ts",
+    "check:commit-labels": "bun scripts/check-commit-labels.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "bun scripts/test-run.ts",
-    "quality:fallow": "node_modules/.bin/fallow --format json --quiet --type-aware --type-aware-require complete --fail-on-issues --baseline-mode identity --baseline fallow-dead-code-recorded-hits.json --dupes-baseline fallow-duplicates-recorded-hits.json --health-baseline fallow-health-recorded-hits.json",
-    "quality:fallow:record-hits": "node_modules/.bin/fallow --format json --quiet --type-aware --type-aware-require complete --save-baseline fallow-dead-code-recorded-hits.json && node_modules/.bin/fallow dupes --format json --quiet --save-baseline fallow-duplicates-recorded-hits.json && node_modules/.bin/fallow health --report-only --format json --quiet --baseline-mode identity --save-baseline fallow-health-recorded-hits.json && biome format --write fallow-dead-code-recorded-hits.json fallow-duplicates-recorded-hits.json fallow-health-recorded-hits.json",
-    "lint": "eslint . --max-warnings 0",
-    "format:check": "biome format .",
-    "format": "biome format --write ."
+    "test:quick": "bun scripts/test-run.ts --bail=3",
+    "quality:fallow": "node_modules/.bin/fallow --format json --quiet --type-aware --type-aware-require complete --fail-on-issues --baseline-mode identity --baseline recorded-hits/fallow-dead-code.json --dupes-baseline recorded-hits/fallow-duplicates.json --health-baseline recorded-hits/fallow-health.json",
+    "quality:fallow:record-hits": "node_modules/.bin/fallow --format json --quiet --type-aware --type-aware-require complete --save-baseline recorded-hits/fallow-dead-code.json && node_modules/.bin/fallow dupes --format json --quiet --save-baseline recorded-hits/fallow-duplicates.json && node_modules/.bin/fallow health --report-only --complexity --format json --quiet --baseline-mode identity --save-baseline recorded-hits/fallow-health.json && biome format --write recorded-hits",
+    "lint": "eslint . --max-warnings 0 --concurrency auto --suppressions-location recorded-hits/eslint-suppressions.json -f ./config/agent-lint-format.mjs",
+    "lint:md": "rumdl check --fail-on warning -q .",
+    "lint:md:fix": "rumdl check --fix --unfixable MD040 .",
+    "format:check": "biome format --reporter=concise --colors=off --max-diagnostics=10 .",
+    "format:changed": "biome format --changed --write --reporter=concise --colors=off",
+    "format": "biome format --write .",
+    "check:pr": "bun run check && bun run check:branch",
+    "check:branch": "( [ \"${EVENT_NAME:-pull_request}\" = \"push\" ] || bun run check:changesets ) && bun run --silent quality:fallow -- --fail-on-baseline-growth --baseline-base \"${BASE:-origin/main}\" && bun run check:recorded-health-sizes -- --base \"${BASE:-origin/main}\" && bun run check:names --against \"${BASE:-origin/main}\" && ( [ \"${EVENT_NAME:-pull_request}\" = \"push\" ] || bun run check:commit-labels )",
+    "check:standards-block": "bun --no-install scripts/check-standards-block.ts",
+    "check:file-size": "bun --no-install scripts/check-file-size.ts",
+    "check:toolchain": "bun --no-install scripts/check-toolchain.ts",
+    "check:names": "bun run scripts/check-names.ts",
+    "repo-settings": "bun scripts/repo-settings.ts",
+    "prepare": "git config core.hooksPath .githooks || true",
+    "quality:fallow:gate": "bun --no-install scripts/check-fallow-gate.ts",
+    "quality:fallow:prune-check": "node_modules/.bin/fallow baselines prune --check --format json --quiet"
   },
   "dependencies": {
     "agent-cli-kernel": "github:nathanvale/agent-cli-kernel#64e0faa68197d701c36444dc10335408684e6514"
@@ -27,14 +51,18 @@
     "@biomejs/biome": "2.6.7",
     "@changesets/cli": "3.0.3",
     "@changesets/read": "1.0.1",
-    "@types/bun": "1.4.4",
-    "fallow": "3.43.2",
+    "@types/bun": "1.4.5",
+    "agent-gates": "github:nathanvale/agent-gates#fa0db27320a8f77f2c71d7d558f489fae22f327f",
+    "fallow": "3.52.0",
+    "rumdl": "0.3.5",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "@typescript/native": "npm:typescript@7.1.0-beta",
     "eslint": "10.15.0",
     "@eslint/js": "10.0.1",
-    "typescript-eslint": "8.73.0",
-    "fallow-type-aware": "3.43.2"
+    "typescript-eslint": "8.74.0",
+    "fallow-type-aware": "3.52.0",
+    "tiktoken": "1.0.22",
+    "turbo": "2.11.13"
   },
   "overrides": {
     "@typescript/old@npm:typescript@^6": "npm:typescript@6.0.2"

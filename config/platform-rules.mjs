@@ -1,8 +1,10 @@
+import { withRuleDocs } from "./rule-docs.mjs";
+
 const hostRoots =
   /^\/(?:private|usr|var|tmp|etc|opt|Users|home|Library|System)(?:\/|$)/;
 
 export default {
-  rules: {
+  rules: withRuleDocs({
     "no-host-path-literal": {
       meta: {
         type: "problem",
@@ -29,5 +31,5 @@ export default {
         };
       },
     },
-  },
+  }),
 };

@@ -1,6 +1,9 @@
 {
   "name": "agent-credentials",
-  "templateRevision": "da45bb70dd6746a2a10389352c1ed2e14ce8d277",
+  "templateRevision": "5176ea70722fadd9ef9fe950c4e3853fd3ed7349",
   "templateDirty": false,
-  "sourcePacket": "https://github.com/nathanvale/agent-credentials/issues"
+  "sourcePacket": "https://github.com/nathanvale/agent-credentials/issues",
+  "codingStandardsBlockSha256": "113808b401f32e86b529a9b5896a0680dafcf23c4b52b7e06182cd35dc9c5df2",
+  "checkRoutesBlockSha256": "429fddc173152eb63e86bd65be9dfd9ea903dea61812ea3fb4b5182edcdd9091",
+  "namingRoutesBlockSha256": "1f55f958f00e0fe448c3fbac33f2e288e4630ac3b9b19555b087ed828d038f43"
 }

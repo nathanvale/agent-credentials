@@ -1,4 +1,5 @@
 import { isReassigned } from "./anti-slop-bindings.mjs";
+import { withRuleDocs } from "./rule-docs.mjs";
 import {
   noUnknownTypeAliases,
   noWidenThenAssert,
@@ -542,7 +543,6 @@ const noAccumulatingSpread = {
     docs: {
       description:
         "Prevents using object or array spreads on accumulators in `Array.prototype.reduce()` and in loops.",
-      url: "https://oxc.rs/docs/guide/usage/linter/rules/oxc/no-accumulating-spread.html",
     },
     messages: {
       reduceArray: `${reduceSummary} It looks like you're spreading an \`Array\`. Consider using the \`Array.push\` or \`Array.concat\` methods to mutate the accumulator instead. ${accumulatingNote}`,
@@ -585,12 +585,12 @@ const noAccumulatingSpread = {
 
 export default {
   meta: upstream,
-  rules: {
+  rules: withRuleDocs({
     "no-chained-type-assertions": noChainedTypeAssertions,
     "no-widen-then-assert": noWidenThenAssert,
     "no-unknown-type-aliases": noUnknownTypeAliases,
     "no-reduce-accumulator-copy": noReduceAccumulatorCopy,
     "no-module-mocking": noModuleMocking,
     "no-accumulating-spread": noAccumulatingSpread,
-  },
+  }),
 };

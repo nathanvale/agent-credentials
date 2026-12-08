@@ -1,6 +1,7 @@
 import { afterAll } from "bun:test";
 import { realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { holdTestOutput } from "./quiet-test-output.ts";
 import {
   insideFolder,
   stopProcess,
@@ -49,6 +50,8 @@ function guard(runFolder: string, testRunProcess: number): void {
     stopProcess(0, false, "SIGKILL");
   }, 500).unref();
 }
+
+holdTestOutput();
 
 const runFolder = real(process.env[testRunFolderVariable]);
 const temp = real(process.env.TMPDIR);

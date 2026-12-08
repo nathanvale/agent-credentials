@@ -1,0 +1,8 @@
+{
+  "config/template-rules.mjs": {
+    "lifetime": "temporary",
+    "reason": "Moving no-loose-source-with-subjects and its exemptFiles option into the shipped config/template-rules.mjs added 56 lines (552 to 608) while keeping the existing rules readable.",
+    "tokens": 5434,
+    "approved": "Issue #362 (SPEC-SRC r2, ticket 1): adding no-loose-source-with-subjects and its exemptFiles option to config/template-rules.mjs took it from 552 to 608 lines (5434 tokens) without shortening existing rule names."
+  }
+}

@@ -4,6 +4,7 @@ import {
   existsSync,
   fstatSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   openSync,
   readdirSync,
@@ -373,8 +374,36 @@ export async function runTests(
   return testRunResult(code, child.signalCode, problems.length);
 }
 
+export const hostedCheckTestResultsFolder = ".test-results";
+
+function hasReporterOutfile(args: readonly string[]): boolean {
+  return args.some(
+    (arg) =>
+      arg === "--reporter-outfile" || arg.startsWith("--reporter-outfile="),
+  );
+}
+
+export function hostedCheckReportArgs(
+  env: TestRunEnvironment,
+  cwd: string,
+  existingArgs: readonly string[] = [],
+): string[] {
+  if (env.CI !== "true" || hasReporterOutfile(existingArgs)) return [];
+  const folder = join(cwd, hostedCheckTestResultsFolder);
+  mkdirSync(folder, { recursive: true });
+  return [
+    "--reporter=junit",
+    `--reporter-outfile=${join(folder, "junit.xml")}`,
+  ];
+}
+
 if (import.meta.main) {
-  const result = await runTests(process.argv.slice(2), {
+  const rawArgs = process.argv.slice(2);
+  const args = [
+    ...rawArgs,
+    ...hostedCheckReportArgs(process.env, process.cwd(), rawArgs),
+  ];
+  const result = await runTests(args, {
     cwd: process.cwd(),
     env: process.env,
     leftoverFolders: leftoverFolders(process.env),
