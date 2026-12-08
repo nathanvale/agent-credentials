@@ -14,6 +14,7 @@ import {
 } from "../shared/credential-causes.ts";
 
 const unchangedCause = "SUCCESS_UNCHANGED" satisfies keyof typeof commonCauses;
+const historyReadConcurrencyLimit = 8;
 
 type StateAddonInstance = ReturnType<typeof stateAddon>;
 
@@ -24,6 +25,10 @@ type PendingCaseRow = {
   readonly adapter: string | null;
 };
 
+type LoadedPendingCases =
+  | { readonly ok: true; readonly cases: readonly PendingCaseRow[] }
+  | { readonly ok: false };
+
 function stringField(value: unknown, key: string): string | null {
   if (typeof value !== "object" || value === null || Array.isArray(value))
     return null;
@@ -31,6 +36,58 @@ function stringField(value: unknown, key: string): string | null {
     ([entryKey]) => entryKey === key,
   )?.[1];
   return typeof found === "string" ? found : null;
+}
+
+async function loadPendingCases(
+  state: StateAddonInstance,
+  unfinished: readonly {
+    readonly operationId: string;
+    readonly commandIdentity: string;
+  }[],
+): Promise<LoadedPendingCases> {
+  if (unfinished.length === 0) return { ok: true, cases: [] };
+  const rows: (PendingCaseRow | undefined)[] = Array.from(
+    { length: unfinished.length },
+    () => undefined,
+  );
+  let nextIndex = 0;
+  let failed = false;
+  const workerCount = Math.min(historyReadConcurrencyLimit, unfinished.length);
+
+  async function runWorker(): Promise<void> {
+    while (!failed && nextIndex < unfinished.length) {
+      const currentIndex = nextIndex;
+      nextIndex += 1;
+      const item = unfinished[currentIndex];
+      if (item === undefined) continue;
+      const history = await state.history(item.operationId);
+      if (!history.ok) {
+        failed = true;
+        return;
+      }
+      const facts = history.history.facts;
+      rows[currentIndex] = {
+        operationId: item.operationId,
+        commandIdentity: item.commandIdentity,
+        rule: stringField(facts, "rule"),
+        adapter: stringField(facts, "adapter"),
+      };
+    }
+  }
+
+  const workers: Promise<void>[] = [];
+  for (let index = 0; index < workerCount; index += 1) {
+    workers.push(runWorker());
+  }
+  await Promise.all(workers);
+  if (failed) return { ok: false };
+
+  const cases: PendingCaseRow[] = [];
+  for (const row of rows) {
+    if (row === undefined) return { ok: false };
+    cases.push(row);
+  }
+  return { ok: true, cases };
 }
 
 export function buildPendingCommand(
@@ -102,41 +159,23 @@ export function buildPendingCommand(
         );
       }
 
-      const loadedCases = await Promise.all(
-        report.unfinished.map(async (item) => {
-          const history = await state.history(item.operationId);
-          if (!history.ok) return { ok: false as const };
-          const facts = history.history.facts;
-          return {
-            ok: true as const,
-            row: {
-              operationId: item.operationId,
-              commandIdentity: item.commandIdentity,
-              rule: stringField(facts, "rule"),
-              adapter: stringField(facts, "adapter"),
-            },
-          };
-        }),
-      );
-
-      const cases: PendingCaseRow[] = [];
-      for (const loaded of loadedCases) {
-        if (!loaded.ok) {
-          return context.result(
-            {
-              commandIdentity: pendingCommandName,
-              causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-            },
-            {
-              message:
-                "The state journal history is unreadable or corrupt. Repair: check the state folder permissions and integrity, then rerun.",
-              data: null,
-              effects: unchangedEffects,
-            },
-          );
-        }
-        cases.push(loaded.row);
+      const loaded = await loadPendingCases(state, report.unfinished);
+      if (!loaded.ok) {
+        return context.result(
+          {
+            commandIdentity: pendingCommandName,
+            causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+          },
+          {
+            message:
+              "The state journal history is unreadable or corrupt. Repair: check the state folder permissions and integrity, then rerun.",
+            data: null,
+            effects: unchangedEffects,
+          },
+        );
       }
+
+      const { cases } = loaded;
 
       return context.result(
         {
