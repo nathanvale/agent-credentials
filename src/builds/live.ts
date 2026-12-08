@@ -3,16 +3,13 @@ import {
   buildCodesignVerifier,
   buildServiceAccountAdapter,
 } from "../adapters/service-account-adapter.ts";
-import { credentialsCli } from "../commands.ts";
+import { type CredentialsCli, credentialsCli } from "../commands.ts";
 import type {
   CredentialAdapter,
   CredentialAdapterName,
 } from "../shared/credential-adapter.ts";
 import { buildHostSeam, type HostSeam } from "../shared/host-seam.ts";
-import {
-  type AbsolutePath,
-  readAbsolutePath,
-} from "../shared/secret-references.ts";
+import { requireAbsolutePath } from "../shared/secret-references.ts";
 import { runBuild } from "./launch-shim.ts";
 
 declare const BUILD_POLICY_PATH: string | undefined;
@@ -24,15 +21,7 @@ type LiveBuildSettings = {
   readonly host?: HostSeam;
 };
 
-function requireAbsolutePath(value: string, label: string): AbsolutePath {
-  const parsed = readAbsolutePath(value);
-  if (parsed === undefined) {
-    throw new Error(`Invalid live build path for ${label}.`);
-  }
-  return parsed;
-}
-
-export function liveBuild(settings: LiveBuildSettings) {
+export function liveBuild(settings: LiveBuildSettings): CredentialsCli {
   const host = settings.host ?? buildHostSeam();
   const opPath = requireAbsolutePath(
     join("/", "opt", "homebrew", "bin", "op"),
@@ -40,7 +29,9 @@ export function liveBuild(settings: LiveBuildSettings) {
   );
   const serviceAccount = buildServiceAccountAdapter({
     opPath,
+    opVerifier: buildCodesignVerifier(),
     userHome: host.userHome,
+    hostUid: host.uid,
   });
   const adapters = new Map<CredentialAdapterName, CredentialAdapter>([
     [serviceAccount.name, serviceAccount],
@@ -49,9 +40,7 @@ export function liveBuild(settings: LiveBuildSettings) {
   return credentialsCli({
     policyPath: requireAbsolutePath(settings.policyPath, "policyPath"),
     stateRoot: requireAbsolutePath(settings.stateRoot, "stateRoot"),
-    opPath,
     adapters,
-    opVerifier: buildCodesignVerifier(),
     host,
   });
 }
@@ -62,7 +51,7 @@ function compiledLiveSettings(): LiveBuildSettings {
     typeof BUILD_POLICY_PATH === "string"
       ? BUILD_POLICY_PATH
       : join(
-          host.userHome,
+          host.userHome.value,
           ".config",
           "my-agent-dojo",
           "agent-credentials",
@@ -72,7 +61,7 @@ function compiledLiveSettings(): LiveBuildSettings {
     typeof BUILD_STATE_ROOT === "string"
       ? BUILD_STATE_ROOT
       : join(
-          host.userHome,
+          host.userHome.value,
           ".local",
           "state",
           "my-agent-dojo",

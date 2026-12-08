@@ -140,17 +140,44 @@ export async function matchExecRule(
       message: "The access rule's credential adapter is not registered.",
     };
 
-  if (adapter.requiresOpVerifier) {
-    const verified = await settings.opVerifier(settings.opPath, programs);
-    if (!verified.ok)
-      return {
-        ok: false,
-        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message: "The op binary failed verification.",
-      };
-  }
+  const verified = await adapter.verify(programs);
+  if (!verified.ok)
+    return {
+      ok: false,
+      causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+      message: "The op binary failed verification.",
+    };
 
   return { ok: true, rule, scopeSettings, adapter };
+}
+
+function prepareSecretDelivery(
+  delivery: AccessRule["delivery"],
+  userHome: BuildSettings["host"]["userHome"],
+  secretValue: string,
+): {
+  readonly stdinBytes: Uint8Array | undefined;
+  readonly childEnvironment: Readonly<Record<string, string>>;
+} {
+  switch (delivery.kind) {
+    case "stdin":
+      return {
+        stdinBytes: new TextEncoder().encode(secretValue),
+        childEnvironment: buildChildEnvironment(userHome),
+      };
+    case "env":
+      return {
+        stdinBytes: undefined,
+        childEnvironment: buildChildEnvironment(userHome, {
+          variable: delivery.variable,
+          value: secretValue,
+        }),
+      };
+    default: {
+      const unhandled: never = delivery;
+      throw new Error(`Unhandled secret delivery: ${String(unhandled)}`);
+    }
+  }
 }
 
 export async function runExecRule(
@@ -215,8 +242,11 @@ export async function runExecRule(
           runState.failure = { kind: "unavailable" };
           return;
         case "secret": {
-          const stdinBytes = new TextEncoder().encode(
-            secretRead.secret.consume(),
+          const secretValue = secretRead.secret.consume();
+          const { stdinBytes, childEnvironment } = prepareSecretDelivery(
+            prepared.rule.delivery,
+            settings.host.userHome,
+            secretValue,
           );
           const launched = await transaction.record(
             "program.exec",
@@ -225,8 +255,8 @@ export async function runExecRule(
                 executable: boundary.path(prepared.rule.program.value),
                 args: prepared.rule.args,
                 workingFolder: boundary.path(prepared.rule.workingFolder.value),
-                environment: buildChildEnvironment(settings.host.userHome),
-                input: stdinBytes,
+                environment: childEnvironment,
+                ...(stdinBytes === undefined ? {} : { input: stdinBytes }),
                 timeoutMilliseconds: prepared.rule.timeoutMs.value,
                 outputLimitBytes: childOutputLimitBytes,
                 shutdownMilliseconds: childShutdownMilliseconds,

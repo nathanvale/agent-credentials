@@ -1,12 +1,15 @@
 import type {
   CredentialAdapter,
+  OpVerifierCheck,
+  ReferenceReadiness,
+  ScopeReadiness,
   SecretRead,
+  SecretScopeSettings,
 } from "../shared/credential-adapter.ts";
 import { ReadOnceSecret } from "../shared/read-once-secret.ts";
 import {
   readSecretReference,
   type SecretReference,
-  type SecretScope,
 } from "../shared/secret-references.ts";
 
 export function buildInMemoryTestAdapter(
@@ -15,15 +18,24 @@ export function buildInMemoryTestAdapter(
 ): CredentialAdapter {
   return {
     name: "in-memory-test",
-    requiresOpVerifier: false,
+    verify: (): Promise<OpVerifierCheck> => Promise.resolve({ ok: true }),
     validateSecretReference: (
       reference: string,
-      scope: SecretScope,
+      scopeSettings: SecretScopeSettings,
     ): SecretReference | undefined => {
-      const prefix = `memory://${scope.value}/`;
+      if (scopeSettings.adapter !== "in-memory-test") return undefined;
+      const prefix = `memory://${scopeSettings.scope.value}/`;
       if (!reference.startsWith(prefix) || reference.length <= prefix.length)
         return undefined;
       return readSecretReference(reference);
+    },
+    checkScope: (): Promise<ScopeReadiness> =>
+      Promise.resolve({ kind: "ready" }),
+    checkReference: (
+      reference: SecretReference,
+    ): Promise<ReferenceReadiness> => {
+      const present = secrets.has(reference.value);
+      return Promise.resolve(present ? { kind: "ready" } : { kind: "missing" });
     },
     readSecret: (reference: SecretReference): Promise<SecretRead> => {
       onRead?.();

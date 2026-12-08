@@ -1,12 +1,24 @@
 import { createHash } from "node:crypto";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
+
+type OpCallRecord = {
+  readonly argv: readonly string[];
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string>>;
+};
 
 export function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
-function makeFixtureId(char: string): string {
+export function makeFixtureId(char: string): string {
   return char.repeat(26);
 }
 
@@ -28,6 +40,19 @@ function writeExecutableScript(filePath: string, body: string): void {
   chmodSync(filePath, 0o700);
 }
 
+export function writePolicyFile(
+  folder: string,
+  fileName: string,
+  policy: unknown,
+): string {
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  chmodSync(folder, 0o700);
+  const policyPath = join(folder, fileName);
+  writeFileSync(policyPath, JSON.stringify(policy), { mode: 0o600 });
+  chmodSync(policyPath, 0o600);
+  return policyPath;
+}
+
 export function writeFixtureChild(
   root: string,
   expected: {
@@ -35,31 +60,53 @@ export function writeFixtureChild(
     readonly args: readonly string[];
     readonly workingFolder: string;
     readonly home: string;
+    readonly delivery?:
+      | { readonly kind: "stdin" }
+      | { readonly kind: "env"; readonly variable: string };
     readonly exitCode?: number;
+    readonly fileName?: string;
   },
 ): string {
-  const scriptPath = join(root, "fixture-child.ts");
+  const scriptPath = join(root, expected.fileName ?? "fixture-child.ts");
   const expectedArgsJson = JSON.stringify(expected.args);
   const expectedPath = [join("/", "usr", "bin"), join("/", "bin")].join(":");
+  const delivery = expected.delivery ?? { kind: "stdin" };
+  const expectedEnvEntries: Record<string, string> = {
+    HOME: expected.home,
+    LANG: "C",
+    PATH: expectedPath,
+  };
+  const envVariable = delivery.kind === "env" ? delivery.variable : null;
+  const expectedEnvKeysJson = JSON.stringify(
+    envVariable === null
+      ? ["HOME", "LANG", "PATH"]
+      : ["HOME", "LANG", "PATH", envVariable].sort(),
+  );
   const code = `#!${process.execPath}
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 
 const stdinBytes = await new Response(Bun.stdin.stream()).bytes();
-const actualSha = createHash("sha256").update(stdinBytes).digest("hex");
-if (actualSha !== ${JSON.stringify(expected.secretSha256)}) process.exit(11);
+const envVariable = ${JSON.stringify(envVariable)};
+if (envVariable === null) {
+  const actualSha = createHash("sha256").update(stdinBytes).digest("hex");
+  if (actualSha !== ${JSON.stringify(expected.secretSha256)}) process.exit(11);
+} else {
+  if (stdinBytes.length !== 0) process.exit(15);
+  const envSecret = process.env[envVariable];
+  if (typeof envSecret !== "string") process.exit(11);
+  const actualSha = createHash("sha256").update(envSecret, "utf8").digest("hex");
+  if (actualSha !== ${JSON.stringify(expected.secretSha256)}) process.exit(11);
+}
 
 const actualArgs = process.argv.slice(2);
 if (JSON.stringify(actualArgs) !== ${JSON.stringify(expectedArgsJson)}) process.exit(12);
 
 const envKeys = Object.keys(process.env).sort();
-const expectedEnv = {
-  HOME: ${JSON.stringify(expected.home)},
-  LANG: "C",
-  PATH: ${JSON.stringify(expectedPath)},
-};
-if (JSON.stringify(envKeys) !== JSON.stringify(["HOME", "LANG", "PATH"])) process.exit(13);
+const expectedEnv = ${JSON.stringify(expectedEnvEntries)};
+if (JSON.stringify(envKeys) !== ${JSON.stringify(expectedEnvKeysJson)}) process.exit(13);
 for (const key of envKeys) {
+  if (key === envVariable) continue;
   if (process.env[key] !== expectedEnv[key]) process.exit(13);
 }
 
@@ -78,30 +125,58 @@ export function writeOpDouble(
   options: {
     readonly recordFile: string;
     readonly secretValue: string;
-    readonly mode?: "normal" | "missing" | "oversized" | "empty";
+    readonly mode?:
+      | "normal"
+      | "missing"
+      | "vault-missing"
+      | "oversized"
+      | "empty";
+    readonly fileName?: string;
   },
 ): { readonly path: string; readonly sha256: string } {
-  const opPath = join(root, "op-double.ts");
+  const opPath = join(root, options.fileName ?? "op-double.ts");
   const mode = options.mode ?? "normal";
   const code = `#!${process.execPath}
-import { writeFileSync } from "node:fs";
+import { appendFileSync } from "node:fs";
 
+const argv = process.argv.slice(2);
 const record = {
-  argv: process.argv.slice(2),
+  argv,
   cwd: process.cwd(),
   env: { ...process.env },
 };
-writeFileSync(${JSON.stringify(options.recordFile)}, JSON.stringify(record));
+appendFileSync(${JSON.stringify(options.recordFile)}, JSON.stringify(record) + "\\n");
 
-if (${JSON.stringify(mode)} === "missing") {
-  process.stderr.write('"item" isn\\'t an item in the vault.\\n');
-  process.exit(1);
-}
-if (${JSON.stringify(mode)} === "oversized") {
+const mode = ${JSON.stringify(mode)};
+if (mode === "oversized") {
   process.stdout.write("x".repeat(70000));
   process.exit(0);
 }
-if (${JSON.stringify(mode)} === "empty") {
+if (mode === "vault-missing") {
+  process.stderr.write('"vault" isn\\'t a vault.\\n');
+  process.exit(1);
+}
+if (argv[0] === "vault" && argv[1] === "get") {
+  if (mode === "missing") {
+    process.stderr.write('"vault" isn\\'t a vault.\\n');
+    process.exit(1);
+  }
+  process.stdout.write("ID: fixture-vault\\nName: Fixture Vault\\n");
+  process.exit(0);
+}
+if (argv[0] === "item" && argv[1] === "get") {
+  if (mode === "missing") {
+    process.stderr.write('"item" isn\\'t an item in the vault.\\n');
+    process.exit(1);
+  }
+  process.stdout.write("credential: [concealed]\\n");
+  process.exit(0);
+}
+if (mode === "missing") {
+  process.stderr.write('"item" isn\\'t an item in the vault.\\n');
+  process.exit(1);
+}
+if (mode === "empty") {
   process.stdout.write("\\n");
   process.exit(0);
 }
@@ -113,4 +188,79 @@ process.exit(0);
     .update(readFileSync(opPath))
     .digest("hex");
   return { path: opPath, sha256 };
+}
+
+function readStringRecord(
+  value: unknown,
+): Readonly<Record<string, string>> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return undefined;
+  const out: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry !== "string") return undefined;
+    out[key] = entry;
+  }
+  return out;
+}
+
+function parseOpCallRecord(line: string): OpCallRecord {
+  const parsed: unknown = JSON.parse(line);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("Invalid op double record line.");
+  }
+  const entries = new Map<string, unknown>(Object.entries(parsed));
+  const argv = entries.get("argv");
+  const cwd = entries.get("cwd");
+  const env = readStringRecord(entries.get("env"));
+  if (
+    !Array.isArray(argv) ||
+    !argv.every((item) => typeof item === "string") ||
+    typeof cwd !== "string" ||
+    env === undefined
+  ) {
+    throw new Error("Malformed op double record fields.");
+  }
+  return { argv, cwd, env };
+}
+
+export function independentRuleDigestOracle(fields: {
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly delivery:
+    | { readonly kind: "stdin" }
+    | { readonly kind: "env"; readonly variable: string };
+  readonly label: string;
+  readonly name: string;
+  readonly program: string;
+  readonly reference: string;
+  readonly scope: string;
+  readonly timeoutMs: number;
+}): string {
+  const deliveryJson =
+    fields.delivery.kind === "stdin"
+      ? '{"kind":"stdin"}'
+      : `{"kind":"env","variable":${JSON.stringify(fields.delivery.variable)}}`;
+  const canonical =
+    "{" +
+    `"args":${JSON.stringify(fields.args)},` +
+    `"cwd":${JSON.stringify(fields.cwd)},` +
+    `"delivery":${deliveryJson},` +
+    `"label":${JSON.stringify(fields.label)},` +
+    `"name":${JSON.stringify(fields.name)},` +
+    `"program":${JSON.stringify(fields.program)},` +
+    `"reference":${JSON.stringify(fields.reference)},` +
+    `"scope":${JSON.stringify(fields.scope)},` +
+    `"timeoutMs":${String(fields.timeoutMs)}` +
+    "}";
+  return createHash("sha256")
+    .update(canonical, "utf8")
+    .digest("hex")
+    .slice(0, 12);
+}
+
+export function readOpRecords(recordFile: string): readonly OpCallRecord[] {
+  if (!existsSync(recordFile)) return [];
+  const raw = readFileSync(recordFile, "utf8").trim();
+  if (raw.length === 0) return [];
+  return raw.split("\n").map(parseOpCallRecord);
 }

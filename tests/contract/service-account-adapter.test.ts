@@ -22,14 +22,17 @@ import {
 import { testBuild } from "../../src/builds/test.ts";
 import {
   readAbsolutePath,
+  readOnePasswordId,
   readOnePasswordSecretReference,
   readSecretScope,
 } from "../../src/shared/secret-references.ts";
 import {
+  makeFixtureId,
   makeFixtureOpReference,
   sha256Hex,
   writeFixtureChild,
   writeOpDouble,
+  writePolicyFile,
 } from "../support/credentials-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
 
@@ -151,7 +154,11 @@ describe("service-account adapter contracts", () => {
       return;
     }
 
-    const userHome = join("/", "Users", "fixture-user");
+    const userHome = readAbsolutePath(join("/", "Users", "fixture-user"));
+    const vaultId = readOnePasswordId(makeFixtureId("a"));
+    expect(userHome).toBeDefined();
+    expect(vaultId).toBeDefined();
+    if (userHome === undefined || vaultId === undefined) return;
     const fake = buildRecordingPrograms((request) => {
       if (request.executable === securityExecutable) {
         return {
@@ -171,12 +178,18 @@ describe("service-account adapter contracts", () => {
       };
     });
 
-    const adapter = buildServiceAccountAdapter({ opPath, userHome });
+    const adapter = buildServiceAccountAdapter({
+      opPath,
+      opVerifier: () => Promise.resolve({ ok: true }),
+      userHome,
+      hostUid: 501,
+    });
     const result = await adapter.readSecret(
       parsedRef.reference,
       {
         scope,
         adapter: "service-account",
+        vaultId,
         tokenSource: {
           kind: "macos-keychain",
           service: "agent-credentials-playground",
@@ -204,11 +217,11 @@ describe("service-account adapter contracts", () => {
       ],
       workingFolder: "/",
       environment: {
-        HOME: userHome,
+        HOME: userHome.value,
         LANG: "C",
       },
     });
-    expect(fake.requests[0]?.environment?.HOME).toBe(userHome);
+    expect(fake.requests[0]?.environment?.HOME).toBe(userHome.value);
     expect(fake.requests[0]?.environment?.HOME).not.toBe("/");
 
     expect(fake.requests[1]).toMatchObject({
@@ -216,7 +229,7 @@ describe("service-account adapter contracts", () => {
       args: ["read", parsedRef.reference.value],
       workingFolder: "/",
       environment: {
-        HOME: userHome,
+        HOME: userHome.value,
         OP_SERVICE_ACCOUNT_TOKEN: "keychain-token-value",
       },
     });
@@ -249,13 +262,14 @@ describe("service-account adapter contracts", () => {
         home: userHome,
       });
 
-      const crPolicyPath = join(root, "policy-cr.json");
-      writeFileSync(
-        crPolicyPath,
-        JSON.stringify({
+      const crPolicyPath = writePolicyFile(
+        join(root, "policy-cr-dir"),
+        "policy-cr.json",
+        {
           scopes: {
             "fixture-scope": {
               adapter: "service-account",
+              vaultId: makeFixtureId("a"),
               tokenSource: { kind: "host-secret-file", path: tokenPath },
             },
           },
@@ -270,8 +284,7 @@ describe("service-account adapter contracts", () => {
               cwd: workingFolder,
             },
           ],
-        }),
-        { mode: 0o600 },
+        },
       );
 
       const crBuilt = testBuild({
@@ -312,13 +325,14 @@ process.exit(0);
       );
       chmodSync(markerChild, 0o700);
 
-      const emptyPolicyPath = join(emptyRoot, "policy-empty.json");
-      writeFileSync(
-        emptyPolicyPath,
-        JSON.stringify({
+      const emptyPolicyPath = writePolicyFile(
+        join(emptyRoot, "policy-empty-dir"),
+        "policy-empty.json",
+        {
           scopes: {
             "fixture-scope": {
               adapter: "service-account",
+              vaultId: makeFixtureId("a"),
               tokenSource: { kind: "host-secret-file", path: tokenPath },
             },
           },
@@ -333,8 +347,7 @@ process.exit(0);
               cwd: workingFolder,
             },
           ],
-        }),
-        { mode: 0o600 },
+        },
       );
 
       const emptyBuilt = testBuild({
@@ -365,6 +378,87 @@ process.exit(0);
       expect(existsSync(childMarker)).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("vault or account not-found stderr classifies as unavailable (op-scope-not-found), never missing", async () => {
+    const opPath = readAbsolutePath(homebrewOpExecutable);
+    const userHome = readAbsolutePath(join("/", "Users", "fixture-user"));
+    const scope = readSecretScope("fixture-scope");
+    const vaultId = readOnePasswordId(makeFixtureId("a"));
+    const parsedRef = readOnePasswordSecretReference(
+      makeFixtureOpReference("a", "b", "credential"),
+    );
+    expect(opPath).toBeDefined();
+    expect(userHome).toBeDefined();
+    expect(scope).toBeDefined();
+    expect(vaultId).toBeDefined();
+    expect(parsedRef).toBeDefined();
+    if (
+      opPath === undefined ||
+      userHome === undefined ||
+      scope === undefined ||
+      vaultId === undefined ||
+      parsedRef === undefined
+    )
+      return;
+
+    for (const stderrText of [
+      '"vault" isn\'t a vault.\n',
+      "vault could not be found\n",
+      "account not found\n",
+    ]) {
+      const fake = buildRecordingPrograms((request) =>
+        request.executable === securityExecutable
+          ? {
+              stdout: "tok\n",
+              stderr: "",
+              exitCode: 0,
+              terminationConfirmed: true,
+              outputTruncated: false,
+            }
+          : {
+              stdout: "",
+              stderr: stderrText,
+              exitCode: 1,
+              terminationConfirmed: true,
+              outputTruncated: false,
+            },
+      );
+      const adapter = buildServiceAccountAdapter({
+        opPath,
+        opVerifier: () => Promise.resolve({ ok: true }),
+        userHome,
+        hostUid: 501,
+      });
+      const scopeSettings = {
+        scope,
+        adapter: "service-account" as const,
+        vaultId,
+        tokenSource: {
+          kind: "macos-keychain" as const,
+          service: "svc",
+          account: "acct",
+        },
+      };
+      const readResult = await adapter.readSecret(
+        parsedRef.reference,
+        scopeSettings,
+        fake.capability,
+      );
+      expect(readResult).toEqual({
+        kind: "unavailable",
+        reason: "op-scope-not-found",
+      });
+      const checkResult = await adapter.checkReference(
+        parsedRef.reference,
+        scopeSettings,
+        fake.capability,
+      );
+      expect(checkResult).toEqual({
+        kind: "unavailable",
+        reason: "op-scope-not-found",
+      });
     }
   });
 });

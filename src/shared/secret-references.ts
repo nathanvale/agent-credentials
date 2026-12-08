@@ -150,6 +150,17 @@ export function readAbsolutePath(raw: unknown): AbsolutePath | undefined {
   });
 }
 
+export function requireAbsolutePath(
+  value: string,
+  label: string,
+): AbsolutePath {
+  const parsed = readAbsolutePath(value);
+  if (parsed === undefined) {
+    throw new Error(`Invalid absolute path for ${label}.`);
+  }
+  return parsed;
+}
+
 export function readSafeEnvVarName(raw: unknown): SafeEnvVarName | undefined {
   if (typeof raw !== "string" || !safeEnvVarPattern.test(raw)) return undefined;
   if (deniedEnvVarNames.has(raw)) return undefined;
@@ -201,7 +212,9 @@ export function readOnePasswordSecretReference(
     fieldRaw === undefined ||
     fieldRaw.length === 0 ||
     fieldRaw === "." ||
-    fieldRaw === ".."
+    fieldRaw.includes("..") ||
+    fieldRaw.includes(",") ||
+    fieldRaw.includes("=")
   )
     return undefined;
   const vaultId = readOnePasswordId(vaultRaw);

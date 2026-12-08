@@ -8,6 +8,7 @@ import {
 } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
 import {
+  type CredentialCommand,
   credentialCauses,
   execCommandName,
   pendingCommandName,
@@ -39,7 +40,11 @@ export function buildExecCommand(
   settings: BuildSettings,
   policySeam: CredentialPolicySeam,
   state: StateAddonInstance,
-) {
+): CredentialCommand<
+  typeof execCommandName,
+  "external" | "repository-local",
+  typeof pendingCommandName
+> {
   return changing({
     identity: execCommandName,
     route: ["exec"],

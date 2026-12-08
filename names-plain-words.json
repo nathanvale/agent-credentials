@@ -1,1 +1,34 @@
-{ "words": [] }
+{
+  "words": [
+    {
+      "word": "absolute",
+      "reason": "Standard filesystem path adjective used in AbsolutePath and readAbsolutePath.",
+      "approved": "Nathan 8 Dec 21:36 AEDT (#4)"
+    },
+    {
+      "word": "contract",
+      "reason": "Standard test folder name under tests/contract/.",
+      "approved": "Nathan 8 Dec 21:36 AEDT (#4)"
+    },
+    {
+      "word": "milliseconds",
+      "reason": "Standard SI duration unit used in Milliseconds and readMilliseconds.",
+      "approved": "Nathan 8 Dec 21:36 AEDT (#4)"
+    },
+    {
+      "word": "one",
+      "reason": "Identifier prefix for OnePasswordId and readOnePasswordId (1Password cannot start a TypeScript identifier).",
+      "approved": "Nathan 8 Dec 21:36 AEDT (#4)"
+    },
+    {
+      "word": "path",
+      "reason": "Standard filesystem path noun used in AbsolutePath and readAbsolutePath.",
+      "approved": "Nathan 8 Dec 21:36 AEDT (#4)"
+    },
+    {
+      "word": "shared",
+      "reason": "Standard subject-layout folder name src/shared/ defined by agent-cli-kernel.",
+      "approved": "Nathan 8 Dec 21:36 AEDT (#4)"
+    }
+  ]
+}

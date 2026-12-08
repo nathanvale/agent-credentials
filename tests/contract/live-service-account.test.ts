@@ -334,6 +334,7 @@ describe("spec check 10: live service-account Playground contract", () => {
             scopes: {
               [playgroundKey]: {
                 adapter: "service-account",
+                vaultId,
                 tokenSource: {
                   kind: "macos-keychain",
                   service: playgroundKey,
@@ -342,6 +343,7 @@ describe("spec check 10: live service-account Playground contract", () => {
               },
               "absent-keychain-scope": {
                 adapter: "service-account",
+                vaultId,
                 tokenSource: {
                   kind: "macos-keychain",
                   service: "agent-credentials-absent-service-fixture",

@@ -20,10 +20,13 @@ import {
   readSecretLabel,
 } from "../../src/shared/secret-references.ts";
 import {
+  independentRuleDigestOracle,
+  makeFixtureId,
   makeFixtureOpReference,
   sha256Hex,
   writeFixtureChild,
   writeOpDouble,
+  writePolicyFile,
 } from "../support/credentials-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
 
@@ -45,10 +48,10 @@ describe("credentials pending, journal, discovery, and design contract", () => {
         home: userHome,
       });
 
-      const policyPath = join(root, "policy.json");
-      writeFileSync(
-        policyPath,
-        JSON.stringify({
+      const policyPath = writePolicyFile(
+        join(root, "policy-dir"),
+        "policy.json",
+        {
           scopes: { "mem-scope": { adapter: "in-memory-test" } },
           rules: [
             {
@@ -61,8 +64,7 @@ describe("credentials pending, journal, discovery, and design contract", () => {
               cwd: workingFolder,
             },
           ],
-        }),
-        { mode: 0o600 },
+        },
       );
 
       const built = testBuild({
@@ -100,7 +102,7 @@ describe("credentials pending, journal, discovery, and design contract", () => {
         envelope: { result: { causeCode: "SUCCESS_COMPLETED" } },
       });
 
-      const expectedDigest = ruleDigest({
+      const expectedDigest = independentRuleDigestOracle({
         label: "audited-rule",
         name: "Audited rule",
         scope: "mem-scope",
@@ -168,7 +170,7 @@ describe("credentials pending, journal, discovery, and design contract", () => {
     }
   });
 
-  test("help and discovery describe exec, pending, and every station including _HELD and _UNRESOLVED", async () => {
+  test("help and discovery describe check, exec, pending, and every station including _HELD and _UNRESOLVED", async () => {
     const root = testFolder("ac3-discover-");
     try {
       const built = testBuild({
@@ -179,27 +181,16 @@ describe("credentials pending, journal, discovery, and design contract", () => {
         userHome: root,
       });
 
-      expect(
-        await runInProcess(built.contract, built.setup)(["--help"]),
-      ).toMatchObject({ exitCode: 0 });
-      const discoverResult = await runInProcess(
-        built.contract,
-        built.setup,
-      )(["--discover", "--json"]);
+      const run = runInProcess(built.contract, built.setup);
+      expect(await run(["--help"])).toMatchObject({ exitCode: 0 });
+      const discoverResult = await run(["--discover", "--json"]);
       expect(discoverResult).toMatchObject({ exitCode: 0 });
       const discoverJson = JSON.stringify(discoverResult);
+      expect(discoverJson).toContain("credentials.check");
       expect(discoverJson).toContain("credentials.exec");
       expect(discoverJson).toContain("credentials.pending");
 
-      const discoverAllResult = await runInProcess(
-        built.contract,
-        built.setup,
-      )(["--discover-all", "--json"]);
-      expect(discoverAllResult).toMatchObject({ exitCode: 0 });
-      const discoverAllJson = JSON.stringify(discoverAllResult);
-      expect(discoverAllJson).toContain("credentials.exec");
-      expect(discoverAllJson).toContain("credentials.pending");
-      for (const cause of [
+      const expectedCauses = [
         "DOMAIN_CREDENTIALS_UNAPPROVED",
         "DOMAIN_CREDENTIALS_POLICY_INVALID",
         "DOMAIN_CREDENTIALS_MISSING",
@@ -208,35 +199,36 @@ describe("credentials pending, journal, discovery, and design contract", () => {
         "DOMAIN_CREDENTIALS_TIMED_OUT",
         "DOMAIN_CREDENTIALS_HELD",
         "DOMAIN_CREDENTIALS_UNRESOLVED",
-      ]) {
+      ];
+      const discoverAllResult = await run(["--discover-all", "--json"]);
+      expect(discoverAllResult).toMatchObject({ exitCode: 0 });
+      const discoverAllJson = JSON.stringify(discoverAllResult);
+      expect(discoverAllJson).toContain("credentials.check");
+      expect(discoverAllJson).toContain("credentials.exec");
+      expect(discoverAllJson).toContain("credentials.pending");
+      for (const cause of expectedCauses) {
         expect(discoverAllJson).toContain(cause);
       }
 
-      const execDiscover = await runInProcess(
-        built.contract,
-        built.setup,
-      )(["exec", "--help", "--json"]);
+      const checkHelp = await run(["check", "--help", "--json"]);
+      expect(checkHelp).toMatchObject({ exitCode: 0 });
+      const checkJson = JSON.stringify(checkHelp);
+      expect(checkJson).toContain("credentials.check");
+      expect(checkJson).toContain("--label");
+      expect(checkJson).toContain("DOMAIN_CREDENTIALS_POLICY_INVALID");
+      expect(checkJson).toContain("DOMAIN_CREDENTIALS_UNAPPROVED");
+      expect(checkJson).not.toContain("DOMAIN_CREDENTIALS_UNAVAILABLE");
+
+      const execDiscover = await run(["exec", "--help", "--json"]);
       expect(execDiscover).toMatchObject({ exitCode: 0 });
       const execJson = JSON.stringify(execDiscover);
-      for (const cause of [
-        "DOMAIN_CREDENTIALS_UNAPPROVED",
-        "DOMAIN_CREDENTIALS_POLICY_INVALID",
-        "DOMAIN_CREDENTIALS_MISSING",
-        "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        "DOMAIN_CREDENTIALS_CHILD_FAILED",
-        "DOMAIN_CREDENTIALS_TIMED_OUT",
-        "DOMAIN_CREDENTIALS_HELD",
-        "DOMAIN_CREDENTIALS_UNRESOLVED",
-      ]) {
+      for (const cause of expectedCauses) {
         expect(execJson).toContain(cause);
       }
 
-      expect(
-        await runInProcess(
-          built.contract,
-          built.setup,
-        )(["pending", "--help", "--json"]),
-      ).toMatchObject({ exitCode: 0 });
+      expect(await run(["pending", "--help", "--json"])).toMatchObject({
+        exitCode: 0,
+      });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -310,13 +302,14 @@ describe("credentials pending, journal, discovery, and design contract", () => {
       writeFileSync(tokenPath, "tok-nc\n", { mode: 0o600 });
       const recordFile = join(root, "op-should-not-run.json");
       const opDouble = writeOpDouble(root, { recordFile, secretValue });
-      const policyPath = join(root, "policy.json");
-      writeFileSync(
-        policyPath,
-        JSON.stringify({
+      const policyPath = writePolicyFile(
+        join(root, "policy-nc-dir"),
+        "policy.json",
+        {
           scopes: {
             "fixture-scope": {
               adapter: "service-account",
+              vaultId: makeFixtureId("e"),
               tokenSource: { kind: "host-secret-file", path: tokenPath },
             },
           },
@@ -331,8 +324,7 @@ describe("credentials pending, journal, discovery, and design contract", () => {
               cwd: workingFolder,
             },
           ],
-        }),
-        { mode: 0o600 },
+        },
       );
 
       const badVerifierBuilt = testBuild({
