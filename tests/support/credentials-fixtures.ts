@@ -40,6 +40,17 @@ function writeExecutableScript(filePath: string, body: string): void {
   chmodSync(filePath, 0o700);
 }
 
+export function writeExecutableWithSha256(
+  filePath: string,
+  body: string,
+): { readonly path: string; readonly sha256: string } {
+  writeExecutableScript(filePath, body);
+  const sha256 = createHash("sha256")
+    .update(readFileSync(filePath))
+    .digest("hex");
+  return { path: filePath, sha256 };
+}
+
 export function writePolicyFile(
   folder: string,
   fileName: string,
@@ -183,11 +194,7 @@ if (mode === "empty") {
 process.stdout.write(${JSON.stringify(`${options.secretValue}\n`)});
 process.exit(0);
 `;
-  writeExecutableScript(opPath, code);
-  const sha256 = createHash("sha256")
-    .update(readFileSync(opPath))
-    .digest("hex");
-  return { path: opPath, sha256 };
+  return writeExecutableWithSha256(opPath, code);
 }
 
 function readStringRecord(
