@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { withRuleDocs } from "./rule-docs.mjs";
 
 const prototypeOwners = new Set([
   "Object",
@@ -54,7 +55,7 @@ function fresh(names, base) {
 }
 
 export default {
-  rules: {
+  rules: withRuleDocs({
     "no-in-operator": {
       meta: {
         type: "problem",
@@ -146,5 +147,5 @@ export default {
         };
       },
     },
-  },
+  }),
 };

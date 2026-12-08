@@ -2,40 +2,88 @@ name: Hosted check
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
+  schedule:
+    - cron: "30 16 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  TURBO_TELEMETRY_DISABLED: "1"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   check:
+    # Opt in to nightly schedule runs in one step: gh variable set ENABLE_NIGHTLY --body true
+    if: github.event_name != 'schedule' || vars.ENABLE_NIGHTLY == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: oven-sh/setup-bun@v2
+      - id: mise-install
+        uses: jdx/mise-action@v5
         with:
-          bun-version: 1.4.4
+          version: "2026.11.13"
+          cache: false
+      - name: Report mise lock mismatch (D15)
+        if: failure() && steps.mise-install.outcome == 'failure'
+        run: |
+          echo "D15: mise install --locked failed. Renovate did not refresh the lock: see open choice 3's fallback. Repair: mise lock bun --platform linux-x64,linux-arm64,macos-arm64" >&2
+          exit 1
+      - name: Restore the Turborepo task cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .turbo/cache
+          key: hosted-${{ runner.os }}-${{ hashFiles('bun.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            hosted-${{ runner.os }}-${{ hashFiles('bun.lock') }}-
       - run: bun install --frozen-lockfile
-      - run: bun run check
-      - name: Changesets
-        if: github.event_name == 'pull_request'
-        run: bun run check:changesets
+      - name: Fail on high or critical advisories
+        run: bun audit --audit-level=high
+      - name: Repository-wide checks
+        env:
+          RUMDL_OUTPUT_FORMAT: github
+        run: bun run check:static
+      - name: Build and test what this pull request can affect, or everything uncached on main and nightly
+        env:
+          TURBO_FLAG: ${{ github.event_name == 'pull_request' && '--affected' || '--force' }}
+        run: bunx turbo run build test "$TURBO_FLAG" --output-logs=errors-only
+      - name: Upload JUnit test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: .test-results/junit.xml
+          include-hidden-files: true
+          if-no-files-found: warn
       - name: Check Fallow recorded hits did not grow
+        if: github.event_name != 'schedule'
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           EVENT_NAME: ${{ github.event_name }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
           if [ -z "${BASE:-}" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
-            if [ "${EVENT_NAME:-}" = "push" ]; then
+            if [ "${EVENT_NAME:-}" != "pull_request" ]; then
               echo "::notice::Skipping Fallow recorded-hits growth check: no earlier commit to compare (${BASE:-empty})."
               exit 0
             fi
-            echo "::error::Fallow recorded-hits growth check cannot run: base commit '${BASE:-empty}' is missing from this checkout. Check out with fetch-depth: 0, then rerun the job."
+            echo "::error::Fallow recorded-hits growth check cannot run: base commit '${BASE:-empty}' is missing from this checkout. Repair: check out with fetch-depth: 0, then rerun the job."
             exit 1
           fi
-          bun run --silent quality:fallow -- --fail-on-baseline-growth --baseline-base "$BASE"
-          bun scripts/check-recorded-health-sizes.ts --base "$BASE"
+          bun run check:branch
+      - name: Save the Turborepo task cache from main only
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: .turbo/cache
+          key: hosted-${{ runner.os }}-${{ hashFiles('bun.lock') }}-${{ github.run_id }}

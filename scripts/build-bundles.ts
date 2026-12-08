@@ -148,7 +148,7 @@ async function buildBundles(root: string, check: boolean): Promise<string> {
   const manifest = readJson(root, "package.json");
   const bundles = readBundles(manifest);
   if (bundles.length === 0) return "No bundles are listed in package.json.";
-  const banner = `// bundle: ${KERNEL}@${kernelCommit(root, manifest)} bun@${Bun.version}`;
+  const banner = `// bundle: ${KERNEL}@${kernelCommit(root, manifest)}`;
   requireEntries(root, bundles);
   const changed: string[] = [];
   for (const bundle of bundles) {

@@ -1,6 +1,6 @@
 import { readChangesets } from "@changesets/read";
 
-const baseRef = "origin/main";
+const baseRef = process.env.BASE ?? "origin/main";
 const root = process.cwd();
 
 function git(...args: readonly string[]): string {
@@ -8,8 +8,15 @@ function git(...args: readonly string[]): string {
     cwd: root,
     stdout: "pipe",
     stderr: "pipe",
+    timeout: 4_000,
+    killSignal: "SIGKILL",
   });
   if (run.exitCode !== 0) {
+    if (args[0] === "cat-file") {
+      throw new Error(
+        `Base ${JSON.stringify(baseRef)} is missing. Repair: Push main first: run bun run check, then git push -u origin main; rerun bun run check:pr after the push. Or pass a base with BASE=<commit> bun run check:changesets (or bun run check:pr).`,
+      );
+    }
     throw new Error(
       `git ${args.join(" ")} exited ${run.exitCode}: ${run.stderr.toString().trim()}. Repair: fetch ${baseRef} with full history, then run bun run check:changesets again.`,
     );
@@ -35,6 +42,7 @@ function isGatedPath(path: string): boolean {
   return path === "package.json" || path.startsWith("src/");
 }
 
+git("cat-file", "-e", `${baseRef}^{commit}`);
 const mergeBase = git("merge-base", baseRef, "HEAD").trim();
 const gatedPaths = [
   ...new Set([

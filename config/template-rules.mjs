@@ -1,3 +1,6 @@
+import { readdirSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
+import { withRuleDocs } from "./rule-docs.mjs";
 const localeNames = new Set(["localeCompare", "Collator"]);
 const folding = new Set(["TemplateLiteral", "BinaryExpression"]);
 const comma = { type: "Literal", value: "," };
@@ -66,7 +69,7 @@ const refusals = {
   decision: {
     problem: "This comment names an accepted decision but cites none.",
     repair:
-      "cite the decision by its id or ruling date right after the words (accepted decision N4a, or Accepted decision (Nathan, 19 November 2026, 12:08 AEDT), or Accepted decision (Command Contract 3 question 4)); if no ruling exists, ",
+      "cite the decision by its id or ruling date right after the words (accepted decision N4a, or Accepted decision (repository owner, 19 November 2026, 12:08 AEDT), or Accepted decision (Command Contract 3 question 4)); if no ruling exists, ",
   },
 };
 const castOwners = new Set([
@@ -139,7 +142,6 @@ function outermost(context, node) {
     constantText(context, node.parent) === undefined
   );
 }
-
 const testFolderOwner = "/tests/support/test-folder.ts";
 const folderCalls = new Set(["tmpdir", "mkdtemp", "mkdtempSync"]);
 const timerPromises = new Set(["node:timers/promises", "timers/promises"]);
@@ -381,7 +383,7 @@ function labelRefusal(source, block, placed) {
 }
 
 export default {
-  rules: {
+  rules: withRuleDocs({
     "no-comments": {
       meta: {
         type: "problem",
@@ -548,5 +550,59 @@ export default {
         };
       },
     },
-  },
+    "no-loose-source-with-subjects": {
+      meta: {
+        type: "problem",
+        schema: [
+          {
+            type: "object",
+            properties: {
+              exemptFiles: {
+                type: "array",
+                items: { type: "string" },
+              },
+            },
+            additionalProperties: false,
+          },
+        ],
+        messages: {
+          looseSource:
+            "Source file {{name}} sits loose in src/ alongside subject folders. Repair: move it into a subject folder (src/<subject>/) or src/shared/; only {{exempt}} stay at src/ root once subject folders exist.",
+        },
+      },
+      create(context) {
+        const file = context.filename;
+        if (file === "<input>" || file === "<text>") return {};
+        const folder = dirname(file);
+        if (resolve(folder) !== resolve(context.cwd, "src")) return {};
+        const name = basename(file);
+        const exemptList = context.options[0]?.exemptFiles ?? [
+          "cli.ts",
+          "commands.ts",
+        ];
+        if (new Set(exemptList).has(name)) return {};
+        const hasSubjectFolder = readdirSync(folder, {
+          withFileTypes: true,
+        }).some((entry) => entry.isDirectory() && !entry.name.startsWith("."));
+        if (!hasSubjectFolder) return {};
+        const exempt = formatExemptFiles(exemptList);
+        return {
+          Program(node) {
+            context.report({
+              node,
+              messageId: "looseSource",
+              data: { name, exempt },
+            });
+          },
+        };
+      },
+    },
+  }),
 };
+
+function formatExemptFiles(files) {
+  const paths = files.map((entry) => `src/${entry}`);
+  if (paths.length === 0) return "no files";
+  if (paths.length === 1) return paths[0];
+  return `${paths.slice(0, -1).join(", ")} and ${paths.at(-1)}`;
+}
