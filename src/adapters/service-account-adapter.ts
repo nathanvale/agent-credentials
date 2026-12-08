@@ -27,13 +27,14 @@ import { buildChildEnvironment } from "../shared/host-seam.ts";
 import { ReadOnceSecret } from "../shared/read-once-secret.ts";
 import {
   type AbsolutePath,
+  type Milliseconds,
   readOnePasswordSecretReference,
   requireAbsolutePath,
   type SecretReference,
 } from "../shared/secret-references.ts";
 
-const helperTimeoutMilliseconds = 15_000;
-const helperShutdownMilliseconds = 1_000;
+const defaultHelperTimeoutMilliseconds = 13_000;
+const defaultHelperShutdownMilliseconds = 2_000;
 const helperOutputLimitBytes = 65_536;
 const tokenOutputLimitBytes = 16_384;
 const rootAbsolutePath = requireAbsolutePath("/", "root");
@@ -86,9 +87,9 @@ export function buildCodesignVerifier(): OpVerifier {
         ],
         workingFolder: boundary.path("/"),
         environment: buildChildEnvironment(rootAbsolutePath),
-        timeoutMilliseconds: helperTimeoutMilliseconds,
+        timeoutMilliseconds: defaultHelperTimeoutMilliseconds,
         outputLimitBytes: tokenOutputLimitBytes,
-        shutdownMilliseconds: helperShutdownMilliseconds,
+        shutdownMilliseconds: defaultHelperShutdownMilliseconds,
       });
       if (
         result.terminationConfirmed &&
@@ -149,6 +150,8 @@ async function readKeychainToken(input: {
   readonly account: string;
   readonly userHome: AbsolutePath;
   readonly programs: ProgramsCapability;
+  readonly timeoutMilliseconds: number;
+  readonly shutdownMilliseconds: number;
 }): Promise<string | undefined> {
   const securityPath = join("/", "usr", "bin", "security");
   try {
@@ -164,9 +167,9 @@ async function readKeychainToken(input: {
       ],
       workingFolder: boundary.path("/"),
       environment: buildChildEnvironment(input.userHome),
-      timeoutMilliseconds: helperTimeoutMilliseconds,
+      timeoutMilliseconds: input.timeoutMilliseconds,
       outputLimitBytes: tokenOutputLimitBytes,
-      shutdownMilliseconds: helperShutdownMilliseconds,
+      shutdownMilliseconds: input.shutdownMilliseconds,
     });
     if (
       !result.terminationConfirmed ||
@@ -186,6 +189,8 @@ async function readToken(input: {
   readonly userHome: AbsolutePath;
   readonly hostUid: number;
   readonly programs: ProgramsCapability;
+  readonly timeoutMilliseconds: number;
+  readonly shutdownMilliseconds: number;
 }): Promise<string | undefined> {
   switch (input.tokenSource.kind) {
     case "host-secret-file":
@@ -196,6 +201,8 @@ async function readToken(input: {
         account: input.tokenSource.account,
         userHome: input.userHome,
         programs: input.programs,
+        timeoutMilliseconds: input.timeoutMilliseconds,
+        shutdownMilliseconds: input.shutdownMilliseconds,
       });
     default: {
       const unhandled: never = input.tokenSource;
@@ -214,6 +221,8 @@ async function runOpInspect(input: {
   readonly userHome: AbsolutePath;
   readonly token: string;
   readonly programs: ProgramsCapability;
+  readonly timeoutMilliseconds: number;
+  readonly shutdownMilliseconds: number;
 }): Promise<OpInspectOutcome> {
   try {
     const result = await input.programs.inspect({
@@ -221,9 +230,9 @@ async function runOpInspect(input: {
       args: input.args,
       workingFolder: boundary.path("/"),
       environment: opEnvironment(input.userHome, input.token),
-      timeoutMilliseconds: helperTimeoutMilliseconds,
+      timeoutMilliseconds: input.timeoutMilliseconds,
       outputLimitBytes: helperOutputLimitBytes,
-      shutdownMilliseconds: helperShutdownMilliseconds,
+      shutdownMilliseconds: input.shutdownMilliseconds,
     });
     if (result.outputTruncated)
       return { ok: false, reason: "op-output-truncated" };
@@ -240,7 +249,16 @@ export function buildServiceAccountAdapter(settings: {
   readonly opVerifier: OpVerifier;
   readonly userHome: AbsolutePath;
   readonly hostUid: number;
+  readonly helperTimeoutMilliseconds?: Milliseconds;
+  readonly helperShutdownMilliseconds?: Milliseconds;
 }): CredentialAdapter {
+  const timeoutMilliseconds =
+    settings.helperTimeoutMilliseconds?.value ??
+    defaultHelperTimeoutMilliseconds;
+  const shutdownMilliseconds =
+    settings.helperShutdownMilliseconds?.value ??
+    defaultHelperShutdownMilliseconds;
+
   const runAuthorizedOp = async (
     scopeSettings: SecretScopeSettings,
     args: readonly string[],
@@ -253,6 +271,8 @@ export function buildServiceAccountAdapter(settings: {
       userHome: settings.userHome,
       hostUid: settings.hostUid,
       programs,
+      timeoutMilliseconds,
+      shutdownMilliseconds,
     });
     if (token === undefined) return { ok: false, reason: "token-unavailable" };
     return await runOpInspect({
@@ -261,6 +281,8 @@ export function buildServiceAccountAdapter(settings: {
       userHome: settings.userHome,
       token,
       programs,
+      timeoutMilliseconds,
+      shutdownMilliseconds,
     });
   };
 

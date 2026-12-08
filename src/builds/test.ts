@@ -11,7 +11,10 @@ import type {
 } from "../shared/credential-adapter.ts";
 import type { CredentialPolicySeam } from "../shared/credential-policy.ts";
 import { buildHostSeam, type HostSeam } from "../shared/host-seam.ts";
-import { requireAbsolutePath } from "../shared/secret-references.ts";
+import {
+  type Milliseconds,
+  requireAbsolutePath,
+} from "../shared/secret-references.ts";
 import { runBuild } from "./launch-shim.ts";
 
 declare const BUILD_POLICY_PATH: string | undefined;
@@ -36,6 +39,8 @@ type TestBuildSettings = {
   readonly overrideServiceAccountAdapter?: (
     base: CredentialAdapter,
   ) => CredentialAdapter;
+  readonly serviceAccountHelperTimeoutMs?: Milliseconds;
+  readonly serviceAccountHelperShutdownMs?: Milliseconds;
 };
 
 export function testBuild(settings: TestBuildSettings): CredentialsCli {
@@ -56,6 +61,14 @@ export function testBuild(settings: TestBuildSettings): CredentialsCli {
     opVerifier: buildSha256Verifier(settings.opSha256),
     userHome: host.userHome,
     hostUid: host.uid,
+    ...(settings.serviceAccountHelperTimeoutMs === undefined
+      ? {}
+      : { helperTimeoutMilliseconds: settings.serviceAccountHelperTimeoutMs }),
+    ...(settings.serviceAccountHelperShutdownMs === undefined
+      ? {}
+      : {
+          helperShutdownMilliseconds: settings.serviceAccountHelperShutdownMs,
+        }),
   });
   const serviceAccount =
     settings.overrideServiceAccountAdapter === undefined
