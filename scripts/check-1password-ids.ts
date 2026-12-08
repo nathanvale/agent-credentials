@@ -99,7 +99,9 @@ function hasWebLinkOnePasswordId(line: string): boolean {
   onePasswordWebLinkPattern.lastIndex = 0;
   let linkMatch = onePasswordWebLinkPattern.exec(line);
   while (linkMatch !== null) {
-    const tokens = (linkMatch[0] ?? "").split(/[/?&=#]/);
+    const tokens = (linkMatch[0] ?? "")
+      .split(/[/?&=#]+/)
+      .map((token) => token.replace(/[.,;:!?)}\]]+$/, ""));
     if (tokens.some((token) => onePasswordIdShape.test(token))) return true;
     linkMatch = onePasswordWebLinkPattern.exec(line);
   }
@@ -127,8 +129,7 @@ function scanLineOpReferences(
     } else if (parts.length >= 2 && vault !== "" && !allowedVaults.has(vault)) {
       findings.push({
         location: lineLocation,
-        reason:
-          "contains a non-exempt op:// reference outside allowed fixture vaults",
+        reason: "contains a non-exempt op:// reference outside exempt vaults",
       });
     }
     match = opReferencePattern.exec(line);

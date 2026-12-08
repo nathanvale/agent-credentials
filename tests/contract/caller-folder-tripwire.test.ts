@@ -295,4 +295,52 @@ describe("caller folder tripwire", () => {
       rmSync(harness.root, { recursive: true, force: true });
     }
   });
+
+  test("refuses with DOMAIN_CREDENTIALS_UNAPPROVED and zero adapter or state activity when callerFolder throws", async () => {
+    const harness = createTripwireHarness("ac5-tripwire-throw-");
+    try {
+      const built = testBuild({
+        policyPath: harness.policyPath,
+        stateRoot: harness.stateRoot,
+        opPath: harness.opPath,
+        opSha256: harness.opSha256,
+        userHome: harness.userHome,
+        callerFolder: () => {
+          const error: NodeJS.ErrnoException = new Error(
+            "ENOENT: no such file or directory, uv_cwd",
+          );
+          error.code = "ENOENT";
+          throw error;
+        },
+      });
+      const result = await runInProcess(
+        built.contract,
+        built.setup,
+      )([
+        "exec",
+        "--label",
+        "tripwire-rule",
+        "--program",
+        harness.childPath,
+        "--json",
+      ]);
+      expect(result).toMatchObject({
+        kind: "envelope",
+        exitCode: 3,
+        envelope: {
+          result: {
+            commandIdentity: "credentials.exec",
+            causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
+          },
+        },
+      });
+      if (result.kind === "envelope") {
+        expect(result.envelope.message).toContain("Repair:");
+      }
+      expect(readOpRecords(harness.recordFile)).toHaveLength(0);
+      expect(existsSync(harness.stateRoot)).toBe(false);
+    } finally {
+      rmSync(harness.root, { recursive: true, force: true });
+    }
+  });
 });

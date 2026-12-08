@@ -186,6 +186,7 @@ describe("check:1password-ids", () => {
 
       const result = runIdCheck(["--repo", root, "--base", base]);
       expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("outside exempt vaults");
       expect(result.stderr).toContain("Repair:");
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -416,9 +417,52 @@ describe("check:1password-ids", () => {
       );
       expect(defaultRejected.exitCode).toBe(1);
       expect(defaultRejected.stderr).toContain("private.txt");
+      expect(defaultRejected.stderr).toContain("outside exempt vaults");
       expect(defaultRejected.stderr).toContain("Repair:");
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("fails with Repair: on 1Password private web links followed by ordinary prose punctuation without flagging longer tokens", () => {
+    const itemId = makeGeneratedId(15);
+    const punctuatedLinks = [
+      `See https://my.1password.com/vaults/shared/allitems/${itemId}.`,
+      `(https://my.1password.com/vaults/shared/allitems/${itemId})`,
+    ];
+
+    for (const line of punctuatedLinks) {
+      const { root, base } = initRepoWithBase("id-check-weblink-punct-");
+      try {
+        writeFileSync(join(root, "prose-link.txt"), `${line}\n`);
+        git(root, "add", "prose-link.txt");
+        git(root, "commit", "-m", "feat: add punctuated web link");
+        const result = runIdCheck(["--repo", root, "--base", base]);
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr).toContain("prose-link.txt");
+        expect(result.stderr).toContain("Repair:");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+
+    const { root: cleanRoot, base: cleanBase } = initRepoWithBase(
+      "id-check-weblink-long-",
+    );
+    try {
+      const longTokenLink = `See https://my.1password.com/vaults/shared/allitems/${itemId}extra.`;
+      writeFileSync(join(cleanRoot, "clean-link.txt"), `${longTokenLink}\n`);
+      git(cleanRoot, "add", "clean-link.txt");
+      git(cleanRoot, "commit", "-m", "feat: add longer non-id web link");
+      const cleanResult = runIdCheck([
+        "--repo",
+        cleanRoot,
+        "--base",
+        cleanBase,
+      ]);
+      expect(cleanResult).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+    } finally {
+      rmSync(cleanRoot, { recursive: true, force: true });
     }
   });
 });

@@ -128,8 +128,20 @@ export async function matchExecRule(
       message: "No access rule approves this invocation.",
     };
 
+  let callerFolder: string;
+  try {
+    callerFolder = settings.host.callerFolder();
+  } catch {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
+      message:
+        "The caller folder could not be resolved. Repair: run credentials from an existing folder outside the access rule's working folder.",
+    };
+  }
+
   const tripwire = policySeam.checkTripwire(
-    settings.host.callerFolder(),
+    callerFolder,
     rule.workingFolder,
     settings.host.userHome,
   );
