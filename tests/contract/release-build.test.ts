@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { buildLaunchShim } from "../../src/builds/launch-shim.ts";
 import { readAbsolutePath } from "../../src/shared/secret-references.ts";
@@ -80,6 +87,9 @@ describe("release build isolation and compiled binary guards", () => {
 
   test("pinned Bun 1.4.5 compiled test build enforces empty-env guard and disables bunfig/dotenv autoload", () => {
     const root = testFolder("ac3-compile-");
+    const bunBuildFilesBefore = readdirSync(repoRoot).filter((entry) =>
+      entry.endsWith(".bun-build"),
+    );
     try {
       const binaryPath = join(root, "credentials-test");
       const compile = Bun.spawnSync(
@@ -93,9 +103,13 @@ describe("release build isolation and compiled binary guards", () => {
           "--outfile",
           binaryPath,
         ],
-        { cwd: repoRoot, stdout: "pipe", stderr: "pipe", timeout: 30_000 },
+        { cwd: root, stdout: "pipe", stderr: "pipe", timeout: 30_000 },
       );
       expect(compile.exitCode).toBe(0);
+      const bunBuildFilesAfter = readdirSync(repoRoot).filter((entry) =>
+        entry.endsWith(".bun-build"),
+      );
+      expect(bunBuildFilesAfter).toEqual(bunBuildFilesBefore);
 
       writeFileSync(
         join(root, "bunfig.toml"),
@@ -129,4 +143,75 @@ describe("release build isolation and compiled binary guards", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test.skipIf(process.platform !== "darwin")(
+    "macOS: launch shim executed via /bin/zsh -f runs compiled test binary cleanly with planted PATH, HOME, SHELLOPTS, and PS4",
+    () => {
+      const root = testFolder("ac3-shim-macos-");
+      try {
+        const binaryPath = join(root, "credentials-test");
+        const compile = Bun.spawnSync(
+          [
+            process.execPath,
+            "build",
+            "--compile",
+            "--no-compile-autoload-bunfig",
+            "--no-compile-autoload-dotenv",
+            join(repoRoot, "src/builds/test.ts"),
+            "--outfile",
+            binaryPath,
+          ],
+          { cwd: root, stdout: "pipe", stderr: "pipe", timeout: 30_000 },
+        );
+        expect(compile.exitCode).toBe(0);
+
+        const absoluteBinary = readAbsolutePath(binaryPath);
+        expect(absoluteBinary).toBeDefined();
+        if (absoluteBinary === undefined) return;
+
+        const shimPath = join(root, "credentials");
+        writeFileSync(shimPath, buildLaunchShim(absoluteBinary), {
+          mode: 0o700,
+        });
+        chmodSync(shimPath, 0o700);
+
+        const markerFile = join(root, "ps4-marker");
+        const fakeBin = join(root, "fake-bin");
+        const touchPath = join("/", "usr", "bin", "touch");
+        const plantedEnv: Record<string, string> = {
+          PATH: fakeBin,
+          HOME: join(root, "planted-home"),
+          SHELLOPTS: "xtrace",
+          PS4: `$(${touchPath} '${markerFile}')`,
+        };
+        const zshPath = join("/", "bin", "zsh");
+
+        const viaZsh = Bun.spawnSync([zshPath, "-f", shimPath, "--help"], {
+          cwd: root,
+          env: plantedEnv,
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 15_000,
+        });
+        expect(viaZsh.exitCode).toBe(0);
+        expect(viaZsh.stdout.toString()).toContain("exec");
+        expect(viaZsh.stdout.toString()).toContain("pending");
+        expect(existsSync(markerFile)).toBe(false);
+
+        const directShim = Bun.spawnSync([shimPath, "--help"], {
+          cwd: root,
+          env: plantedEnv,
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 15_000,
+        });
+        expect(directShim.exitCode).toBe(0);
+        expect(directShim.stdout.toString()).toContain("exec");
+        expect(directShim.stdout.toString()).toContain("pending");
+        expect(existsSync(markerFile)).toBe(false);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 });

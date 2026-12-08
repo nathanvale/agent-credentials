@@ -23,7 +23,7 @@ const helperShutdownMilliseconds = 1_000;
 const helperOutputLimitBytes = 65_536;
 const tokenOutputLimitBytes = 16_384;
 const onePasswordRequirement =
-  '=designated => identifier "com.1password.op" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.13] and certificate leaf[subject.OU] = "2BUA8C4S2C"';
+  '=identifier "com.1password.op" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "2BUA8C4S2C"';
 const missingItemPattern =
   /isn't an item|could not be found|not found|does not exist/i;
 
@@ -49,7 +49,7 @@ export function buildCodesignVerifier(): OpVerifier {
         args: [
           "--verify",
           "--strict",
-          "--requirement",
+          "--test-requirement",
           onePasswordRequirement,
           opPath.value,
         ],
@@ -101,6 +101,7 @@ function readTokenFile(path: AbsolutePath): string | undefined {
 async function readKeychainToken(
   service: string,
   account: string,
+  userHome: string,
   programs: ProgramsCapability,
 ): Promise<string | undefined> {
   const securityPath = join("/", "usr", "bin", "security");
@@ -109,7 +110,7 @@ async function readKeychainToken(
       executable: boundary.path(securityPath),
       args: ["find-generic-password", "-w", "-s", service, "-a", account],
       workingFolder: boundary.path("/"),
-      environment: buildChildEnvironment("/"),
+      environment: buildChildEnvironment(userHome),
       timeoutMilliseconds: helperTimeoutMilliseconds,
       outputLimitBytes: tokenOutputLimitBytes,
       shutdownMilliseconds: helperShutdownMilliseconds,
@@ -129,6 +130,7 @@ async function readKeychainToken(
 
 async function readToken(
   tokenSource: TokenSource,
+  userHome: string,
   programs: ProgramsCapability,
 ): Promise<string | undefined> {
   switch (tokenSource.kind) {
@@ -138,6 +140,7 @@ async function readToken(
       return await readKeychainToken(
         tokenSource.service,
         tokenSource.account,
+        userHome,
         programs,
       );
     default: {
@@ -163,7 +166,11 @@ export function buildServiceAccountAdapter(settings: {
     ): Promise<SecretRead> => {
       if (scopeSettings.tokenSource === undefined)
         return { kind: "unavailable", reason: "token-source-missing" };
-      const token = await readToken(scopeSettings.tokenSource, programs);
+      const token = await readToken(
+        scopeSettings.tokenSource,
+        settings.userHome,
+        programs,
+      );
       if (token === undefined)
         return { kind: "unavailable", reason: "token-unavailable" };
 
