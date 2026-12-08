@@ -6,6 +6,8 @@ const absolutePathBrand: unique symbol = Symbol("AbsolutePath");
 const safeEnvVarNameBrand: unique symbol = Symbol("SafeEnvVarName");
 const onePasswordIdBrand: unique symbol = Symbol("OnePasswordId");
 const onePasswordAccountBrand: unique symbol = Symbol("OnePasswordAccount");
+const keychainServiceBrand: unique symbol = Symbol("KeychainService");
+const keychainAccountBrand: unique symbol = Symbol("KeychainAccount");
 const secretReferenceBrand: unique symbol = Symbol("SecretReference");
 
 export type Milliseconds = {
@@ -48,6 +50,16 @@ export type OnePasswordAccount = {
   readonly value: string;
 };
 
+export type KeychainService = {
+  readonly [keychainServiceBrand]: "KeychainService";
+  readonly value: string;
+};
+
+type KeychainAccount = {
+  readonly [keychainAccountBrand]: "KeychainAccount";
+  readonly value: string;
+};
+
 export type SecretReference = {
   readonly [secretReferenceBrand]: "SecretReference";
   readonly value: string;
@@ -58,6 +70,12 @@ type OnePasswordReferenceParts = {
   readonly vaultId: OnePasswordId;
   readonly itemId: OnePasswordId;
   readonly field: string;
+};
+
+type KeychainReferenceParts = {
+  readonly reference: SecretReference;
+  readonly service: KeychainService;
+  readonly account: KeychainAccount;
 };
 
 const secretLabelPattern = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -246,4 +264,56 @@ export function readOnePasswordSecretReference(
   if (vaultId === undefined || itemId === undefined || reference === undefined)
     return undefined;
   return Object.freeze({ reference, vaultId, itemId, field: fieldRaw });
+}
+
+function isValidKeychainPart(raw: string): boolean {
+  return (
+    raw.length > 0 &&
+    raw.trim() === raw &&
+    !raw.startsWith("-") &&
+    raw !== "." &&
+    !raw.includes("..") &&
+    !raw.includes("/") &&
+    !raw.includes("?") &&
+    !raw.includes("#") &&
+    !controlCharacterPattern.test(raw)
+  );
+}
+
+export function readKeychainService(raw: unknown): KeychainService | undefined {
+  if (typeof raw !== "string" || !isValidKeychainPart(raw)) return undefined;
+  return Object.freeze({
+    [keychainServiceBrand]: "KeychainService" as const,
+    value: raw,
+  });
+}
+
+function readKeychainAccount(raw: unknown): KeychainAccount | undefined {
+  if (typeof raw !== "string" || !isValidKeychainPart(raw)) return undefined;
+  return Object.freeze({
+    [keychainAccountBrand]: "KeychainAccount" as const,
+    value: raw,
+  });
+}
+
+export function readKeychainSecretReference(
+  raw: unknown,
+): KeychainReferenceParts | undefined {
+  if (
+    typeof raw !== "string" ||
+    !raw.startsWith("keychain://") ||
+    raw.includes("?") ||
+    raw.includes("#") ||
+    controlCharacterPattern.test(raw)
+  )
+    return undefined;
+  const parts = raw.slice("keychain://".length).split("/");
+  if (parts.length !== 2) return undefined;
+  const [serviceRaw, accountRaw] = parts;
+  const service = readKeychainService(serviceRaw);
+  const account = readKeychainAccount(accountRaw);
+  const reference = readSecretReference(raw);
+  if (service === undefined || account === undefined || reference === undefined)
+    return undefined;
+  return Object.freeze({ reference, service, account });
 }

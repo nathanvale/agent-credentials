@@ -131,6 +131,9 @@ describe("release build isolation and compiled binary guards", () => {
       expect(paths.opPath.value).toBe(
         join("/", "opt", "homebrew", "bin", "op"),
       );
+      expect(paths.securityPath.value).toBe(
+        join("/", "usr", "bin", "security"),
+      );
       const releaseSource = readFileSync(
         join(repoRoot, "src/builds/release.ts"),
         "utf8",
@@ -138,6 +141,7 @@ describe("release build isolation and compiled binary guards", () => {
       expect(releaseSource).toContain("buildCodesignVerifier()");
       expect(releaseSource).toContain("buildServiceAccountAdapter");
       expect(releaseSource).toContain("buildDesktopAppAdapter");
+      expect(releaseSource).toContain("buildKeychainAdapter");
       expect(releaseSource).not.toContain("in-memory-test");
       const liveSource = readFileSync(
         join(repoRoot, "src/builds/live.ts"),
@@ -146,6 +150,7 @@ describe("release build isolation and compiled binary guards", () => {
       expect(liveSource).toContain("buildCodesignVerifier()");
       expect(liveSource).toContain("buildServiceAccountAdapter");
       expect(liveSource).toContain("buildDesktopAppAdapter");
+      expect(liveSource).toContain("buildKeychainAdapter");
       expect(liveSource).not.toContain("in-memory-test");
       const live = liveMod.liveBuild({
         policyPath: join(root, "policy.json"),

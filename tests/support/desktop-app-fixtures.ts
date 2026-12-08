@@ -1,14 +1,18 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildDesktopAppAdapter } from "../../src/adapters/desktop-app-adapter.ts";
+import { buildKeychainAdapter } from "../../src/adapters/keychain-adapter.ts";
+import { buildSha256Verifier } from "../../src/adapters/one-password-cli.ts";
 import { buildServiceAccountAdapter } from "../../src/adapters/service-account-adapter.ts";
 import { testBuild } from "../../src/builds/test.ts";
 import { readAbsolutePath } from "../../src/shared/secret-references.ts";
 import {
+  createWorkspaceDirs,
   makeFixtureId,
   makeFixtureOpReference,
   makeReleaseScopeSettings,
+  makeReleaseSecretReference,
   type ReleaseAdapterName,
   type readOpRecords,
   sha256Hex,
@@ -16,6 +20,12 @@ import {
   writeOpDouble,
   writePolicyFile,
 } from "./credentials-fixtures.ts";
+import {
+  type KeychainSecretCall,
+  makeRandomFixtureKeychainAccount,
+  makeRandomFixtureService,
+  writeSecurityDouble,
+} from "./keychain-fixtures.ts";
 
 type OpDoubleRecord = ReturnType<typeof readOpRecords>[number];
 
@@ -91,22 +101,6 @@ export function assertDesktopReadRecord(
     );
   }
   assertDesktopOpEnvironment(record, expectedHome);
-}
-
-function createWorkspaceDirs(root: string): {
-  readonly userHome: string;
-  readonly workingFolder: string;
-  readonly callerFolder: string;
-  readonly stateRoot: string;
-} {
-  const userHome = join(root, "home");
-  const workingFolder = join(root, "work");
-  const callerFolder = join(root, "caller");
-  const stateRoot = join(root, "state");
-  mkdirSync(userHome, { recursive: true, mode: 0o700 });
-  mkdirSync(workingFolder, { recursive: true, mode: 0o700 });
-  mkdirSync(callerFolder, { recursive: true, mode: 0o700 });
-  return { userHome, workingFolder, callerFolder, stateRoot };
 }
 
 export function createDesktopAppWorkspace(
@@ -223,22 +217,34 @@ export function readAdapterReportsMissingOnCheck(
     throw new Error("Fixture paths were not absolute.");
   }
   const noopVerifier = () => Promise.resolve({ ok: true as const });
-  const adapter =
-    adapterName === "desktop-app"
-      ? buildDesktopAppAdapter({ opPath, opVerifier: noopVerifier, userHome })
-      : buildServiceAccountAdapter({
-          opPath,
-          opVerifier: noopVerifier,
-          userHome,
-          hostUid: 501,
-        });
-  return adapter.reportsMissingOnCheck;
+  if (adapterName === "desktop-app") {
+    return buildDesktopAppAdapter({
+      opPath,
+      opVerifier: noopVerifier,
+      userHome,
+    }).reportsMissingOnCheck;
+  }
+  if (adapterName === "keychain") {
+    return buildKeychainAdapter({
+      securityPath: opPath,
+      userHome,
+      securityVerifier: noopVerifier,
+    }).reportsMissingOnCheck;
+  }
+  return buildServiceAccountAdapter({
+    opPath,
+    opVerifier: noopVerifier,
+    userHome,
+    hostUid: 501,
+  }).reportsMissingOnCheck;
 }
 
 export function siblingReleaseAdapter(
   adapterName: ReleaseAdapterName,
 ): ReleaseAdapterName {
-  return adapterName === "desktop-app" ? "service-account" : "desktop-app";
+  if (adapterName === "service-account") return "desktop-app";
+  if (adapterName === "desktop-app") return "keychain";
+  return "service-account";
 }
 
 export function createReleaseSuiteWorkspace(
@@ -256,13 +262,32 @@ export function createReleaseSuiteWorkspace(
   const secretValue = `suite-secret-${adapterName}-${makeRandomFixtureAccount()}`;
   const account = makeRandomFixtureAccount();
   const siblingAccount = makeRandomFixtureAccount();
+  const keychainService = makeRandomFixtureService();
+  const keychainAccount = makeRandomFixtureKeychainAccount();
+  const siblingKeychainService = makeRandomFixtureService();
   const recordFile = join(root, "op-suite.jsonl");
+  const securityRecordFile = join(root, "security-suite.jsonl");
   const opDouble = writeOpDouble(root, {
     recordFile,
     secretValue,
     mode: opMode,
     accounts: [account, siblingAccount],
   });
+  const securityDouble = writeSecurityDouble(root, {
+    recordFile: securityRecordFile,
+    mode: opMode,
+  });
+  const keychainCalls: KeychainSecretCall[] = [];
+  const readKeychainSecret = (
+    service: string,
+    acct: string,
+  ): Promise<string | null> => {
+    keychainCalls.push({ service, account: acct });
+    if (opMode === "missing") return Promise.resolve(null);
+    if (opMode === "oversized")
+      return Promise.reject(new Error("keychain-unavailable-fixture"));
+    return Promise.resolve(secretValue);
+  };
 
   const childArgs = ["--mode", "stdin"];
   const envArgs = ["--mode", "env"];
@@ -301,18 +326,26 @@ export function createReleaseSuiteWorkspace(
   const vaultA = makeFixtureId("a");
   const vaultB = makeFixtureId("c");
   const vaultC = makeFixtureId("d");
-  const opRef = makeFixtureOpReference("a", "b", "credential");
+  const opRef = makeReleaseSecretReference(adapterName, {
+    vaultChar: "a",
+    itemChar: "b",
+    field: "credential",
+    service: keychainService,
+    keychainAccount,
+  });
   const policyPath = writePolicyFile(join(root, "policy-dir"), "policy.json", {
     scopes: {
       "primary-scope": makeReleaseScopeSettings(adapterName, {
         vaultId: vaultA,
         tokenPath,
         account,
+        service: keychainService,
       }),
       "ruleless-scope": makeReleaseScopeSettings(adapterName, {
         vaultId: vaultB,
         tokenPath,
         account,
+        service: `${keychainService}.ruleless`,
       }),
       "sibling-scope": makeReleaseScopeSettings(
         siblingReleaseAdapter(adapterName),
@@ -320,6 +353,7 @@ export function createReleaseSuiteWorkspace(
           vaultId: vaultC,
           tokenPath,
           account: siblingAccount,
+          service: siblingKeychainService,
         },
       ),
     },
@@ -379,6 +413,9 @@ export function createReleaseSuiteWorkspace(
     stateRoot,
     opPath: opDouble.path,
     opSha256: opDouble.sha256,
+    securityPath: securityDouble.path,
+    securityVerifier: buildSha256Verifier(securityDouble.sha256),
+    readKeychainSecret,
     userHome,
     callerFolder: () => callerFolder,
   });
@@ -391,8 +428,14 @@ export function createReleaseSuiteWorkspace(
     tokenValue,
     secretValue,
     account,
+    keychainService,
+    keychainAccount,
+    keychainCalls,
+    readKeychainSecret,
     recordFile,
+    securityRecordFile,
     opDouble,
+    securityDouble,
     opRef,
     stdinChild,
     envChild,

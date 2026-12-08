@@ -14,7 +14,11 @@ type OpCallRecord = {
   readonly env: Readonly<Record<string, string>>;
 };
 
-export const releaseAdapterNames = ["service-account", "desktop-app"] as const;
+export const releaseAdapterNames = [
+  "service-account",
+  "desktop-app",
+  "keychain",
+] as const;
 
 export type ReleaseAdapterName = (typeof releaseAdapterNames)[number];
 
@@ -24,6 +28,7 @@ export function makeReleaseScopeSettings(
     readonly vaultId: string;
     readonly tokenPath: string;
     readonly account: string;
+    readonly service?: string;
   },
 ): Readonly<Record<string, unknown>> {
   if (adapter === "service-account") {
@@ -33,11 +38,53 @@ export function makeReleaseScopeSettings(
       tokenSource: { kind: "host-secret-file", path: options.tokenPath },
     };
   }
+  if (adapter === "keychain") {
+    return {
+      adapter: "keychain",
+      service: options.service ?? "fixture.keychain.service",
+    };
+  }
   return {
     adapter: "desktop-app",
     vaultId: options.vaultId,
     account: options.account,
   };
+}
+
+export function makeReleaseSecretReference(
+  adapter: ReleaseAdapterName,
+  options: {
+    readonly vaultChar: string;
+    readonly itemChar: string;
+    readonly field?: string;
+    readonly service?: string;
+    readonly keychainAccount?: string;
+  },
+): string {
+  if (adapter === "keychain") {
+    return `keychain://${options.service ?? "fixture.keychain.service"}/${options.keychainAccount ?? "fixture-account"}`;
+  }
+  return makeFixtureOpReference(
+    options.vaultChar,
+    options.itemChar,
+    options.field ?? "credential",
+  );
+}
+
+export function createWorkspaceDirs(root: string): {
+  readonly userHome: string;
+  readonly workingFolder: string;
+  readonly callerFolder: string;
+  readonly stateRoot: string;
+} {
+  const userHome = join(root, "home");
+  const workingFolder = join(root, "work");
+  const callerFolder = join(root, "caller");
+  const stateRoot = join(root, "state");
+  mkdirSync(userHome, { recursive: true, mode: 0o700 });
+  mkdirSync(workingFolder, { recursive: true, mode: 0o700 });
+  mkdirSync(callerFolder, { recursive: true, mode: 0o700 });
+  return { userHome, workingFolder, callerFolder, stateRoot };
 }
 
 export function sha256Hex(value: string): string {

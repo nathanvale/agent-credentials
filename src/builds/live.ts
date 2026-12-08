@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { buildDesktopAppAdapter } from "../adapters/desktop-app-adapter.ts";
+import { buildKeychainAdapter } from "../adapters/keychain-adapter.ts";
 import { buildCodesignVerifier } from "../adapters/one-password-cli.ts";
 import { buildServiceAccountAdapter } from "../adapters/service-account-adapter.ts";
 import { type CredentialsCli, credentialsCli } from "../commands.ts";
@@ -26,6 +27,10 @@ export function liveBuild(settings: LiveBuildSettings): CredentialsCli {
     join("/", "opt", "homebrew", "bin", "op"),
     "opPath",
   );
+  const securityPath = requireAbsolutePath(
+    join("/", "usr", "bin", "security"),
+    "securityPath",
+  );
   const opVerifier = buildCodesignVerifier();
   const serviceAccount = buildServiceAccountAdapter({
     opPath,
@@ -38,9 +43,14 @@ export function liveBuild(settings: LiveBuildSettings): CredentialsCli {
     opVerifier,
     userHome: host.userHome,
   });
+  const keychain = buildKeychainAdapter({
+    securityPath,
+    userHome: host.userHome,
+  });
   const adapters = new Map<CredentialAdapterName, CredentialAdapter>([
     [serviceAccount.name, serviceAccount],
     [desktopApp.name, desktopApp],
+    [keychain.name, keychain],
   ]);
 
   return credentialsCli({

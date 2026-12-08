@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -55,11 +56,18 @@ describe.each(releaseAdapterNames)(
           adapter: adapterName,
         });
         const heldCaller = heldWs.callerFolder;
+        let heldKeychainCalls = 0;
+        const heldSecretValue = heldWs.secretValue;
         const heldBuilt = testBuild({
           policyPath: heldWs.policyPath,
           stateRoot: qualified.stateRoot,
           opPath: heldWs.opPath,
           opSha256: heldWs.opSha256,
+          securityPath: heldWs.securityPath,
+          readKeychainSecret: () => {
+            heldKeychainCalls += 1;
+            return Promise.resolve(heldSecretValue);
+          },
           userHome: heldWs.userHome,
           callerFolder: () => heldCaller,
         });
@@ -78,7 +86,11 @@ describe.each(releaseAdapterNames)(
           await waitForFileContent(heldWs.readyFile, 10_000),
           10,
         );
-        expect(readOpRecords(heldWs.recordFile)).toHaveLength(1);
+        if (adapterName === "keychain") {
+          expect(heldKeychainCalls).toBe(1);
+        } else {
+          expect(readOpRecords(heldWs.recordFile)).toHaveLength(1);
+        }
 
         const contended = await runHeld(heldArgs);
         expect(contended).toMatchObject({
@@ -91,7 +103,11 @@ describe.each(releaseAdapterNames)(
             },
           },
         });
-        expect(readOpRecords(heldWs.recordFile)).toHaveLength(1);
+        if (adapterName === "keychain") {
+          expect(heldKeychainCalls).toBe(1);
+        } else {
+          expect(readOpRecords(heldWs.recordFile)).toHaveLength(1);
+        }
 
         const pendingLive = await runHeld(["pending", "--json"]);
         expect(pendingLive).toMatchObject({ kind: "envelope", exitCode: 0 });
@@ -155,6 +171,8 @@ describe.each(releaseAdapterNames)(
           stateRoot: sigkillState.stateRoot,
           opPath: killWs.opPath,
           opSha256: killWs.opSha256,
+          securityPath: killWs.securityPath,
+          keychainSecretValue: killWs.secretValue,
         });
         expect(compiled.exitCode).toBe(0);
 
@@ -255,11 +273,17 @@ describe.each(releaseAdapterNames)(
           unresWs.expectedDigest,
         );
         const unresCaller = unresWs.callerFolder;
+        let unresKeychainCalls = 0;
         const unresBuilt = testBuild({
           policyPath: unresWs.policyPath,
           stateRoot: unresolvedState.stateRoot,
           opPath: unresWs.opPath,
           opSha256: unresWs.opSha256,
+          securityPath: unresWs.securityPath,
+          readKeychainSecret: () => {
+            unresKeychainCalls += 1;
+            return Promise.resolve(unresWs.secretValue);
+          },
           userHome: unresWs.userHome,
           callerFolder: () => unresCaller,
         });
@@ -287,6 +311,7 @@ describe.each(releaseAdapterNames)(
           );
         }
         expect(readOpRecords(unresWs.recordFile)).toEqual([]);
+        expect(unresKeychainCalls).toBe(0);
       } finally {
         unresolvedState.cleanup();
         rmSync(root, { recursive: true, force: true });
@@ -333,8 +358,10 @@ describe.each(releaseAdapterNames)(
             entry.built.setup,
           )(argv);
           const elapsedMs = performance.now() - startedAt;
-          const pid = Number(readFileSync(entry.pidFile, "utf8").trim());
-          trackedPids.push(pid);
+          if (existsSync(entry.pidFile)) {
+            const pid = Number(readFileSync(entry.pidFile, "utf8").trim());
+            trackedPids.push(pid);
+          }
           return { result, elapsedMs };
         };
 

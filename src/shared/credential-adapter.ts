@@ -2,6 +2,7 @@ import type { ProgramsCapability } from "agent-cli-kernel";
 import type { ReadOnceSecret } from "./read-once-secret.ts";
 import type {
   AbsolutePath,
+  KeychainService,
   OnePasswordAccount,
   OnePasswordId,
   SecretReference,
@@ -11,6 +12,7 @@ import type {
 export type CredentialAdapterName =
   | "service-account"
   | "desktop-app"
+  | "keychain"
   | "in-memory-test";
 
 export type TokenSource =
@@ -38,6 +40,12 @@ type DesktopAppScopeSettings = {
   readonly account: OnePasswordAccount;
 };
 
+type KeychainScopeSettings = {
+  readonly scope: SecretScope;
+  readonly adapter: "keychain";
+  readonly service: KeychainService;
+};
+
 type InMemoryTestScopeSettings = {
   readonly scope: SecretScope;
   readonly adapter: "in-memory-test";
@@ -46,6 +54,7 @@ type InMemoryTestScopeSettings = {
 export type SecretScopeSettings =
   | ServiceAccountScopeSettings
   | DesktopAppScopeSettings
+  | KeychainScopeSettings
   | InMemoryTestScopeSettings;
 
 export type ScopeReadiness =
@@ -70,6 +79,11 @@ export type OpVerifier = (
   opPath: AbsolutePath,
   programs: ProgramsCapability,
 ) => Promise<OpVerifierCheck>;
+
+export type ReadKeychainSecret = (
+  service: string,
+  account: string,
+) => Promise<string | null>;
 
 type CredentialAdapterBase = {
   readonly name: CredentialAdapterName;

@@ -48,6 +48,7 @@ export default tseslint.config(
     testDirs: ["tests"],
     addons: ["state", "programs", "diagnostics"],
     plugin: repository,
+    allowBunSecrets: ["src/adapters/keychain-adapter.ts"],
   }),
   {
     files: ["scripts/**/*.ts"],

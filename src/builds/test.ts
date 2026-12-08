@@ -1,12 +1,16 @@
+import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildDesktopAppAdapter } from "../adapters/desktop-app-adapter.ts";
 import { buildInMemoryTestAdapter } from "../adapters/in-memory-test-adapter.ts";
+import { buildKeychainAdapter } from "../adapters/keychain-adapter.ts";
 import { buildSha256Verifier } from "../adapters/one-password-cli.ts";
 import { buildServiceAccountAdapter } from "../adapters/service-account-adapter.ts";
 import { type CredentialsCli, credentialsCli } from "../commands.ts";
 import type {
   CredentialAdapter,
   CredentialAdapterName,
+  OpVerifier,
+  ReadKeychainSecret,
 } from "../shared/credential-adapter.ts";
 import type { CredentialPolicySeam } from "../shared/credential-policy.ts";
 import { buildHostSeam, type HostSeam } from "../shared/host-seam.ts";
@@ -20,6 +24,9 @@ declare const BUILD_POLICY_PATH: string | undefined;
 declare const BUILD_STATE_ROOT: string | undefined;
 declare const BUILD_OP_PATH: string | undefined;
 declare const BUILD_OP_SHA256: string | undefined;
+declare const BUILD_SECURITY_PATH: string | undefined;
+declare const BUILD_KEYCHAIN_SECRET_VALUE: string | undefined;
+declare const BUILD_KEYCHAIN_RECORD_FILE: string | undefined;
 
 type TestBuildSettings = {
   readonly policyPath: string;
@@ -43,6 +50,13 @@ type TestBuildSettings = {
     base: Extract<CredentialAdapter, { readonly reportsMissingOnCheck: false }>,
   ) => CredentialAdapter;
   readonly desktopAppHelperTimeoutMs?: Milliseconds;
+  readonly securityPath?: string;
+  readonly securityVerifier?: OpVerifier;
+  readonly readKeychainSecret?: ReadKeychainSecret;
+  readonly overrideKeychainAdapter?: (
+    base: Extract<CredentialAdapter, { readonly reportsMissingOnCheck: true }>,
+  ) => CredentialAdapter;
+  readonly keychainHelperTimeoutMs?: Milliseconds;
 };
 
 function buildTestHost(settings: TestBuildSettings): HostSeam {
@@ -90,6 +104,27 @@ function buildTestAdapters(
     settings.overrideDesktopAppAdapter === undefined
       ? baseDesktopApp
       : settings.overrideDesktopAppAdapter(baseDesktopApp);
+  const securityPath = requireAbsolutePath(
+    settings.securityPath ?? join("/", "usr", "bin", "security"),
+    "securityPath",
+  );
+  const baseKeychain = buildKeychainAdapter({
+    securityPath,
+    userHome: host.userHome,
+    ...(settings.securityVerifier === undefined
+      ? {}
+      : { securityVerifier: settings.securityVerifier }),
+    ...(settings.readKeychainSecret === undefined
+      ? {}
+      : { readKeychainSecret: settings.readKeychainSecret }),
+    ...(settings.keychainHelperTimeoutMs === undefined
+      ? {}
+      : { helperTimeoutMilliseconds: settings.keychainHelperTimeoutMs }),
+  });
+  const keychain =
+    settings.overrideKeychainAdapter === undefined
+      ? baseKeychain
+      : settings.overrideKeychainAdapter(baseKeychain);
   const inMemory = buildInMemoryTestAdapter(
     settings.inMemorySecrets ?? new Map(),
     settings.onInMemoryRead,
@@ -97,6 +132,7 @@ function buildTestAdapters(
   return new Map<CredentialAdapterName, CredentialAdapter>([
     [serviceAccount.name, serviceAccount],
     [desktopApp.name, desktopApp],
+    [keychain.name, keychain],
     [inMemory.name, inMemory],
   ]);
 }
@@ -163,6 +199,25 @@ function compiledTestSettings(): TestBuildSettings {
     opSha256:
       typeof BUILD_OP_SHA256 === "string" ? BUILD_OP_SHA256 : "0".repeat(64),
     userHome: host.userHome.value,
+    ...(typeof BUILD_SECURITY_PATH === "string"
+      ? { securityPath: BUILD_SECURITY_PATH }
+      : {}),
+    ...(typeof BUILD_KEYCHAIN_SECRET_VALUE === "string"
+      ? {
+          readKeychainSecret: (
+            service: string,
+            account: string,
+          ): Promise<string | null> => {
+            if (typeof BUILD_KEYCHAIN_RECORD_FILE === "string") {
+              appendFileSync(
+                BUILD_KEYCHAIN_RECORD_FILE,
+                `${JSON.stringify({ service, account })}\n`,
+              );
+            }
+            return Promise.resolve(BUILD_KEYCHAIN_SECRET_VALUE);
+          },
+        }
+      : {}),
   };
 }
 
