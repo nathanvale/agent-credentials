@@ -45,7 +45,7 @@
     "quality:fallow:prune-check": "node_modules/.bin/fallow baselines prune --check --format json --quiet"
   },
   "dependencies": {
-    "agent-cli-kernel": "github:nathanvale/agent-cli-kernel#64e0faa68197d701c36444dc10335408684e6514"
+    "agent-cli-kernel": "github:nathanvale/agent-cli-kernel#ebaddd4ee3f1a384022caffae45469393d685135"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.7",
