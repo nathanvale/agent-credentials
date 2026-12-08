@@ -314,26 +314,53 @@ export async function runExecRule(
   if (outcome.kind !== "ran") {
     switch (outcome.kind) {
       case "held-lock":
+        return {
+          kind: "unchanged",
+          causeCode: "DOMAIN_CREDENTIALS_HELD",
+          message:
+            "Another run holds the lock for this access rule. Repair: wait for the active run to finish or run credentials pending to inspect it.",
+        };
       case "busy":
         return {
           kind: "unchanged",
           causeCode: "DOMAIN_CREDENTIALS_HELD",
-          message: "Another run holds the lock for this access rule.",
+          message:
+            "The state admission lock is busy for this access rule. Repair: retry after the active transaction admission finishes or run credentials pending to inspect it.",
         };
       case "unresolved-case":
         return {
           kind: "unchanged",
           causeCode: "DOMAIN_CREDENTIALS_UNRESOLVED",
-          message: "An unresolved case blocks this access rule.",
+          message:
+            "An unresolved case blocks this access rule. Repair: run credentials pending to inspect the unresolved case before retrying.",
         };
       case "unavailable":
+        return {
+          kind: "unchanged",
+          causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+          message:
+            "The state journal could not be opened. Repair: verify the state folder permissions and integrity, then rerun.",
+        };
       case "denied":
+        return {
+          kind: "unchanged",
+          causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+          message:
+            "Approval for this credential execution was denied. Repair: obtain a valid approval grant and rerun.",
+        };
       case "approval-lost":
+        return {
+          kind: "unchanged",
+          causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+          message:
+            "Approval for this credential execution was lost before recording. Repair: obtain a fresh approval grant and rerun.",
+        };
       case "approval-unavailable":
         return {
           kind: "unchanged",
           causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-          message: "The state journal could not be opened.",
+          message:
+            "The approval add-on is unavailable for this credential execution. Repair: verify the approval add-on state and rerun.",
         };
       default: {
         const unhandled: never = outcome;

@@ -18,25 +18,14 @@ import {
   stationDefaults,
 } from "agent-cli-kernel";
 import { diagnosticsAddon } from "agent-cli-kernel/addons/diagnostics";
-import { programsAddon } from "agent-cli-kernel/addons/programs";
 import { stateAddon } from "agent-cli-kernel/addons/state";
-import { buildInMemoryTestAdapter } from "../../src/adapters/in-memory-test-adapter.ts";
-import { buildExecCommand } from "../../src/execution/exec.ts";
 import { buildPendingCommand } from "../../src/execution/pending.ts";
-import {
-  checkCallerFolderTripwire,
-  matchAccessRule,
-  readCredentialPolicy,
-} from "../../src/policy/credential-policy.ts";
 import {
   credentialCauses,
   credentialsCliName,
   execCommandName,
   pendingCommandName,
 } from "../../src/shared/credential-causes.ts";
-import type { CredentialPolicySeam } from "../../src/shared/credential-policy.ts";
-import { buildHostSeam } from "../../src/shared/host-seam.ts";
-import { requireAbsolutePath } from "../../src/shared/secret-references.ts";
 import {
   independentRuleDigestOracle,
   makeFixtureId,
@@ -44,6 +33,11 @@ import {
   writeOpDouble,
   writePolicyFile,
 } from "./credentials-fixtures.ts";
+import {
+  isProcessAlive,
+  killPidBestEffort,
+  waitForSettlementOrDeadline,
+} from "./execution-timeout-fixtures.ts";
 
 const linuxOverlayMagic = 0x794c7630;
 const linuxShmPath = join("/", "dev", "shm");
@@ -215,13 +209,20 @@ export function readPendingCases(
   data: unknown,
 ): readonly Readonly<Record<string, unknown>>[] {
   const container = toPlainRecord(data);
-  if (container === undefined) return [];
+  if (container === undefined) {
+    throw new Error("Expected pending result data to be a plain object.");
+  }
   const rawCases: unknown = container.cases;
-  if (!Array.isArray(rawCases)) return [];
+  if (!Array.isArray(rawCases)) {
+    throw new Error("Expected pending result data.cases to be an array.");
+  }
   const rows: Readonly<Record<string, unknown>>[] = [];
   for (const item of rawCases) {
     const record = toPlainRecord(item);
-    if (record !== undefined) rows.push(record);
+    if (record === undefined) {
+      throw new Error("Expected each pending case entry to be a plain object.");
+    }
+    rows.push(record);
   }
   return rows;
 }
@@ -230,9 +231,14 @@ export function readPendingCasesFromEnvelopeJson(
   stdout: string,
 ): readonly Readonly<Record<string, unknown>>[] {
   const parsed = toPlainRecord(JSON.parse(stdout));
-  const resultField =
-    parsed === undefined ? undefined : toPlainRecord(parsed.result);
-  return resultField === undefined ? [] : readPendingCases(resultField.data);
+  if (parsed === undefined) {
+    throw new Error("Expected pending envelope JSON to be a plain object.");
+  }
+  const resultField = toPlainRecord(parsed.result);
+  if (resultField === undefined) {
+    throw new Error("Expected pending envelope result to be a plain object.");
+  }
+  return readPendingCases(resultField.data);
 }
 
 export async function seedWiderScopeUnresolvedCase(
@@ -396,98 +402,42 @@ export function createNoopInMemoryWorkspace(
   return { ...folders, childPath, policyPath, reference, expectedDigest };
 }
 
-export function createBusyExecRunner(options: {
-  readonly policyPath: string;
-  readonly stateRoot: string;
-  readonly userHome: string;
-  readonly callerFolder: string;
-  readonly onRead: () => void;
-}): ReturnType<typeof runInProcess> {
-  const inMemory = buildInMemoryTestAdapter(
-    new Map([["memory://mem-scope/busy", "secret"]]),
-    options.onRead,
-  );
-  const baseHost = buildHostSeam();
-  const host = {
-    ...baseHost,
-    userHome: requireAbsolutePath(options.userHome, "userHome"),
-    callerFolder: () => options.callerFolder,
-    environment: {},
-  };
-  const adapters = new Map([[inMemory.name, inMemory]]);
-  const policySeam: CredentialPolicySeam = {
-    read: (path) => readCredentialPolicy(path, adapters, host),
-    match: matchAccessRule,
-    checkTripwire: checkCallerFolderTripwire,
-  };
-  const realState = stateAddon({
-    root: options.stateRoot,
-    report: pendingCommandName,
-  });
-  const busyState: ReturnType<typeof stateAddon> = {
-    ...realState,
-    transaction: async (capability, declaration) => {
-      const real = await realState.transaction(capability, declaration, () =>
-        Promise.resolve(),
-      );
-      return { kind: "busy", proof: real.proof };
-    },
-  };
-  const contract = contractFor({
-    cli: credentialsCliName,
-    commands: [
-      buildExecCommand(
-        {
-          policyPath: requireAbsolutePath(options.policyPath, "policyPath"),
-          stateRoot: requireAbsolutePath(options.stateRoot, "stateRoot"),
-          adapters,
-          host,
-        },
-        policySeam,
-        busyState,
-      ),
-      buildPendingCommand(busyState),
-    ],
-    causes: credentialCauses,
-    state: busyState.descriptor,
-    installedAddons: ["state", "programs", "diagnostics"],
-  });
-  return runInProcess(contract, {
-    emergencyRecord: busyState.emergencyRecord,
-    addons: {
-      programs: programsAddon(),
-      diagnostics: diagnosticsAddon({
-        cli: credentialsCliName,
-        environment: {},
-      }),
-    },
-  });
+export function writeStopFileBestEffort(stopFile: string): void {
+  try {
+    writeFileSync(stopFile, "stop");
+  } catch {
+    return;
+  }
 }
 
-export function stubUnresolvedHistory(
-  operationId: string,
-): Awaited<ReturnType<ReturnType<typeof stateAddon>["history"]>> {
-  return {
-    ok: true,
-    history: {
-      operationId,
-      commandIdentity: execCommandName,
-      runId: "run",
-      effects: ["program.exec"],
-      status: "unresolved",
-      scope: { resources: [], invariants: [], unknown: false },
-      revisions: {},
-      facts: {
-        adapter: "in-memory-test",
-        scope: "mem-scope",
-        rule: "0123456789ab",
-      },
-      approvalReference: null,
-      closes: null,
-      journal: { revision: "1", events: [], tornTail: false },
-      observed: {},
-      closure: null,
-      closureDamaged: false,
-    },
-  };
+export async function settleHeldRunBestEffort(options: {
+  readonly settled: boolean;
+  readonly stopFile: string | undefined;
+  readonly firstRun: Promise<unknown> | undefined;
+  readonly liveChildPid: number | undefined;
+}): Promise<void> {
+  if (options.settled) return;
+  if (options.stopFile !== undefined) {
+    writeStopFileBestEffort(options.stopFile);
+  }
+  let finished = false;
+  if (options.firstRun !== undefined) {
+    const outcome = await waitForSettlementOrDeadline(
+      options.firstRun,
+      5_000,
+    ).catch(() => ({ kind: "deadline-exceeded" as const }));
+    finished = outcome.kind === "settled";
+  }
+  if (
+    !finished &&
+    options.liveChildPid !== undefined &&
+    isProcessAlive(options.liveChildPid)
+  ) {
+    killPidBestEffort(options.liveChildPid);
+    if (options.firstRun !== undefined) {
+      await waitForSettlementOrDeadline(options.firstRun, 2_000).catch(
+        () => undefined,
+      );
+    }
+  }
 }
