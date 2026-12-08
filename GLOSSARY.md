@@ -87,7 +87,7 @@ The one name a repository's **Playground**, **Playground service account** and K
 _Avoid_: playground name, vault slug
 
 **Desktop-app adapter**:
-A kind of **Credential adapter** that reads 1Password secrets through the interactive 1Password desktop app with owner biometric unlock.
+A kind of **Credential adapter** that reads 1Password secrets through the interactive 1Password desktop app with owner biometric unlock, using the **Secret scope**'s 1Password account (`OnePasswordAccount`) and never reporting `missing` on check.
 _Avoid_: desktop adapter, interactive adapter, Touch ID adapter
 
 **Keychain adapter**:

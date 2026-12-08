@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildLaunchShim } from "../../src/builds/launch-shim.ts";
@@ -224,4 +225,96 @@ export function compileLiveBuildWithShim(
   writeFileSync(shimPath, buildLaunchShim(absoluteBinary), { mode: 0o700 });
   chmodSync(shimPath, 0o700);
   return shimPath;
+}
+
+export function createThrowawayPlaygroundItem(
+  userHome: string,
+  token: string,
+  titlePrefix: string,
+): {
+  readonly vaultId: string;
+  readonly itemId: string;
+  readonly secretValue: string;
+} {
+  const vaultResult = runPlaygroundOp(
+    ["vault", "get", playgroundKey, "--format", "json"],
+    userHome,
+    token,
+  );
+  if (vaultResult.exitCode !== 0) {
+    throw new Error(
+      `Failed to resolve Playground vault (exit ${String(vaultResult.exitCode)}).`,
+    );
+  }
+  const vaultId = readJsonId(vaultResult.stdout);
+  if (vaultId === undefined) {
+    throw new Error("Playground vault ID could not be read.");
+  }
+  const secretValue = randomBytes(24).toString("hex");
+  const itemTitle = `${titlePrefix}-${randomBytes(6).toString("hex")}`;
+  const createResult = runPlaygroundOp(
+    [
+      "item",
+      "create",
+      "--category",
+      "API Credential",
+      "--vault",
+      vaultId,
+      "--title",
+      itemTitle,
+      `credential=${secretValue}`,
+      "--format",
+      "json",
+    ],
+    userHome,
+    token,
+  );
+  if (createResult.exitCode !== 0) {
+    throw new Error(
+      `Failed to create throwaway Playground item (exit ${String(createResult.exitCode)}).`,
+    );
+  }
+  const itemId = readJsonId(createResult.stdout);
+  if (itemId === undefined) {
+    throw new Error("Throwaway Playground item ID could not be read.");
+  }
+  return { vaultId, itemId, secretValue };
+}
+
+export function deleteThrowawayPlaygroundItem(
+  vaultId: string,
+  itemId: string,
+  userHome: string,
+  token: string,
+): boolean {
+  const deleteResult = runPlaygroundOp(
+    ["item", "delete", itemId, "--vault", vaultId],
+    userHome,
+    token,
+  );
+  if (deleteResult.exitCode !== 0) return false;
+  const listed = runPlaygroundOp(
+    ["item", "list", "--vault", vaultId, "--format", "json"],
+    userHome,
+    token,
+  );
+  return listed.exitCode === 0 && !listed.stdout.includes(itemId);
+}
+
+export async function stopSpawnedProcess(
+  proc: ReturnType<typeof Bun.spawn>,
+  graceMilliseconds = 5_000,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = await Promise.race([
+    proc.exited.then(() => false),
+    new Promise<boolean>((resolvePromise) => {
+      timer = setTimeout(() => resolvePromise(true), graceMilliseconds);
+    }),
+  ]);
+  if (timer !== undefined) clearTimeout(timer);
+  if (timedOut) {
+    proc.kill("SIGKILL");
+    await proc.exited;
+  }
 }

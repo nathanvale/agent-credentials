@@ -54,6 +54,11 @@ describe("spec 2 check 1: desktop-app adapter core contracts", () => {
         opSha256: ws.opDouble.sha256,
         userHome: ws.userHome,
         callerFolder: () => ws.callerFolder,
+        environment: {
+          OP_SERVICE_ACCOUNT_TOKEN: "ops_polluted_caller_token",
+          OP_CONNECT_HOST: "https://polluted.example",
+          OP_CONNECT_TOKEN: "connect_polluted_token",
+        },
       });
 
       const scopeCheck = await runInProcess(
@@ -249,6 +254,11 @@ describe("spec 2 check 1: desktop-app adapter core contracts", () => {
         opSha256: ws.opDouble.sha256,
         userHome: ws.userHome,
         callerFolder: () => ws.callerFolder,
+        environment: {
+          OP_SERVICE_ACCOUNT_TOKEN: "ops_polluted_caller_token",
+          OP_CONNECT_HOST: "https://polluted.example",
+          OP_CONNECT_TOKEN: "connect_polluted_token",
+        },
       });
       const checkLabel = await runInProcess(
         built.contract,

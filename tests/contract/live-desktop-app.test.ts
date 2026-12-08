@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   mkdirSync,
@@ -17,13 +16,14 @@ import { readAbsolutePath } from "../../src/shared/secret-references.ts";
 import { sha256Hex } from "../support/credentials-fixtures.ts";
 import {
   compileLiveBuildWithShim,
+  createThrowawayPlaygroundItem,
+  deleteThrowawayPlaygroundItem,
   homebrewOpExecutable,
   inspectProcessEnv,
   minimalPath,
   playgroundKey,
-  readJsonId,
   readPlaygroundToken,
-  runPlaygroundOp,
+  stopSpawnedProcess,
   waitForFile,
   writeLiveChildScript,
 } from "../support/live-playground-fixtures.ts";
@@ -64,72 +64,6 @@ function discoverDesktopAccountUuid(userHome: string): string {
   throw new Error("No account_uuid field found in op account list output.");
 }
 
-function createThrowawayPlaygroundItem(
-  userHome: string,
-  token: string,
-): {
-  readonly vaultId: string;
-  readonly itemId: string;
-  readonly secretValue: string;
-} {
-  const vaultResult = runPlaygroundOp(
-    ["vault", "get", playgroundKey, "--format", "json"],
-    userHome,
-    token,
-  );
-  expect(vaultResult.exitCode).toBe(0);
-  const vaultId = readJsonId(vaultResult.stdout);
-  if (vaultId === undefined) {
-    throw new Error("Playground vault ID could not be read.");
-  }
-  const secretValue = randomBytes(24).toString("hex");
-  const itemTitle = `ac9-live-desktop-${randomBytes(6).toString("hex")}`;
-  const createResult = runPlaygroundOp(
-    [
-      "item",
-      "create",
-      "--category",
-      "API Credential",
-      "--vault",
-      vaultId,
-      "--title",
-      itemTitle,
-      `credential=${secretValue}`,
-      "--format",
-      "json",
-    ],
-    userHome,
-    token,
-  );
-  expect(createResult.exitCode).toBe(0);
-  const itemId = readJsonId(createResult.stdout);
-  if (itemId === undefined) {
-    throw new Error("Throwaway Playground item ID could not be read.");
-  }
-  return { vaultId, itemId, secretValue };
-}
-
-function deleteAndVerifyZeroThrowaway(
-  vaultId: string,
-  itemId: string,
-  userHome: string,
-  token: string,
-): void {
-  const deleteResult = runPlaygroundOp(
-    ["item", "delete", itemId, "--vault", vaultId],
-    userHome,
-    token,
-  );
-  expect(deleteResult.exitCode).toBe(0);
-  const listed = runPlaygroundOp(
-    ["item", "list", "--vault", vaultId, "--format", "json"],
-    userHome,
-    token,
-  );
-  expect(listed.exitCode).toBe(0);
-  expect(listed.stdout.includes(itemId)).toBe(false);
-}
-
 const isLiveDesktopApp = process.env.AGENT_CREDENTIALS_LIVE === "desktop-app";
 const isLivePlantedItemCall =
   process.env.AGENT_CREDENTIALS_LIVE === "desktop-app-planted-item-call";
@@ -146,7 +80,11 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
       let itemId: string | undefined;
 
       try {
-        const created = createThrowawayPlaygroundItem(userHome, token);
+        const created = createThrowawayPlaygroundItem(
+          userHome,
+          token,
+          "ac9-live-desktop",
+        );
         vaultId = created.vaultId;
         itemId = created.itemId;
 
@@ -266,17 +204,49 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
           stdinPsOutput = inspectProcessEnv(childPid);
         } finally {
           writeFileSync(childStopFile, "stop");
-          const exited = await execProc.exited;
-          if (exited === null) execProc.kill("SIGKILL");
+          await stopSpawnedProcess(execProc);
         }
         const execStdout = await new Response(execProc.stdout).text();
         expect(execProc.exitCode).toBe(0);
         expect(execStdout).toContain("SUCCESS_COMPLETED");
         expect(stdinPsOutput.includes(created.secretValue)).toBe(false);
         expect(execStdout.includes(created.secretValue)).toBe(false);
+
+        const unapproved = Bun.spawnSync(
+          [
+            shimPath,
+            "exec",
+            "--label",
+            "unapproved-live-label",
+            "--program",
+            childPath,
+            "--json",
+          ],
+          {
+            cwd: callerFolder,
+            stdout: "pipe",
+            stderr: "pipe",
+            timeout: 15_000,
+          },
+        );
+        expect(unapproved.exitCode).toBe(3);
+        expect(unapproved.stdout.toString()).toContain(
+          "DOMAIN_CREDENTIALS_UNAPPROVED",
+        );
+
+        const pending = Bun.spawnSync([shimPath, "pending", "--json"], {
+          cwd: callerFolder,
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 15_000,
+        });
+        expect(pending.exitCode).toBe(0);
+        expect(pending.stdout.toString()).toContain('"cases":[]');
       } finally {
         if (vaultId !== undefined && itemId !== undefined) {
-          deleteAndVerifyZeroThrowaway(vaultId, itemId, userHome, token);
+          expect(
+            deleteThrowawayPlaygroundItem(vaultId, itemId, userHome, token),
+          ).toBe(true);
         }
         rmSync(root, { recursive: true, force: true });
       }
@@ -295,7 +265,11 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
       let itemId: string | undefined;
 
       try {
-        const created = createThrowawayPlaygroundItem(userHome, token);
+        const created = createThrowawayPlaygroundItem(
+          userHome,
+          token,
+          "ac9-live-desktop",
+        );
         vaultId = created.vaultId;
         itemId = created.itemId;
 
@@ -395,7 +369,9 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
         expect(checked).toMatchObject({ kind: "envelope", exitCode: 0 });
       } finally {
         if (vaultId !== undefined && itemId !== undefined) {
-          deleteAndVerifyZeroThrowaway(vaultId, itemId, userHome, token);
+          expect(
+            deleteThrowawayPlaygroundItem(vaultId, itemId, userHome, token),
+          ).toBe(true);
         }
         rmSync(root, { recursive: true, force: true });
       }

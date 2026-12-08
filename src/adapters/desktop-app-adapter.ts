@@ -12,6 +12,7 @@ import { buildChildEnvironment } from "../shared/host-seam.ts";
 import type {
   AbsolutePath,
   Milliseconds,
+  OnePasswordAccount,
   SecretReference,
 } from "../shared/secret-references.ts";
 import {
@@ -31,12 +32,12 @@ export function buildDesktopAppAdapter(settings: {
   const environment = buildChildEnvironment(settings.userHome);
 
   const checkDesktopAccount = async (
-    account: string,
+    account: OnePasswordAccount,
     programs: ProgramsCapability,
   ): Promise<ScopeReadiness> => {
     const ran = await runOp({
       opPath: settings.opPath,
-      args: ["whoami", "--account", account],
+      args: ["whoami", "--account", account.value],
       environment,
       programs,
       timeoutMilliseconds: timing.timeoutMilliseconds,
@@ -67,7 +68,7 @@ export function buildDesktopAppAdapter(settings: {
     ): Promise<ScopeReadiness> => {
       if (scopeSettings.adapter !== "desktop-app")
         return { kind: "unavailable", reason: "adapter-mismatch" };
-      return await checkDesktopAccount(scopeSettings.account.value, programs);
+      return await checkDesktopAccount(scopeSettings.account, programs);
     },
     checkReference: async (
       reference: SecretReference,
@@ -82,7 +83,7 @@ export function buildDesktopAppAdapter(settings: {
       );
       if (parsed === undefined)
         return { kind: "unavailable", reason: "reference-invalid" };
-      return await checkDesktopAccount(scopeSettings.account.value, programs);
+      return await checkDesktopAccount(scopeSettings.account, programs);
     },
     readSecret: async (
       reference: SecretReference,
