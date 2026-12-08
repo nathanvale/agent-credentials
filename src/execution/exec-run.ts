@@ -140,15 +140,13 @@ export async function matchExecRule(
       message: "The access rule's credential adapter is not registered.",
     };
 
-  if (adapter.requiresOpVerifier) {
-    const verified = await settings.opVerifier(settings.opPath, programs);
-    if (!verified.ok)
-      return {
-        ok: false,
-        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message: "The op binary failed verification.",
-      };
-  }
+  const verified = await adapter.verify(programs);
+  if (!verified.ok)
+    return {
+      ok: false,
+      causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+      message: "The op binary failed verification.",
+    };
 
   return { ok: true, rule, scopeSettings, adapter };
 }
@@ -215,9 +213,19 @@ export async function runExecRule(
           runState.failure = { kind: "unavailable" };
           return;
         case "secret": {
-          const stdinBytes = new TextEncoder().encode(
-            secretRead.secret.consume(),
-          );
+          const delivery = prepared.rule.delivery;
+          const secretValue = secretRead.secret.consume();
+          const stdinBytes =
+            delivery.kind === "stdin"
+              ? new TextEncoder().encode(secretValue)
+              : undefined;
+          const childEnvironment =
+            delivery.kind === "env"
+              ? buildChildEnvironment(settings.host.userHome, {
+                  variable: delivery.variable,
+                  value: secretValue,
+                })
+              : buildChildEnvironment(settings.host.userHome);
           const launched = await transaction.record(
             "program.exec",
             (recorded) =>
@@ -225,8 +233,8 @@ export async function runExecRule(
                 executable: boundary.path(prepared.rule.program.value),
                 args: prepared.rule.args,
                 workingFolder: boundary.path(prepared.rule.workingFolder.value),
-                environment: buildChildEnvironment(settings.host.userHome),
-                input: stdinBytes,
+                environment: childEnvironment,
+                ...(stdinBytes === undefined ? {} : { input: stdinBytes }),
                 timeoutMilliseconds: prepared.rule.timeoutMs.value,
                 outputLimitBytes: childOutputLimitBytes,
                 shutdownMilliseconds: childShutdownMilliseconds,

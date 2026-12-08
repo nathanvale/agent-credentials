@@ -1,37 +1,47 @@
 import { userInfo } from "node:os";
 import { join } from "node:path";
-import type { AdapterRegistry, OpVerifier } from "./credential-adapter.ts";
-import type { AbsolutePath } from "./secret-references.ts";
+import type { AdapterRegistry } from "./credential-adapter.ts";
+import {
+  type AbsolutePath,
+  requireAbsolutePath,
+  type SafeEnvVarName,
+} from "./secret-references.ts";
 
 export type HostSeam = {
-  readonly userHome: string;
+  readonly userHome: AbsolutePath;
   readonly callerFolder: () => string;
   readonly environment: Readonly<Record<string, string | undefined>>;
+  readonly uid: number;
 };
 
 export type BuildSettings = {
   readonly policyPath: AbsolutePath;
   readonly stateRoot: AbsolutePath;
-  readonly opPath: AbsolutePath;
   readonly adapters: AdapterRegistry;
-  readonly opVerifier: OpVerifier;
   readonly host: HostSeam;
 };
 
 export function buildChildEnvironment(
-  userHome: string,
+  userHome: AbsolutePath,
+  delivered?: { readonly variable: SafeEnvVarName; readonly value: string },
 ): Readonly<Record<string, string>> {
-  return Object.freeze({
+  const base: Record<string, string> = {
     PATH: [join("/", "usr", "bin"), join("/", "bin")].join(":"),
     LANG: "C",
-    HOME: userHome,
-  });
+    HOME: userHome.value,
+  };
+  if (delivered !== undefined) {
+    base[delivered.variable.value] = delivered.value;
+  }
+  return Object.freeze(base);
 }
 
 export function buildHostSeam(): HostSeam {
+  const info = userInfo();
   return {
-    userHome: userInfo().homedir,
+    userHome: requireAbsolutePath(info.homedir, "userHome"),
     callerFolder: () => process.cwd(),
     environment: process.env,
+    uid: info.uid,
   };
 }

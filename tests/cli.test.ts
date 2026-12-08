@@ -5,7 +5,7 @@ import { testFolder } from "./support/test-folder.ts";
 
 const cli = join(import.meta.dir, "../src/cli.ts");
 
-test("credentials --help reports exec and pending from any folder", () => {
+test("credentials --help reports check, exec, and pending from any folder", () => {
   const elsewhere = testFolder("cli-");
   try {
     const child = Bun.spawnSync([process.execPath, "run", cli, "--help"], {
@@ -18,6 +18,7 @@ test("credentials --help reports exec and pending from any folder", () => {
       stderr: child.stderr.toString(),
     }).toEqual({ exitCode: 0, stderr: "" });
     const stdout = child.stdout.toString();
+    expect(stdout).toContain("check");
     expect(stdout).toContain("exec");
     expect(stdout).toContain("pending");
   } finally {

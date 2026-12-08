@@ -4,16 +4,13 @@ import {
   buildServiceAccountAdapter,
   buildSha256Verifier,
 } from "../adapters/service-account-adapter.ts";
-import { credentialsCli } from "../commands.ts";
+import { type CredentialsCli, credentialsCli } from "../commands.ts";
 import type {
   CredentialAdapter,
   CredentialAdapterName,
 } from "../shared/credential-adapter.ts";
 import { buildHostSeam, type HostSeam } from "../shared/host-seam.ts";
-import {
-  type AbsolutePath,
-  readAbsolutePath,
-} from "../shared/secret-references.ts";
+import { requireAbsolutePath } from "../shared/secret-references.ts";
 import { runBuild } from "./launch-shim.ts";
 
 declare const BUILD_POLICY_PATH: string | undefined;
@@ -27,31 +24,30 @@ type TestBuildSettings = {
   readonly opPath: string;
   readonly opSha256: string;
   readonly userHome?: string;
+  readonly uid?: number;
   readonly callerFolder?: () => string;
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly inMemorySecrets?: ReadonlyMap<string, string>;
   readonly onInMemoryRead?: () => void;
 };
 
-function requireAbsolutePath(value: string, label: string): AbsolutePath {
-  const parsed = readAbsolutePath(value);
-  if (parsed === undefined) {
-    throw new Error(`Invalid test build path for ${label}.`);
-  }
-  return parsed;
-}
-
-export function testBuild(settings: TestBuildSettings) {
+export function testBuild(settings: TestBuildSettings): CredentialsCli {
   const baseHost = buildHostSeam();
   const host: HostSeam = {
-    userHome: settings.userHome ?? baseHost.userHome,
+    userHome:
+      settings.userHome === undefined
+        ? baseHost.userHome
+        : requireAbsolutePath(settings.userHome, "userHome"),
     callerFolder: settings.callerFolder ?? baseHost.callerFolder,
     environment: settings.environment ?? {},
+    uid: settings.uid ?? baseHost.uid,
   };
   const opPath = requireAbsolutePath(settings.opPath, "opPath");
   const serviceAccount = buildServiceAccountAdapter({
     opPath,
+    opVerifier: buildSha256Verifier(settings.opSha256),
     userHome: host.userHome,
+    hostUid: host.uid,
   });
   const inMemory = buildInMemoryTestAdapter(
     settings.inMemorySecrets ?? new Map(),
@@ -65,9 +61,7 @@ export function testBuild(settings: TestBuildSettings) {
   return credentialsCli({
     policyPath: requireAbsolutePath(settings.policyPath, "policyPath"),
     stateRoot: requireAbsolutePath(settings.stateRoot, "stateRoot"),
-    opPath,
     adapters,
-    opVerifier: buildSha256Verifier(settings.opSha256),
     host,
   });
 }
@@ -79,7 +73,7 @@ function compiledTestSettings(): TestBuildSettings {
       typeof BUILD_POLICY_PATH === "string"
         ? BUILD_POLICY_PATH
         : join(
-            host.userHome,
+            host.userHome.value,
             ".config",
             "my-agent-dojo",
             "agent-credentials",
@@ -89,7 +83,7 @@ function compiledTestSettings(): TestBuildSettings {
       typeof BUILD_STATE_ROOT === "string"
         ? BUILD_STATE_ROOT
         : join(
-            host.userHome,
+            host.userHome.value,
             ".local",
             "state",
             "my-agent-dojo",
@@ -101,7 +95,7 @@ function compiledTestSettings(): TestBuildSettings {
         : join("/", "bin", "false"),
     opSha256:
       typeof BUILD_OP_SHA256 === "string" ? BUILD_OP_SHA256 : "0".repeat(64),
-    userHome: host.userHome,
+    userHome: host.userHome.value,
   };
 }
 

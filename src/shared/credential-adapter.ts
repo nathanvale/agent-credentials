@@ -2,6 +2,7 @@ import type { ProgramsCapability } from "agent-cli-kernel";
 import type { ReadOnceSecret } from "./read-once-secret.ts";
 import type {
   AbsolutePath,
+  OnePasswordId,
   SecretReference,
   SecretScope,
 } from "./secret-references.ts";
@@ -19,11 +20,30 @@ export type TokenSource =
       readonly path: AbsolutePath;
     };
 
-export type SecretScopeSettings = {
+type ServiceAccountScopeSettings = {
   readonly scope: SecretScope;
-  readonly adapter: CredentialAdapterName;
-  readonly tokenSource?: TokenSource;
+  readonly adapter: "service-account";
+  readonly vaultId: OnePasswordId;
+  readonly tokenSource: TokenSource;
 };
+
+type InMemoryTestScopeSettings = {
+  readonly scope: SecretScope;
+  readonly adapter: "in-memory-test";
+};
+
+export type SecretScopeSettings =
+  | ServiceAccountScopeSettings
+  | InMemoryTestScopeSettings;
+
+export type ScopeReadiness =
+  | { readonly kind: "ready" }
+  | { readonly kind: "unavailable"; readonly reason: string };
+
+export type ReferenceReadiness =
+  | { readonly kind: "ready" }
+  | { readonly kind: "missing" }
+  | { readonly kind: "unavailable"; readonly reason: string };
 
 export type SecretRead =
   | { readonly kind: "secret"; readonly secret: ReadOnceSecret }
@@ -41,11 +61,20 @@ export type OpVerifier = (
 
 export type CredentialAdapter = {
   readonly name: CredentialAdapterName;
-  readonly requiresOpVerifier: boolean;
+  readonly verify: (programs: ProgramsCapability) => Promise<OpVerifierCheck>;
   readonly validateSecretReference: (
     reference: string,
-    scope: SecretScope,
+    scopeSettings: SecretScopeSettings,
   ) => SecretReference | undefined;
+  readonly checkScope: (
+    scopeSettings: SecretScopeSettings,
+    programs: ProgramsCapability,
+  ) => Promise<ScopeReadiness>;
+  readonly checkReference: (
+    reference: SecretReference,
+    scopeSettings: SecretScopeSettings,
+    programs: ProgramsCapability,
+  ) => Promise<ReferenceReadiness>;
   readonly readSecret: (
     reference: SecretReference,
     scopeSettings: SecretScopeSettings,

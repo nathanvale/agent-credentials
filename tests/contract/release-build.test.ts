@@ -53,7 +53,7 @@ describe("release build isolation and compiled binary guards", () => {
     expect(liveFiles.has(forbidden)).toBe(false);
   });
 
-  test("importing src/builds/release.ts and src/builds/live.ts has zero import side effects", async () => {
+  test("importing src/builds/release.ts and src/builds/live.ts has zero import side effects and pins release build constants", async () => {
     const previousExitCode = process.exitCode;
     const releaseMod = await import("../../src/builds/release.ts");
     const liveMod = await import("../../src/builds/live.ts");
@@ -62,8 +62,32 @@ describe("release build isolation and compiled binary guards", () => {
     expect(typeof liveMod.liveBuild).toBe("function");
     const root = testFolder("ac3-live-");
     try {
-      const paths = releaseMod.releaseBuildPaths(root);
-      expect(paths.policyPath.value).toContain("policy.json");
+      const rootPath = readAbsolutePath(root);
+      expect(rootPath).toBeDefined();
+      if (rootPath === undefined) return;
+      const paths = releaseMod.releaseBuildPaths(rootPath);
+      expect(paths.policyPath.value).toBe(
+        join(
+          root,
+          ".config",
+          "my-agent-dojo",
+          "agent-credentials",
+          "policy.json",
+        ),
+      );
+      expect(paths.stateRoot.value).toBe(
+        join(root, ".local", "state", "my-agent-dojo", "agent-credentials"),
+      );
+      expect(paths.opPath.value).toBe(
+        join("/", "opt", "homebrew", "bin", "op"),
+      );
+      const releaseSource = readFileSync(
+        join(repoRoot, "src/builds/release.ts"),
+        "utf8",
+      );
+      expect(releaseSource).toContain("buildCodesignVerifier()");
+      expect(releaseSource).toContain("buildServiceAccountAdapter");
+      expect(releaseSource).not.toContain("in-memory-test");
       const live = liveMod.liveBuild({
         policyPath: join(root, "policy.json"),
         stateRoot: join(root, "state"),
@@ -137,6 +161,7 @@ describe("release build isolation and compiled binary guards", () => {
         timeout: 15_000,
       });
       expect(cleanEnv.exitCode).toBe(0);
+      expect(cleanEnv.stdout.toString()).toContain("check");
       expect(cleanEnv.stdout.toString()).toContain("exec");
       expect(cleanEnv.stdout.toString()).toContain("pending");
     } finally {

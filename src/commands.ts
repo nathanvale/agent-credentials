@@ -1,7 +1,8 @@
-import { contractFor } from "agent-cli-kernel";
+import { contractFor, type RunSetup } from "agent-cli-kernel";
 import { diagnosticsAddon } from "agent-cli-kernel/addons/diagnostics";
 import { programsAddon } from "agent-cli-kernel/addons/programs";
 import { stateAddon } from "agent-cli-kernel/addons/state";
+import { buildCheckCommand } from "./execution/check.ts";
 import { buildExecCommand } from "./execution/exec.ts";
 import { buildPendingCommand } from "./execution/pending.ts";
 import {
@@ -16,27 +17,35 @@ import {
 import type { CredentialPolicySeam } from "./shared/credential-policy.ts";
 import type { BuildSettings } from "./shared/host-seam.ts";
 
-export function credentialsCli(settings: BuildSettings) {
+export type CredentialsCli = {
+  readonly contract: ReturnType<typeof contractFor>;
+  readonly setup: RunSetup;
+  readonly state: ReturnType<typeof stateAddon>;
+};
+
+export function credentialsCli(settings: BuildSettings): CredentialsCli {
   const state = stateAddon({
     root: settings.stateRoot.value,
     report: pendingCommandName,
   });
   const policySeam: CredentialPolicySeam = {
-    read: (policyPath) => readCredentialPolicy(policyPath, settings.adapters),
+    read: (policyPath) =>
+      readCredentialPolicy(policyPath, settings.adapters, settings.host.uid),
     match: matchAccessRule,
   };
+  const check = buildCheckCommand(settings, policySeam);
   const exec = buildExecCommand(settings, policySeam, state);
   const pending = buildPendingCommand(state);
 
   const contract = contractFor({
     cli: credentialsCliName,
-    commands: [exec, pending],
+    commands: [check, exec, pending],
     causes: credentialCauses,
     state: state.descriptor,
     installedAddons: ["state", "programs", "diagnostics"],
   });
 
-  const setup = {
+  const setup: RunSetup = {
     addons: {
       programs: programsAddon(),
       diagnostics: diagnosticsAddon({

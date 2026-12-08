@@ -1,7 +1,31 @@
-import type { CauseTable } from "agent-cli-kernel";
+import type {
+  CauseTable,
+  CommandDeclaration,
+  DeclaredStation,
+  Handoff,
+  NextStep,
+} from "agent-cli-kernel";
 import { commonCauses } from "agent-cli-kernel";
 
+export type CredentialCommand<
+  Identity extends string,
+  Effect extends "inspect" | "external" | "repository-local" = "inspect",
+  HandoffTarget extends string = never,
+> = Omit<CommandDeclaration<Identity>, "effectClass" | "stations"> & {
+  readonly effectClass: Effect;
+  readonly stations: readonly (Omit<
+    DeclaredStation,
+    "commandIdentity" | "guidance"
+  > & {
+    readonly commandIdentity: Identity;
+    readonly guidance:
+      | { readonly next: NextStep<HandoffTarget> }
+      | { readonly handoff: Handoff<HandoffTarget> };
+  })[];
+};
+
 export const credentialsCliName = "credentials" as const;
+export const checkCommandName = "credentials.check" as const;
 export const execCommandName = "credentials.exec" as const;
 export const pendingCommandName = "credentials.pending" as const;
 

@@ -8,6 +8,7 @@ import {
 } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
 import {
+  type CredentialCommand,
   credentialCauses,
   pendingCommandName,
 } from "../shared/credential-causes.ts";
@@ -32,7 +33,9 @@ function stringField(value: unknown, key: string): string | null {
   return typeof found === "string" ? found : null;
 }
 
-export function buildPendingCommand(state: StateAddonInstance) {
+export function buildPendingCommand(
+  state: StateAddonInstance,
+): CredentialCommand<typeof pendingCommandName> {
   return command({
     identity: pendingCommandName,
     route: ["pending"],

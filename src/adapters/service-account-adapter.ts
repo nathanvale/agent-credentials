@@ -1,11 +1,24 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
 import { join } from "node:path";
-import { boundary, type ProgramsCapability } from "agent-cli-kernel";
+import {
+  boundary,
+  type ProgramResult,
+  type ProgramsCapability,
+} from "agent-cli-kernel";
 import type {
   CredentialAdapter,
   OpVerifier,
   OpVerifierCheck,
+  ReferenceReadiness,
+  ScopeReadiness,
   SecretRead,
   SecretScopeSettings,
   TokenSource,
@@ -15,6 +28,7 @@ import { ReadOnceSecret } from "../shared/read-once-secret.ts";
 import {
   type AbsolutePath,
   readOnePasswordSecretReference,
+  requireAbsolutePath,
   type SecretReference,
 } from "../shared/secret-references.ts";
 
@@ -22,19 +36,36 @@ const helperTimeoutMilliseconds = 15_000;
 const helperShutdownMilliseconds = 1_000;
 const helperOutputLimitBytes = 65_536;
 const tokenOutputLimitBytes = 16_384;
+const rootAbsolutePath = requireAbsolutePath("/", "root");
 const onePasswordRequirement =
   '=identifier "com.1password.op" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "2BUA8C4S2C"';
+const scopeNotFoundPattern =
+  /isn't a vault|\bvault\b.*(?:not found|could not be found|does not exist)|\baccount\b.*(?:not found|could not be found|does not exist)/i;
 const missingItemPattern =
-  /isn't an item|could not be found|not found|does not exist/i;
+  /isn't an item|isn't a field|could not find item|\bitem\b.*(?:not found|could not be found|does not exist)/i;
 
 function opEnvironment(
-  userHome: string,
+  userHome: AbsolutePath,
   token: string,
 ): Readonly<Record<string, string>> {
   return Object.freeze({
     ...buildChildEnvironment(userHome),
     OP_SERVICE_ACCOUNT_TOKEN: token,
   });
+}
+
+function classifyOpFailure(
+  stderr: string,
+):
+  | { readonly kind: "missing" }
+  | { readonly kind: "unavailable"; readonly reason: string } {
+  if (scopeNotFoundPattern.test(stderr)) {
+    return { kind: "unavailable", reason: "op-scope-not-found" };
+  }
+  if (missingItemPattern.test(stderr)) {
+    return { kind: "missing" };
+  }
+  return { kind: "unavailable", reason: "op-failed" };
 }
 
 export function buildCodesignVerifier(): OpVerifier {
@@ -54,7 +85,7 @@ export function buildCodesignVerifier(): OpVerifier {
           opPath.value,
         ],
         workingFolder: boundary.path("/"),
-        environment: buildChildEnvironment("/"),
+        environment: buildChildEnvironment(rootAbsolutePath),
         timeoutMilliseconds: helperTimeoutMilliseconds,
         outputLimitBytes: tokenOutputLimitBytes,
         shutdownMilliseconds: helperShutdownMilliseconds,
@@ -85,32 +116,49 @@ export function buildSha256Verifier(expectedSha256: string): OpVerifier {
   };
 }
 
-function readTokenFile(path: AbsolutePath): string | undefined {
+function readTokenFile(
+  path: AbsolutePath,
+  hostUid: number,
+): string | undefined {
   try {
-    const stat = lstatSync(path.value);
-    if (!stat.isFile() || stat.isSymbolicLink()) return undefined;
     if (realpathSync.native(path.value) !== path.value) return undefined;
-    const raw = readFileSync(path.value, "utf8");
-    const trimmed = raw.replace(/\r?\n$/, "");
-    return trimmed.length > 0 ? trimmed : undefined;
+    const fd = openSync(path.value, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.uid !== hostUid) return undefined;
+      const mode = stat.mode & 0o777;
+      if (mode !== 0o600 && mode !== 0o400) return undefined;
+      const raw = readFileSync(fd, "utf8");
+      const trimmed = raw.replace(/\r?\n$/, "");
+      return trimmed.length > 0 ? trimmed : undefined;
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     return undefined;
   }
 }
 
-async function readKeychainToken(
-  service: string,
-  account: string,
-  userHome: string,
-  programs: ProgramsCapability,
-): Promise<string | undefined> {
+async function readKeychainToken(input: {
+  readonly service: string;
+  readonly account: string;
+  readonly userHome: AbsolutePath;
+  readonly programs: ProgramsCapability;
+}): Promise<string | undefined> {
   const securityPath = join("/", "usr", "bin", "security");
   try {
-    const result = await programs.inspect({
+    const result = await input.programs.inspect({
       executable: boundary.path(securityPath),
-      args: ["find-generic-password", "-w", "-s", service, "-a", account],
+      args: [
+        "find-generic-password",
+        "-w",
+        "-s",
+        input.service,
+        "-a",
+        input.account,
+      ],
       workingFolder: boundary.path("/"),
-      environment: buildChildEnvironment(userHome),
+      environment: buildChildEnvironment(input.userHome),
       timeoutMilliseconds: helperTimeoutMilliseconds,
       outputLimitBytes: tokenOutputLimitBytes,
       shutdownMilliseconds: helperShutdownMilliseconds,
@@ -128,83 +176,175 @@ async function readKeychainToken(
   }
 }
 
-async function readToken(
-  tokenSource: TokenSource,
-  userHome: string,
-  programs: ProgramsCapability,
-): Promise<string | undefined> {
-  switch (tokenSource.kind) {
+async function readToken(input: {
+  readonly tokenSource: TokenSource;
+  readonly userHome: AbsolutePath;
+  readonly hostUid: number;
+  readonly programs: ProgramsCapability;
+}): Promise<string | undefined> {
+  switch (input.tokenSource.kind) {
     case "host-secret-file":
-      return readTokenFile(tokenSource.path);
+      return readTokenFile(input.tokenSource.path, input.hostUid);
     case "macos-keychain":
-      return await readKeychainToken(
-        tokenSource.service,
-        tokenSource.account,
-        userHome,
-        programs,
-      );
+      return await readKeychainToken({
+        service: input.tokenSource.service,
+        account: input.tokenSource.account,
+        userHome: input.userHome,
+        programs: input.programs,
+      });
     default: {
-      const unhandled: never = tokenSource;
+      const unhandled: never = input.tokenSource;
       throw new Error(`Unhandled token source: ${String(unhandled)}`);
     }
   }
 }
 
+type OpInspectOutcome =
+  | { readonly ok: true; readonly result: ProgramResult }
+  | { readonly ok: false; readonly reason: string };
+
+async function runOpInspect(input: {
+  readonly opPath: AbsolutePath;
+  readonly args: readonly string[];
+  readonly userHome: AbsolutePath;
+  readonly token: string;
+  readonly programs: ProgramsCapability;
+}): Promise<OpInspectOutcome> {
+  try {
+    const result = await input.programs.inspect({
+      executable: boundary.path(input.opPath.value),
+      args: input.args,
+      workingFolder: boundary.path("/"),
+      environment: opEnvironment(input.userHome, input.token),
+      timeoutMilliseconds: helperTimeoutMilliseconds,
+      outputLimitBytes: helperOutputLimitBytes,
+      shutdownMilliseconds: helperShutdownMilliseconds,
+    });
+    if (result.outputTruncated)
+      return { ok: false, reason: "op-output-truncated" };
+    if (!result.terminationConfirmed || result.exitCode === null)
+      return { ok: false, reason: "op-terminated" };
+    return { ok: true, result };
+  } catch {
+    return { ok: false, reason: "op-launch-failed" };
+  }
+}
+
 export function buildServiceAccountAdapter(settings: {
   readonly opPath: AbsolutePath;
-  readonly userHome: string;
+  readonly opVerifier: OpVerifier;
+  readonly userHome: AbsolutePath;
+  readonly hostUid: number;
 }): CredentialAdapter {
+  const runAuthorizedOp = async (
+    scopeSettings: SecretScopeSettings,
+    args: readonly string[],
+    programs: ProgramsCapability,
+  ): Promise<OpInspectOutcome> => {
+    if (scopeSettings.adapter !== "service-account")
+      return { ok: false, reason: "adapter-mismatch" };
+    const token = await readToken({
+      tokenSource: scopeSettings.tokenSource,
+      userHome: settings.userHome,
+      hostUid: settings.hostUid,
+      programs,
+    });
+    if (token === undefined) return { ok: false, reason: "token-unavailable" };
+    return await runOpInspect({
+      opPath: settings.opPath,
+      args,
+      userHome: settings.userHome,
+      token,
+      programs,
+    });
+  };
+
   return {
     name: "service-account",
-    requiresOpVerifier: true,
-    validateSecretReference: (reference: string): SecretReference | undefined =>
-      readOnePasswordSecretReference(reference)?.reference,
+    verify: (programs: ProgramsCapability): Promise<OpVerifierCheck> =>
+      settings.opVerifier(settings.opPath, programs),
+    validateSecretReference: (
+      reference: string,
+      scopeSettings: SecretScopeSettings,
+    ): SecretReference | undefined => {
+      if (scopeSettings.adapter !== "service-account") return undefined;
+      const parsed = readOnePasswordSecretReference(reference);
+      if (
+        parsed === undefined ||
+        parsed.vaultId.value !== scopeSettings.vaultId.value
+      )
+        return undefined;
+      return parsed.reference;
+    },
+    checkScope: async (
+      scopeSettings: SecretScopeSettings,
+      programs: ProgramsCapability,
+    ): Promise<ScopeReadiness> => {
+      if (scopeSettings.adapter !== "service-account")
+        return { kind: "unavailable", reason: "adapter-mismatch" };
+      const ran = await runAuthorizedOp(
+        scopeSettings,
+        ["vault", "get", scopeSettings.vaultId.value],
+        programs,
+      );
+      if (!ran.ok) return { kind: "unavailable", reason: ran.reason };
+      if (ran.result.exitCode !== 0)
+        return { kind: "unavailable", reason: "op-vault-unavailable" };
+      return { kind: "ready" };
+    },
+    checkReference: async (
+      reference: SecretReference,
+      scopeSettings: SecretScopeSettings,
+      programs: ProgramsCapability,
+    ): Promise<ReferenceReadiness> => {
+      if (scopeSettings.adapter !== "service-account")
+        return { kind: "unavailable", reason: "adapter-mismatch" };
+      const parsed = readOnePasswordSecretReference(reference.value);
+      if (
+        parsed === undefined ||
+        parsed.vaultId.value !== scopeSettings.vaultId.value
+      )
+        return { kind: "unavailable", reason: "reference-invalid" };
+      const ran = await runAuthorizedOp(
+        scopeSettings,
+        [
+          "item",
+          "get",
+          parsed.itemId.value,
+          "--vault",
+          parsed.vaultId.value,
+          "--fields",
+          `label=${parsed.field}`,
+        ],
+        programs,
+      );
+      if (!ran.ok) return { kind: "unavailable", reason: ran.reason };
+      if (ran.result.exitCode !== 0)
+        return classifyOpFailure(ran.result.stderr);
+      return { kind: "ready" };
+    },
     readSecret: async (
       reference: SecretReference,
       scopeSettings: SecretScopeSettings,
       programs: ProgramsCapability,
     ): Promise<SecretRead> => {
-      if (scopeSettings.tokenSource === undefined)
-        return { kind: "unavailable", reason: "token-source-missing" };
-      const token = await readToken(
-        scopeSettings.tokenSource,
-        settings.userHome,
+      const ran = await runAuthorizedOp(
+        scopeSettings,
+        ["read", reference.value],
         programs,
       );
-      if (token === undefined)
-        return { kind: "unavailable", reason: "token-unavailable" };
-
-      try {
-        const result = await programs.inspect({
-          executable: boundary.path(settings.opPath.value),
-          args: ["read", reference.value],
-          workingFolder: boundary.path("/"),
-          environment: opEnvironment(settings.userHome, token),
-          timeoutMilliseconds: helperTimeoutMilliseconds,
-          outputLimitBytes: helperOutputLimitBytes,
-          shutdownMilliseconds: helperShutdownMilliseconds,
-        });
-        if (result.outputTruncated)
-          return { kind: "unavailable", reason: "op-output-truncated" };
-        if (!result.terminationConfirmed || result.exitCode === null)
-          return { kind: "unavailable", reason: "op-terminated" };
-        if (result.exitCode !== 0) {
-          if (missingItemPattern.test(result.stderr))
-            return { kind: "missing" };
-          return { kind: "unavailable", reason: "op-failed" };
-        }
-        const secretValue = result.stdout.endsWith("\n")
-          ? result.stdout.slice(0, -1)
-          : result.stdout;
-        if (secretValue.length === 0)
-          return { kind: "unavailable", reason: "op-empty-secret" };
-        return {
-          kind: "secret",
-          secret: new ReadOnceSecret(secretValue),
-        };
-      } catch {
-        return { kind: "unavailable", reason: "op-launch-failed" };
-      }
+      if (!ran.ok) return { kind: "unavailable", reason: ran.reason };
+      if (ran.result.exitCode !== 0)
+        return classifyOpFailure(ran.result.stderr);
+      const secretValue = ran.result.stdout.endsWith("\n")
+        ? ran.result.stdout.slice(0, -1)
+        : ran.result.stdout;
+      if (secretValue.length === 0)
+        return { kind: "unavailable", reason: "op-empty-secret" };
+      return {
+        kind: "secret",
+        secret: new ReadOnceSecret(secretValue),
+      };
     },
   };
 }

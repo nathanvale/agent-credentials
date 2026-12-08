@@ -1,19 +1,22 @@
 import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { testBuild } from "../../src/builds/test.ts";
 import {
+  makeFixtureId,
   makeFixtureOpReference,
+  readOpRecords,
   sha256Hex,
   writeFixtureChild,
   writeOpDouble,
+  writePolicyFile,
 } from "../support/credentials-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
 
 describe("credentials exec contract", () => {
-  test("spec check 1: stdin rule and omitted-delivery rule pass with verified op double and exact token", async () => {
+  test("spec check 1: stdin, omitted-delivery, and env rules pass with verified op double and exact token", async () => {
     const root = testFolder("ac3-check1-");
     try {
       const userHome = join(root, "home");
@@ -22,60 +25,76 @@ describe("credentials exec contract", () => {
       const policyFolder = join(root, "policy-dir");
       mkdirSync(userHome, { recursive: true });
       mkdirSync(workingFolder, { recursive: true });
-      mkdirSync(policyFolder, { recursive: true, mode: 0o700 });
 
       const tokenValue = `ops_host_${randomBytes(8).toString("hex")}`;
       const tokenPath = join(root, "sa-token");
       writeFileSync(tokenPath, `${tokenValue}\n`, { mode: 0o600 });
 
       const secretValue = "super-secret-fixture-value-123";
-      const recordFile = join(root, "op-record.json");
+      const recordFile = join(root, "op-record.jsonl");
       const opDouble = writeOpDouble(root, { recordFile, secretValue });
 
       const childArgs = ["--first", "alpha", "--second", "beta"];
-      const childPath = writeFixtureChild(root, {
+      const stdinChildPath = writeFixtureChild(root, {
         secretSha256: sha256Hex(secretValue),
         args: childArgs,
         workingFolder,
         home: userHome,
+        delivery: { kind: "stdin" },
+        fileName: "stdin-child.ts",
+      });
+      const envChildPath = writeFixtureChild(root, {
+        secretSha256: sha256Hex(secretValue),
+        args: childArgs,
+        workingFolder,
+        home: userHome,
+        delivery: { kind: "env", variable: "APP_API_TOKEN" },
+        fileName: "env-child.ts",
       });
 
       const opRef = makeFixtureOpReference("a", "b", "credential");
-      const policyPath = join(policyFolder, "policy.json");
-      writeFileSync(
-        policyPath,
-        JSON.stringify({
-          scopes: {
-            "fixture-scope": {
-              adapter: "service-account",
-              tokenSource: { kind: "host-secret-file", path: tokenPath },
-            },
+      const policyPath = writePolicyFile(policyFolder, "policy.json", {
+        scopes: {
+          "fixture-scope": {
+            adapter: "service-account",
+            vaultId: makeFixtureId("a"),
+            tokenSource: { kind: "host-secret-file", path: tokenPath },
           },
-          rules: [
-            {
-              label: "explicit-stdin",
-              name: "Explicit stdin rule",
-              scope: "fixture-scope",
-              reference: opRef,
-              program: childPath,
-              args: childArgs,
-              cwd: workingFolder,
-              delivery: { kind: "stdin" },
-              timeoutMs: 10_000,
-            },
-            {
-              label: "omitted-delivery",
-              name: "Omitted delivery defaults to stdin",
-              scope: "fixture-scope",
-              reference: opRef,
-              program: childPath,
-              args: childArgs,
-              cwd: workingFolder,
-            },
-          ],
-        }),
-        { mode: 0o600 },
-      );
+        },
+        rules: [
+          {
+            label: "explicit-stdin",
+            name: "Explicit stdin rule",
+            scope: "fixture-scope",
+            reference: opRef,
+            program: stdinChildPath,
+            args: childArgs,
+            cwd: workingFolder,
+            delivery: { kind: "stdin" },
+            timeoutMs: 10_000,
+          },
+          {
+            label: "omitted-delivery",
+            name: "Omitted delivery defaults to stdin",
+            scope: "fixture-scope",
+            reference: opRef,
+            program: stdinChildPath,
+            args: childArgs,
+            cwd: workingFolder,
+          },
+          {
+            label: "env-delivery",
+            name: "Env delivery rule",
+            scope: "fixture-scope",
+            reference: opRef,
+            program: envChildPath,
+            args: childArgs,
+            cwd: workingFolder,
+            delivery: { kind: "env", variable: "APP_API_TOKEN" },
+            timeoutMs: 10_000,
+          },
+        ],
+      });
 
       const built = testBuild({
         policyPath,
@@ -85,7 +104,13 @@ describe("credentials exec contract", () => {
         userHome,
       });
 
-      for (const label of ["explicit-stdin", "omitted-delivery"]) {
+      const cases = [
+        { label: "explicit-stdin", program: stdinChildPath },
+        { label: "omitted-delivery", program: stdinChildPath },
+        { label: "env-delivery", program: envChildPath },
+      ] as const;
+
+      for (const entry of cases) {
         rmSync(recordFile, { force: true });
         const result = await runInProcess(
           built.contract,
@@ -93,9 +118,9 @@ describe("credentials exec contract", () => {
         )([
           "exec",
           "--label",
-          label,
+          entry.label,
           "--program",
-          childPath,
+          entry.program,
           "--arg",
           "--first",
           "--arg",
@@ -117,10 +142,9 @@ describe("credentials exec contract", () => {
           },
         });
 
-        const rawRecorded: unknown = JSON.parse(
-          readFileSync(recordFile, "utf8"),
-        );
-        expect(rawRecorded).toMatchObject({
+        const records = readOpRecords(recordFile);
+        expect(records).toHaveLength(1);
+        expect(records[0]).toMatchObject({
           argv: ["read", opRef],
           cwd: "/",
           env: {
@@ -129,19 +153,7 @@ describe("credentials exec contract", () => {
             OP_SERVICE_ACCOUNT_TOKEN: tokenValue,
           },
         });
-        const recordedEnv: unknown =
-          typeof rawRecorded === "object" &&
-          rawRecorded !== null &&
-          !Array.isArray(rawRecorded)
-            ? Object.entries(rawRecorded).find(([key]) => key === "env")?.[1]
-            : undefined;
-        const envKeys =
-          typeof recordedEnv === "object" &&
-          recordedEnv !== null &&
-          !Array.isArray(recordedEnv)
-            ? Object.keys(recordedEnv).sort()
-            : [];
-        expect(envKeys).toEqual([
+        expect(Object.keys(records[0]?.env ?? {}).sort()).toEqual([
           "HOME",
           "LANG",
           "OP_SERVICE_ACCOUNT_TOKEN",
@@ -177,13 +189,14 @@ describe("credentials exec contract", () => {
         home: userHome,
       });
 
-      const policyPath = join(root, "policy.json");
-      writeFileSync(
-        policyPath,
-        JSON.stringify({
+      const policyPath = writePolicyFile(
+        join(root, "policy-dir"),
+        "policy.json",
+        {
           scopes: {
             "fixture-scope": {
               adapter: "service-account",
+              vaultId: makeFixtureId("a"),
               tokenSource: { kind: "host-secret-file", path: tokenPath },
             },
           },
@@ -198,8 +211,7 @@ describe("credentials exec contract", () => {
               cwd: workingFolder,
             },
           ],
-        }),
-        { mode: 0o600 },
+        },
       );
 
       const built = testBuild({
@@ -250,10 +262,10 @@ describe("credentials exec contract", () => {
         home: userHome,
       });
 
-      const policyPath = join(root, "policy.json");
-      writeFileSync(
-        policyPath,
-        JSON.stringify({
+      const policyPath = writePolicyFile(
+        join(root, "policy-dir"),
+        "policy.json",
+        {
           scopes: { "mem-scope": { adapter: "in-memory-test" } },
           rules: [
             {
@@ -266,8 +278,7 @@ describe("credentials exec contract", () => {
               cwd: workingFolder,
             },
           ],
-        }),
-        { mode: 0o600 },
+        },
       );
 
       const built = testBuild({
@@ -329,14 +340,15 @@ describe("credentials exec contract", () => {
         mode: "missing",
       });
 
-      const policyPath = join(root, "policy.json");
-      writeFileSync(
-        policyPath,
-        JSON.stringify({
+      const policyPath = writePolicyFile(
+        join(root, "policy-dir"),
+        "policy.json",
+        {
           scopes: {
             "mem-scope": { adapter: "in-memory-test" },
             "op-scope": {
               adapter: "service-account",
+              vaultId: makeFixtureId("c"),
               tokenSource: { kind: "host-secret-file", path: tokenPath },
             },
           },
@@ -360,8 +372,7 @@ describe("credentials exec contract", () => {
               cwd: workingFolder,
             },
           ],
-        }),
-        { mode: 0o600 },
+        },
       );
 
       const built = testBuild({
