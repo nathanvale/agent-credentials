@@ -1,22 +1,37 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
-import type {
-  ProgramRequest,
-  ProgramResult,
-  ProgramsCapability,
+import {
+  type ProgramRequest,
+  type ProgramResult,
+  type ProgramsCapability,
+  runInProcess,
 } from "agent-cli-kernel";
 import { programsAddon } from "agent-cli-kernel/addons/programs";
 import {
   buildCodesignVerifier,
   buildServiceAccountAdapter,
 } from "../../src/adapters/service-account-adapter.ts";
+import { testBuild } from "../../src/builds/test.ts";
 import {
   readAbsolutePath,
   readOnePasswordSecretReference,
   readSecretScope,
 } from "../../src/shared/secret-references.ts";
-import { makeFixtureOpReference } from "../support/credentials-fixtures.ts";
+import {
+  makeFixtureOpReference,
+  sha256Hex,
+  writeFixtureChild,
+  writeOpDouble,
+} from "../support/credentials-fixtures.ts";
+import { testFolder } from "../support/test-folder.ts";
 
 const expectedRequirement =
   '=identifier "com.1password.op" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "2BUA8C4S2C"';
@@ -205,5 +220,151 @@ describe("service-account adapter contracts", () => {
         OP_SERVICE_ACCOUNT_TOKEN: "keychain-token-value",
       },
     });
+  });
+
+  test("preserves trailing CR in secret and refuses empty op output without spawning child", async () => {
+    const root = testFolder("ac3-cr-empty-");
+    try {
+      const userHome = join(root, "home");
+      const workingFolder = join(root, "work");
+      const stateRoot = join(root, "state");
+      mkdirSync(userHome, { recursive: true });
+      mkdirSync(workingFolder, { recursive: true });
+
+      const tokenPath = join(root, "sa-token");
+      writeFileSync(tokenPath, `ops_host_${randomBytes(8).toString("hex")}\n`, {
+        mode: 0o600,
+      });
+
+      const crSecret = "secret-ending-with-cr\r";
+      const crRecord = join(root, "op-cr-record.json");
+      const crOp = writeOpDouble(root, {
+        recordFile: crRecord,
+        secretValue: crSecret,
+      });
+      const crChild = writeFixtureChild(root, {
+        secretSha256: sha256Hex(crSecret),
+        args: [],
+        workingFolder,
+        home: userHome,
+      });
+
+      const crPolicyPath = join(root, "policy-cr.json");
+      writeFileSync(
+        crPolicyPath,
+        JSON.stringify({
+          scopes: {
+            "fixture-scope": {
+              adapter: "service-account",
+              tokenSource: { kind: "host-secret-file", path: tokenPath },
+            },
+          },
+          rules: [
+            {
+              label: "cr-secret",
+              name: "CR secret",
+              scope: "fixture-scope",
+              reference: makeFixtureOpReference("a", "b", "credential"),
+              program: crChild,
+              args: [],
+              cwd: workingFolder,
+            },
+          ],
+        }),
+        { mode: 0o600 },
+      );
+
+      const crBuilt = testBuild({
+        policyPath: crPolicyPath,
+        stateRoot,
+        opPath: crOp.path,
+        opSha256: crOp.sha256,
+        userHome,
+      });
+      const crResult = await runInProcess(
+        crBuilt.contract,
+        crBuilt.setup,
+      )(["exec", "--label", "cr-secret", "--program", crChild, "--json"]);
+      expect(crResult).toMatchObject({
+        kind: "envelope",
+        exitCode: 0,
+        envelope: { result: { causeCode: "SUCCESS_COMPLETED" } },
+      });
+
+      const emptyRoot = join(root, "empty-case");
+      mkdirSync(emptyRoot, { recursive: true });
+      const emptyRecord = join(emptyRoot, "op-empty-record.json");
+      const emptyOp = writeOpDouble(emptyRoot, {
+        recordFile: emptyRecord,
+        secretValue: "",
+        mode: "empty",
+      });
+      const childMarker = join(emptyRoot, "child-ran.txt");
+      const markerChild = join(emptyRoot, "marker-child.ts");
+      writeFileSync(
+        markerChild,
+        `#!${process.execPath}
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(childMarker)}, "spawned");
+process.exit(0);
+`,
+        { mode: 0o700 },
+      );
+      chmodSync(markerChild, 0o700);
+
+      const emptyPolicyPath = join(emptyRoot, "policy-empty.json");
+      writeFileSync(
+        emptyPolicyPath,
+        JSON.stringify({
+          scopes: {
+            "fixture-scope": {
+              adapter: "service-account",
+              tokenSource: { kind: "host-secret-file", path: tokenPath },
+            },
+          },
+          rules: [
+            {
+              label: "empty-secret",
+              name: "Empty secret",
+              scope: "fixture-scope",
+              reference: makeFixtureOpReference("a", "b", "credential"),
+              program: markerChild,
+              args: [],
+              cwd: workingFolder,
+            },
+          ],
+        }),
+        { mode: 0o600 },
+      );
+
+      const emptyBuilt = testBuild({
+        policyPath: emptyPolicyPath,
+        stateRoot: join(emptyRoot, "state"),
+        opPath: emptyOp.path,
+        opSha256: emptyOp.sha256,
+        userHome,
+      });
+      const emptyResult = await runInProcess(
+        emptyBuilt.contract,
+        emptyBuilt.setup,
+      )([
+        "exec",
+        "--label",
+        "empty-secret",
+        "--program",
+        markerChild,
+        "--json",
+      ]);
+      expect(emptyResult).toMatchObject({
+        kind: "envelope",
+        exitCode: 3,
+        envelope: {
+          result: { causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE" },
+        },
+      });
+      expect(existsSync(childMarker)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

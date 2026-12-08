@@ -99,18 +99,41 @@ export function buildPendingCommand(state: StateAddonInstance) {
         );
       }
 
-      const cases: PendingCaseRow[] = await Promise.all(
+      const loadedCases = await Promise.all(
         report.unfinished.map(async (item) => {
           const history = await state.history(item.operationId);
-          const facts = history.ok ? history.history.facts : null;
+          if (!history.ok) return { ok: false as const };
+          const facts = history.history.facts;
           return {
-            operationId: item.operationId,
-            commandIdentity: item.commandIdentity,
-            rule: stringField(facts, "rule"),
-            adapter: stringField(facts, "adapter"),
+            ok: true as const,
+            row: {
+              operationId: item.operationId,
+              commandIdentity: item.commandIdentity,
+              rule: stringField(facts, "rule"),
+              adapter: stringField(facts, "adapter"),
+            },
           };
         }),
       );
+
+      const cases: PendingCaseRow[] = [];
+      for (const loaded of loadedCases) {
+        if (!loaded.ok) {
+          return context.result(
+            {
+              commandIdentity: pendingCommandName,
+              causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+            },
+            {
+              message:
+                "The state journal history is unreadable or corrupt. Repair: check the state folder permissions and integrity, then rerun.",
+              data: null,
+              effects: unchangedEffects,
+            },
+          );
+        }
+        cases.push(loaded.row);
+      }
 
       return context.result(
         {

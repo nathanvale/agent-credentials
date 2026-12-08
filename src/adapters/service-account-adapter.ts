@@ -193,9 +193,14 @@ export function buildServiceAccountAdapter(settings: {
             return { kind: "missing" };
           return { kind: "unavailable", reason: "op-failed" };
         }
+        const secretValue = result.stdout.endsWith("\n")
+          ? result.stdout.slice(0, -1)
+          : result.stdout;
+        if (secretValue.length === 0)
+          return { kind: "unavailable", reason: "op-empty-secret" };
         return {
           kind: "secret",
-          secret: new ReadOnceSecret(result.stdout.replace(/\r?\n$/, "")),
+          secret: new ReadOnceSecret(secretValue),
         };
       } catch {
         return { kind: "unavailable", reason: "op-launch-failed" };

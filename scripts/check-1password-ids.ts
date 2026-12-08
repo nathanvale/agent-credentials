@@ -3,8 +3,8 @@ import { gitEnvironment } from "./git-environment.ts";
 import { startChild, streamErrorMessage } from "./process-runner.ts";
 
 const standaloneIdPattern =
-  /(?<![A-Za-z0-9+/=_-])[a-z2-7]{26}(?![A-Za-z0-9+/=_-])/g;
-const opReferencePattern = /op:\/\/([^\r\n"'`<>]+)/g;
+  /(?<![A-Za-z0-9+/_-])[a-z2-7]{26}(?![A-Za-z0-9+/=_-])/g;
+const opReferencePattern = /op:\/\/((?:(?!op:\/\/)[^\r\n"'`<>])+)/g;
 const onePasswordIdShape = /^[a-z2-7]{26}$/;
 const allowedOpVaults = new Set(["fixture", "known-vault"]);
 const gitLimitMilliseconds = 20_000;
@@ -108,7 +108,7 @@ function scanTextForIds(
     opReferencePattern.lastIndex = 0;
     let match = opReferencePattern.exec(line);
     while (match !== null) {
-      const body = match[1] ?? "";
+      const body = (match[1] ?? "").trim();
       const parts = body.split("/");
       const vault = parts[0] ?? "";
       const item = parts[1] ?? "";
@@ -219,6 +219,7 @@ async function scanHistoryRange(
   const log = await runGit(repo, [
     "log",
     "-p",
+    "-m",
     "--format====COMMIT %H%n%B",
     range,
   ]);

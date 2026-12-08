@@ -78,7 +78,7 @@ export function writeOpDouble(
   options: {
     readonly recordFile: string;
     readonly secretValue: string;
-    readonly mode?: "normal" | "missing" | "oversized";
+    readonly mode?: "normal" | "missing" | "oversized" | "empty";
   },
 ): { readonly path: string; readonly sha256: string } {
   const opPath = join(root, "op-double.ts");
@@ -99,6 +99,10 @@ if (${JSON.stringify(mode)} === "missing") {
 }
 if (${JSON.stringify(mode)} === "oversized") {
   process.stdout.write("x".repeat(70000));
+  process.exit(0);
+}
+if (${JSON.stringify(mode)} === "empty") {
+  process.stdout.write("\\n");
   process.exit(0);
 }
 process.stdout.write(${JSON.stringify(`${options.secretValue}\n`)});

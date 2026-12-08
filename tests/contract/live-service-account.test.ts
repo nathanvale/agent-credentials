@@ -475,11 +475,12 @@ describe("spec check 10: live service-account Playground contract", () => {
         expect(ncPsOutput.includes(secretValue)).toBe(true);
       } finally {
         if (vaultId !== undefined && itemId !== undefined) {
-          runOp(
+          const deleteResult = runOp(
             ["item", "delete", itemId, "--vault", vaultId],
             userHome,
             token,
           );
+          expect(deleteResult.exitCode).toBe(0);
         }
         rmSync(root, { recursive: true, force: true });
       }

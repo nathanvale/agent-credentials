@@ -192,9 +192,11 @@ describe("check:1password-ids", () => {
   });
 
   test("catches every generated 26-character base32 ID across 12 seeds", () => {
-    const { root, base } = initRepoWithBase("id-check-generated-");
-    try {
-      for (let seed = 1; seed <= 12; seed += 1) {
+    for (let seed = 1; seed <= 12; seed += 1) {
+      const { root, base } = initRepoWithBase(
+        `id-check-generated-${String(seed)}-`,
+      );
+      try {
         writeFileSync(
           join(root, "generated.txt"),
           `entry: ${makeGeneratedId(seed)}\n`,
@@ -204,7 +206,43 @@ describe("check:1password-ids", () => {
         const result = runIdCheck(["--repo", root, "--base", base]);
         expect(result.exitCode).toBe(1);
         expect(result.stderr).toContain("Repair:");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
       }
+    }
+  });
+
+  test("fails with Repair: when a second op:// reference on the same line holds a 26-char ID", () => {
+    const { root, base } = initRepoWithBase("id-check-multi-op-");
+    try {
+      const firstRef = ["op:/", "fixture", "x", "y"].join("/");
+      const secondRef = ["op:/", "fixture", makeFixedId(), "credential"].join(
+        "/",
+      );
+      writeFileSync(join(root, "multi.txt"), `${firstRef} ${secondRef}\n`);
+      git(root, "add", "multi.txt");
+      git(root, "commit", "-m", "feat: add two op refs on one line");
+
+      const result = runIdCheck(["--repo", root, "--base", base]);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("multi.txt");
+      expect(result.stderr).toContain("Repair:");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("fails with Repair: on a standalone 26-char ID immediately after =", () => {
+    const { root, base } = initRepoWithBase("id-check-equals-");
+    try {
+      writeFileSync(join(root, "env.txt"), `VAULT_ID=${makeFixedId()}\n`);
+      git(root, "add", "env.txt");
+      git(root, "commit", "-m", "feat: add assigned vault id");
+
+      const result = runIdCheck(["--repo", root, "--base", base]);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("env.txt");
+      expect(result.stderr).toContain("Repair:");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

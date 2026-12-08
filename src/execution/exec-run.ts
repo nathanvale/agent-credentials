@@ -1,3 +1,4 @@
+import { accessSync, constants, statSync } from "node:fs";
 import type {
   ProgramsCapability,
   StateCapability,
@@ -29,7 +30,23 @@ type StateAddonInstance = ReturnType<typeof stateAddon>;
 type ReadFailure =
   | { readonly kind: "none" }
   | { readonly kind: "missing" }
-  | { readonly kind: "unavailable" };
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "launch-unavailable" };
+
+function canLaunchTarget(
+  executablePath: string,
+  workingFolderPath: string,
+): boolean {
+  try {
+    if (!statSync(executablePath).isFile()) return false;
+    accessSync(executablePath, constants.X_OK);
+    if (!statSync(workingFolderPath).isDirectory()) return false;
+    accessSync(workingFolderPath, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 type PreparedExec =
   | {
@@ -150,10 +167,12 @@ export async function runExecRule(
     failure: ReadFailure;
     childExitCode: number | null;
     operationId: string;
+    timedOut: boolean;
   } = {
     failure: { kind: "none" },
     childExitCode: null,
     operationId: "",
+    timedOut: false,
   };
 
   const outcome = await state.transaction(
@@ -174,6 +193,15 @@ export async function runExecRule(
     },
     async (transaction, published) => {
       runState.operationId = published.operationId;
+      if (
+        !canLaunchTarget(
+          prepared.rule.program.value,
+          prepared.rule.workingFolder.value,
+        )
+      ) {
+        runState.failure = { kind: "launch-unavailable" };
+        return;
+      }
       const secretRead = await prepared.adapter.readSecret(
         prepared.rule.reference,
         prepared.scopeSettings,
@@ -205,13 +233,16 @@ export async function runExecRule(
               }),
             (result) => {
               const details = programDetails(result);
-              return Promise.resolve(
+              const confirmed =
                 !context.signal.aborted &&
-                  result.exitCode !== null &&
-                  result.terminationConfirmed &&
-                  details !== undefined &&
-                  !details.timedOut,
-              );
+                result.exitCode !== null &&
+                result.terminationConfirmed &&
+                details !== undefined &&
+                !details.timedOut;
+              if (!confirmed) {
+                runState.timedOut = true;
+              }
+              return Promise.resolve(confirmed);
             },
           );
           runState.childExitCode = launched.exitCode;
@@ -246,17 +277,25 @@ export async function runExecRule(
   }
 
   if (outcome.proof.transactionState === "unchanged") {
-    return runState.failure.kind === "missing"
-      ? {
-          kind: "unchanged",
-          causeCode: "DOMAIN_CREDENTIALS_MISSING",
-          message: "The referenced secret item is missing.",
-        }
-      : {
-          kind: "unchanged",
-          causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-          message: "The credential adapter could not read the secret.",
-        };
+    if (runState.failure.kind === "missing") {
+      return {
+        kind: "unchanged",
+        causeCode: "DOMAIN_CREDENTIALS_MISSING",
+        message: "The referenced secret item is missing.",
+      };
+    }
+    if (runState.failure.kind === "launch-unavailable") {
+      return {
+        kind: "unchanged",
+        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+        message: "The approved program could not be launched.",
+      };
+    }
+    return {
+      kind: "unchanged",
+      causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+      message: "The credential adapter could not read the secret.",
+    };
   }
 
   if (outcome.proof.transactionState === "completed") {
@@ -273,5 +312,13 @@ export async function runExecRule(
         };
   }
 
-  return { kind: "timed-out", proof: outcome.proof };
+  if (runState.timedOut) {
+    return { kind: "timed-out", proof: outcome.proof };
+  }
+
+  return {
+    kind: "unchanged",
+    causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+    message: "The approved program could not be launched.",
+  };
 }

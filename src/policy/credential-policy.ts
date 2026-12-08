@@ -22,6 +22,34 @@ import {
 } from "../shared/secret-references.ts";
 import { ruleDigest } from "./rules.ts";
 
+const rootKeys = new Set(["scopes", "rules"]);
+const serviceAccountScopeKeys = new Set(["adapter", "tokenSource"]);
+const inMemoryScopeKeys = new Set(["adapter"]);
+const keychainTokenSourceKeys = new Set(["kind", "service", "account"]);
+const hostFileTokenSourceKeys = new Set(["kind", "path"]);
+const stdinDeliveryKeys = new Set(["kind"]);
+const ruleKeys = new Set([
+  "label",
+  "name",
+  "scope",
+  "reference",
+  "program",
+  "args",
+  "cwd",
+  "delivery",
+  "timeoutMs",
+]);
+
+function hasOnlyKeys(
+  fields: ReadonlyMap<string, unknown>,
+  allowed: ReadonlySet<string>,
+): boolean {
+  for (const key of fields.keys()) {
+    if (!allowed.has(key)) return false;
+  }
+  return true;
+}
+
 function asRecord(value: unknown): ReadonlyMap<string, unknown> | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value))
     return undefined;
@@ -38,6 +66,7 @@ function readTokenSource(value: unknown): TokenSource | undefined {
   if (fields === undefined) return undefined;
   const kind = fields.get("kind");
   if (kind === "macos-keychain") {
+    if (!hasOnlyKeys(fields, keychainTokenSourceKeys)) return undefined;
     const service = fields.get("service");
     const account = fields.get("account");
     if (
@@ -50,11 +79,32 @@ function readTokenSource(value: unknown): TokenSource | undefined {
     return Object.freeze({ kind: "macos-keychain", service, account });
   }
   if (kind === "host-secret-file") {
+    if (!hasOnlyKeys(fields, hostFileTokenSourceKeys)) return undefined;
     const path = readAbsolutePath(fields.get("path"));
     if (path === undefined) return undefined;
     return Object.freeze({ kind: "host-secret-file", path });
   }
   return undefined;
+}
+
+function readScopeSettings(
+  scopeKey: string,
+  rawSettings: unknown,
+  adapters: AdapterRegistry,
+): SecretScopeSettings | undefined {
+  const scope = readSecretScope(scopeKey);
+  const settingsFields = asRecord(rawSettings);
+  if (scope === undefined || settingsFields === undefined) return undefined;
+  const adapterName = readAdapterName(settingsFields.get("adapter"));
+  if (adapterName === undefined || !adapters.has(adapterName)) return undefined;
+  if (adapterName !== "service-account") {
+    if (!hasOnlyKeys(settingsFields, inMemoryScopeKeys)) return undefined;
+    return Object.freeze({ scope, adapter: adapterName });
+  }
+  if (!hasOnlyKeys(settingsFields, serviceAccountScopeKeys)) return undefined;
+  const tokenSource = readTokenSource(settingsFields.get("tokenSource"));
+  if (tokenSource === undefined) return undefined;
+  return Object.freeze({ scope, adapter: adapterName, tokenSource });
 }
 
 function readScopes(
@@ -65,23 +115,9 @@ function readScopes(
   if (scopeEntries === undefined) return undefined;
   const parsed = new Map<string, SecretScopeSettings>();
   for (const [scopeKey, rawSettings] of scopeEntries) {
-    const scope = readSecretScope(scopeKey);
-    const settingsFields = asRecord(rawSettings);
-    if (scope === undefined || settingsFields === undefined) return undefined;
-    const adapterName = readAdapterName(settingsFields.get("adapter"));
-    if (adapterName === undefined || !adapters.has(adapterName))
-      return undefined;
-    const rawTokenSource = settingsFields.get("tokenSource");
-    if (adapterName === "service-account") {
-      const tokenSource = readTokenSource(rawTokenSource);
-      if (tokenSource === undefined) return undefined;
-      parsed.set(
-        scope.value,
-        Object.freeze({ scope, adapter: adapterName, tokenSource }),
-      );
-    } else {
-      parsed.set(scope.value, Object.freeze({ scope, adapter: adapterName }));
-    }
+    const settings = readScopeSettings(scopeKey, rawSettings, adapters);
+    if (settings === undefined) return undefined;
+    parsed.set(settings.scope.value, settings);
   }
   return parsed;
 }
@@ -90,7 +126,10 @@ function readDelivery(rawDelivery: unknown): SecretDelivery | undefined {
   if (rawDelivery === undefined) return Object.freeze({ kind: "stdin" });
   const fields = asRecord(rawDelivery);
   if (fields === undefined) return undefined;
-  if (fields.get("kind") === "stdin") return Object.freeze({ kind: "stdin" });
+  if (fields.get("kind") === "stdin") {
+    if (!hasOnlyKeys(fields, stdinDeliveryKeys)) return undefined;
+    return Object.freeze({ kind: "stdin" });
+  }
   return undefined;
 }
 
@@ -111,7 +150,7 @@ function readSingleRule(
   adapters: AdapterRegistry,
 ): AccessRule | undefined {
   const fields = asRecord(rawRule);
-  if (fields === undefined) return undefined;
+  if (fields === undefined || !hasOnlyKeys(fields, ruleKeys)) return undefined;
   const label = readSecretLabel(fields.get("label"));
   const name = fields.get("name");
   const scopeRaw = fields.get("scope");
@@ -203,7 +242,8 @@ export function readCredentialPolicy(
   }
 
   const root = asRecord(parsedJson);
-  if (root === undefined) return { ok: false, reason: "policy-shape-invalid" };
+  if (root === undefined || !hasOnlyKeys(root, rootKeys))
+    return { ok: false, reason: "policy-shape-invalid" };
 
   const scopes = readScopes(root.get("scopes"), adapters);
   const rawRules = root.get("rules");

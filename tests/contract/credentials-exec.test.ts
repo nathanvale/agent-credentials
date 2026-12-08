@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
@@ -23,7 +24,7 @@ describe("credentials exec contract", () => {
       mkdirSync(workingFolder, { recursive: true });
       mkdirSync(policyFolder, { recursive: true, mode: 0o700 });
 
-      const tokenValue = "fixture-service-account-token-value-99";
+      const tokenValue = `ops_host_${randomBytes(8).toString("hex")}`;
       const tokenPath = join(root, "sa-token");
       writeFileSync(tokenPath, `${tokenValue}\n`, { mode: 0o600 });
 
@@ -85,6 +86,7 @@ describe("credentials exec contract", () => {
       });
 
       for (const label of ["explicit-stdin", "omitted-delivery"]) {
+        rmSync(recordFile, { force: true });
         const result = await runInProcess(
           built.contract,
           built.setup,

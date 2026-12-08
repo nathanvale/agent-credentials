@@ -1,10 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { runInProcess } from "agent-cli-kernel";
+import { contractFor, runInProcess } from "agent-cli-kernel";
+import { diagnosticsAddon } from "agent-cli-kernel/addons/diagnostics";
 import { stateAddon } from "agent-cli-kernel/addons/state";
 import { testBuild } from "../../src/builds/test.ts";
+import { buildPendingCommand } from "../../src/execution/pending.ts";
 import { ruleDigest } from "../../src/policy/rules.ts";
+import {
+  credentialCauses,
+  credentialsCliName,
+} from "../../src/shared/credential-causes.ts";
 import { ReadOnceSecret } from "../../src/shared/read-once-secret.ts";
 import {
   type OnePasswordId,
@@ -176,9 +182,35 @@ describe("credentials pending, journal, discovery, and design contract", () => {
       expect(
         await runInProcess(built.contract, built.setup)(["--help"]),
       ).toMatchObject({ exitCode: 0 });
-      expect(
-        await runInProcess(built.contract, built.setup)(["--discover"]),
-      ).toMatchObject({ exitCode: 0 });
+      const discoverResult = await runInProcess(
+        built.contract,
+        built.setup,
+      )(["--discover", "--json"]);
+      expect(discoverResult).toMatchObject({ exitCode: 0 });
+      const discoverJson = JSON.stringify(discoverResult);
+      expect(discoverJson).toContain("credentials.exec");
+      expect(discoverJson).toContain("credentials.pending");
+
+      const discoverAllResult = await runInProcess(
+        built.contract,
+        built.setup,
+      )(["--discover-all", "--json"]);
+      expect(discoverAllResult).toMatchObject({ exitCode: 0 });
+      const discoverAllJson = JSON.stringify(discoverAllResult);
+      expect(discoverAllJson).toContain("credentials.exec");
+      expect(discoverAllJson).toContain("credentials.pending");
+      for (const cause of [
+        "DOMAIN_CREDENTIALS_UNAPPROVED",
+        "DOMAIN_CREDENTIALS_POLICY_INVALID",
+        "DOMAIN_CREDENTIALS_MISSING",
+        "DOMAIN_CREDENTIALS_UNAVAILABLE",
+        "DOMAIN_CREDENTIALS_CHILD_FAILED",
+        "DOMAIN_CREDENTIALS_TIMED_OUT",
+        "DOMAIN_CREDENTIALS_HELD",
+        "DOMAIN_CREDENTIALS_UNRESOLVED",
+      ]) {
+        expect(discoverAllJson).toContain(cause);
+      }
 
       const execDiscover = await runInProcess(
         built.contract,
@@ -330,6 +362,66 @@ describe("credentials pending, journal, discovery, and design contract", () => {
         exitCode: 3,
         envelope: { result: { causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE" } },
       });
+      expect(existsSync(recordFile)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("pending fails closed with DOMAIN_CREDENTIALS_UNAVAILABLE when state.history fails on an unfinished case", async () => {
+    const root = testFolder("ac3-pending-corrupt-");
+    try {
+      const stateRoot = join(root, "state");
+      const realState = stateAddon({
+        root: stateRoot,
+        report: "credentials.pending",
+      });
+      const failingHistoryState: ReturnType<typeof stateAddon> = {
+        ...realState,
+        report: () => ({
+          ok: true,
+          unfinished: [
+            {
+              operationId: "op-corrupt-1",
+              commandIdentity: "credentials.exec",
+              runId: "run-corrupt-1",
+              effects: ["program.exec"],
+            },
+          ],
+        }),
+        history: () => Promise.resolve({ ok: false, reason: "corrupt" }),
+      };
+
+      const pendingContract = contractFor({
+        cli: credentialsCliName,
+        causes: credentialCauses,
+        installedAddons: ["state", "diagnostics"],
+        state: failingHistoryState.descriptor,
+        commands: [buildPendingCommand(failingHistoryState)],
+      });
+      const pendingResult = await runInProcess(pendingContract, {
+        emergencyRecord: failingHistoryState.emergencyRecord,
+        addons: {
+          diagnostics: diagnosticsAddon({
+            cli: credentialsCliName,
+            environment: {},
+          }),
+        },
+      })(["pending", "--json"]);
+
+      expect(pendingResult).toMatchObject({
+        kind: "envelope",
+        exitCode: 3,
+        envelope: {
+          result: {
+            commandIdentity: "credentials.pending",
+            causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+          },
+        },
+      });
+      if (pendingResult.kind === "envelope") {
+        expect(pendingResult.envelope.message).toContain("Repair:");
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
