@@ -15,6 +15,8 @@ import { credentialsCliName } from "../../src/shared/credential-causes.ts";
 import {
   makeFixtureId,
   makeFixtureOpReference,
+  makeReleaseScopeSettings,
+  type ReleaseAdapterName,
   sha256Hex,
   writeExecutableWithSha256,
   writePolicyFile,
@@ -355,6 +357,7 @@ export function setupPrintingChildSuite(
   ws: SecretScanWorkspace,
   secretValue: string,
   expectedArgs: readonly string[],
+  adapter: ReleaseAdapterName = "service-account",
 ): {
   readonly runnerPath: string;
   readonly cases: readonly PrintingChildCase[];
@@ -441,11 +444,11 @@ export function setupPrintingChildSuite(
   }
   const policyPath = writePolicyFile(join(root, "policy-dir"), "policy.json", {
     scopes: {
-      "fixture-scope": {
-        adapter: "service-account",
+      "fixture-scope": makeReleaseScopeSettings(adapter, {
         vaultId: makeFixtureId("a"),
-        tokenSource: { kind: "host-secret-file", path: ws.tokenPath },
-      },
+        tokenPath: ws.tokenPath,
+        account: "acct-check7-fixture",
+      }),
     },
     rules,
   });

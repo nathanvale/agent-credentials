@@ -1,9 +1,8 @@
 import { join } from "node:path";
+import { buildDesktopAppAdapter } from "../adapters/desktop-app-adapter.ts";
 import { buildInMemoryTestAdapter } from "../adapters/in-memory-test-adapter.ts";
-import {
-  buildServiceAccountAdapter,
-  buildSha256Verifier,
-} from "../adapters/service-account-adapter.ts";
+import { buildSha256Verifier } from "../adapters/one-password-cli.ts";
+import { buildServiceAccountAdapter } from "../adapters/service-account-adapter.ts";
 import { type CredentialsCli, credentialsCli } from "../commands.ts";
 import type {
   CredentialAdapter,
@@ -37,14 +36,18 @@ type TestBuildSettings = {
   readonly matchAccessRule?: CredentialPolicySeam["match"];
   readonly checkTripwire?: CredentialPolicySeam["checkTripwire"];
   readonly overrideServiceAccountAdapter?: (
-    base: CredentialAdapter,
+    base: Extract<CredentialAdapter, { readonly reportsMissingOnCheck: true }>,
   ) => CredentialAdapter;
   readonly serviceAccountHelperTimeoutMs?: Milliseconds;
+  readonly overrideDesktopAppAdapter?: (
+    base: Extract<CredentialAdapter, { readonly reportsMissingOnCheck: false }>,
+  ) => CredentialAdapter;
+  readonly desktopAppHelperTimeoutMs?: Milliseconds;
 };
 
-export function testBuild(settings: TestBuildSettings): CredentialsCli {
+function buildTestHost(settings: TestBuildSettings): HostSeam {
   const baseHost = buildHostSeam();
-  const host: HostSeam = {
+  return {
     userHome:
       settings.userHome === undefined
         ? baseHost.userHome
@@ -54,10 +57,17 @@ export function testBuild(settings: TestBuildSettings): CredentialsCli {
     uid: settings.uid ?? baseHost.uid,
     ownerUidForPath: settings.ownerUidForPath ?? baseHost.ownerUidForPath,
   };
+}
+
+function buildTestAdapters(
+  settings: TestBuildSettings,
+  host: HostSeam,
+): ReadonlyMap<CredentialAdapterName, CredentialAdapter> {
   const opPath = requireAbsolutePath(settings.opPath, "opPath");
+  const opVerifier = buildSha256Verifier(settings.opSha256);
   const baseServiceAccount = buildServiceAccountAdapter({
     opPath,
-    opVerifier: buildSha256Verifier(settings.opSha256),
+    opVerifier,
     userHome: host.userHome,
     hostUid: host.uid,
     ...(settings.serviceAccountHelperTimeoutMs === undefined
@@ -68,15 +78,50 @@ export function testBuild(settings: TestBuildSettings): CredentialsCli {
     settings.overrideServiceAccountAdapter === undefined
       ? baseServiceAccount
       : settings.overrideServiceAccountAdapter(baseServiceAccount);
+  const baseDesktopApp = buildDesktopAppAdapter({
+    opPath,
+    opVerifier,
+    userHome: host.userHome,
+    ...(settings.desktopAppHelperTimeoutMs === undefined
+      ? {}
+      : { helperTimeoutMilliseconds: settings.desktopAppHelperTimeoutMs }),
+  });
+  const desktopApp =
+    settings.overrideDesktopAppAdapter === undefined
+      ? baseDesktopApp
+      : settings.overrideDesktopAppAdapter(baseDesktopApp);
   const inMemory = buildInMemoryTestAdapter(
     settings.inMemorySecrets ?? new Map(),
     settings.onInMemoryRead,
   );
-  const adapters = new Map<CredentialAdapterName, CredentialAdapter>([
+  return new Map<CredentialAdapterName, CredentialAdapter>([
     [serviceAccount.name, serviceAccount],
+    [desktopApp.name, desktopApp],
     [inMemory.name, inMemory],
   ]);
+}
 
+function buildTestPolicyOverrides(
+  settings: TestBuildSettings,
+): Partial<Pick<CredentialPolicySeam, "match" | "checkTripwire">> | undefined {
+  if (
+    settings.matchAccessRule === undefined &&
+    settings.checkTripwire === undefined
+  )
+    return undefined;
+  return {
+    ...(settings.matchAccessRule === undefined
+      ? {}
+      : { match: settings.matchAccessRule }),
+    ...(settings.checkTripwire === undefined
+      ? {}
+      : { checkTripwire: settings.checkTripwire }),
+  };
+}
+
+export function testBuild(settings: TestBuildSettings): CredentialsCli {
+  const host = buildTestHost(settings);
+  const adapters = buildTestAdapters(settings, host);
   return credentialsCli(
     {
       policyPath: requireAbsolutePath(settings.policyPath, "policyPath"),
@@ -84,17 +129,7 @@ export function testBuild(settings: TestBuildSettings): CredentialsCli {
       adapters,
       host,
     },
-    settings.matchAccessRule === undefined &&
-      settings.checkTripwire === undefined
-      ? undefined
-      : {
-          ...(settings.matchAccessRule === undefined
-            ? {}
-            : { match: settings.matchAccessRule }),
-          ...(settings.checkTripwire === undefined
-            ? {}
-            : { checkTripwire: settings.checkTripwire }),
-        },
+    buildTestPolicyOverrides(settings),
   );
 }
 

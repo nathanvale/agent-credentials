@@ -11,6 +11,8 @@ import { testBuild } from "../../src/builds/test.ts";
 import {
   makeFixtureId,
   makeFixtureOpReference,
+  makeReleaseScopeSettings,
+  type ReleaseAdapterName,
   writeExecutableWithSha256,
   writePolicyFile,
 } from "./credentials-fixtures.ts";
@@ -200,6 +202,7 @@ export function createStallOperationBuild(options: {
   readonly workingFolder: string;
   readonly userHome: string;
   readonly callerFolder: string;
+  readonly adapter?: ReleaseAdapterName;
 }): {
   readonly built: ReturnType<typeof testBuild>;
   readonly pidFile: string;
@@ -216,11 +219,14 @@ export function createStallOperationBuild(options: {
     "policy.json",
     {
       scopes: {
-        "stall-scope": {
-          adapter: "service-account",
-          vaultId: makeFixtureId("a"),
-          tokenSource: { kind: "host-secret-file", path: options.tokenPath },
-        },
+        "stall-scope": makeReleaseScopeSettings(
+          options.adapter ?? "service-account",
+          {
+            vaultId: makeFixtureId("a"),
+            tokenPath: options.tokenPath,
+            account: `acct-check9-${options.name}`,
+          },
+        ),
       },
       rules: [
         {

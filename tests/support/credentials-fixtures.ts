@@ -14,6 +14,32 @@ type OpCallRecord = {
   readonly env: Readonly<Record<string, string>>;
 };
 
+export const releaseAdapterNames = ["service-account", "desktop-app"] as const;
+
+export type ReleaseAdapterName = (typeof releaseAdapterNames)[number];
+
+export function makeReleaseScopeSettings(
+  adapter: ReleaseAdapterName,
+  options: {
+    readonly vaultId: string;
+    readonly tokenPath: string;
+    readonly account: string;
+  },
+): Readonly<Record<string, unknown>> {
+  if (adapter === "service-account") {
+    return {
+      adapter: "service-account",
+      vaultId: options.vaultId,
+      tokenSource: { kind: "host-secret-file", path: options.tokenPath },
+    };
+  }
+  return {
+    adapter: "desktop-app",
+    vaultId: options.vaultId,
+    account: options.account,
+  };
+}
+
 export function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
@@ -141,7 +167,14 @@ export function writeOpDouble(
       | "missing"
       | "vault-missing"
       | "oversized"
-      | "empty";
+      | "empty"
+      | "locked"
+      | "stall"
+      | "malformed-json"
+      | "mismatched-account"
+      | "empty-accounts";
+    readonly accounts?: readonly string[];
+    readonly accountEntries?: readonly Readonly<Record<string, unknown>>[];
     readonly fileName?: string;
   },
 ): { readonly path: string; readonly sha256: string } {
@@ -159,6 +192,14 @@ const record = {
 appendFileSync(${JSON.stringify(options.recordFile)}, JSON.stringify(record) + "\\n");
 
 const mode = ${JSON.stringify(mode)};
+if (mode === "stall") {
+  await new Promise((resolve) => setTimeout(resolve, 30_000));
+  process.exit(1);
+}
+if (mode === "locked") {
+  process.stderr.write("[ERROR] desktop app locked SENSITIVE-STDERR-MARKER\\n");
+  process.exit(1);
+}
 if (mode === "oversized") {
   process.stdout.write("x".repeat(70000));
   process.exit(0);
@@ -166,6 +207,43 @@ if (mode === "oversized") {
 if (mode === "vault-missing") {
   process.stderr.write('"vault" isn\\'t a vault.\\n');
   process.exit(1);
+}
+if (argv[0] === "account" && argv[1] === "list") {
+  if (mode === "malformed-json") {
+    process.stdout.write("{not-valid-json\\n");
+    process.exit(0);
+  }
+  if (mode === "empty-accounts") {
+    process.stdout.write("[]\\n");
+    process.exit(0);
+  }
+  if (mode === "mismatched-account") {
+    process.stdout.write(
+      JSON.stringify([
+        {
+          account_uuid: "other-account",
+          url: "other.1password.com",
+          email: "other@example.test",
+          user_uuid: "other-user",
+        },
+      ]) + "\\n",
+    );
+    process.exit(0);
+  }
+  const customEntries = ${JSON.stringify(options.accountEntries ?? null)};
+  if (customEntries !== null) {
+    process.stdout.write(JSON.stringify(customEntries) + "\\n");
+    process.exit(0);
+  }
+  const accounts = ${JSON.stringify(options.accounts ?? [])};
+  const entries = accounts.map((accountUuid, index) => ({
+    account_uuid: accountUuid,
+    url: "example.1password.com",
+    email: "owner@example.test",
+    user_uuid: index === 0 ? "fixture-user" : "fixture-user-" + String(index),
+  }));
+  process.stdout.write(JSON.stringify(entries) + "\\n");
+  process.exit(0);
 }
 if (argv[0] === "vault" && argv[1] === "get") {
   if (mode === "missing") {

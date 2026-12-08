@@ -1,8 +1,7 @@
 import { join } from "node:path";
-import {
-  buildCodesignVerifier,
-  buildServiceAccountAdapter,
-} from "../adapters/service-account-adapter.ts";
+import { buildDesktopAppAdapter } from "../adapters/desktop-app-adapter.ts";
+import { buildCodesignVerifier } from "../adapters/one-password-cli.ts";
+import { buildServiceAccountAdapter } from "../adapters/service-account-adapter.ts";
 import { type CredentialsCli, credentialsCli } from "../commands.ts";
 import type {
   CredentialAdapter,
@@ -50,14 +49,21 @@ export function releaseBuildPaths(userHome: AbsolutePath): {
 
 export function releaseBuild(host: HostSeam = buildHostSeam()): CredentialsCli {
   const paths = releaseBuildPaths(host.userHome);
+  const opVerifier = buildCodesignVerifier();
   const serviceAccount = buildServiceAccountAdapter({
     opPath: paths.opPath,
-    opVerifier: buildCodesignVerifier(),
+    opVerifier,
     userHome: host.userHome,
     hostUid: host.uid,
   });
+  const desktopApp = buildDesktopAppAdapter({
+    opPath: paths.opPath,
+    opVerifier,
+    userHome: host.userHome,
+  });
   const adapters = new Map<CredentialAdapterName, CredentialAdapter>([
     [serviceAccount.name, serviceAccount],
+    [desktopApp.name, desktopApp],
   ]);
 
   return credentialsCli({

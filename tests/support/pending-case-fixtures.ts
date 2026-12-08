@@ -30,6 +30,8 @@ import {
   independentRuleDigestOracle,
   makeFixtureId,
   makeFixtureOpReference,
+  makeReleaseScopeSettings,
+  type ReleaseAdapterName,
   writeOpDouble,
   writePolicyFile,
 } from "./credentials-fixtures.ts";
@@ -117,6 +119,7 @@ export function createWaitingServiceAccountWorkspace(
     readonly vaultChar: string;
     readonly itemChar: string;
     readonly secretValue: string;
+    readonly adapter?: ReleaseAdapterName;
   },
 ): WorkspaceFolders & {
   readonly readyFile: string;
@@ -151,11 +154,14 @@ export function createWaitingServiceAccountWorkspace(
   );
   const policyPath = writePolicyFile(join(root, "policy-dir"), "policy.json", {
     scopes: {
-      "fixture-scope": {
-        adapter: "service-account",
-        vaultId: makeFixtureId(options.vaultChar),
-        tokenSource: { kind: "host-secret-file", path: tokenPath },
-      },
+      "fixture-scope": makeReleaseScopeSettings(
+        options.adapter ?? "service-account",
+        {
+          vaultId: makeFixtureId(options.vaultChar),
+          tokenPath,
+          account: `acct-check8-${options.label}`,
+        },
+      ),
     },
     rules: [
       {
