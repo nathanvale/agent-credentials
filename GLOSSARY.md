@@ -14,7 +14,7 @@ Here host-owned means kept on one machine outside git, distinct from root-owned 
 _Avoid_: policy (unqualified, outside the policy file); allowlist; config (for the credential policy)
 
 **Trust anchor**:
-The root-owned, host-owned file at a fixed operating-system path that binds a **Release build** to its **Credential policy** (optionally pinned by a **Policy digest**) and runtime state folder; see also **Root chain** and **Credential policy**.
+The **Root-owned**, host-owned file at a fixed operating-system path that binds a **Release build** either to its local **Credential policy** (optionally pinned by a **Policy digest**) and runtime state folder or to a **Broker socket**; see also **Root chain**, **Credential policy**, and **Broker socket**.
 _Avoid_: anchor (unqualified), bootstrap config, config pointer, root config
 
 **Root chain**:
@@ -65,7 +65,7 @@ Used only for the **Tripwire** check and never passed to the approved program.
 _Avoid_: caller's folder, caller cwd, caller directory
 
 **Tripwire**:
-The check in the **Exec command** that refuses execution when the **Caller folder** equals, sits inside, or (unless `/` or home) contains the **Working folder**; see also **Caller folder** and **Working folder**.
+The check in the **Exec command** on local macOS runs that refuses execution when the **Caller folder** equals, sits inside, or (unless `/` or home) contains the **Working folder**; on Linux the **Credential broker** instead enforces a static **Root chain** on the approved program and a non-agent-writable **Working folder**; see also **Caller folder**, **Working folder**, and **Credential broker**.
 
 **Readiness**:
 Once the **Credential policy** is valid, whether a **Secret scope**'s **Credential adapter** can serve secrets (scope readiness: `ready` or `unavailable`) or whether a **Secret label**'s **Secret reference** is present (label readiness: `ready`, `missing`, or `unavailable`), reported without reading a secret value.
@@ -124,7 +124,7 @@ A private holder for one secret value that yields its bytes at most once, clears
 _Avoid_: one-shot secret, single-use secret
 
 **Release build**:
-The compiled `credentials` binary that reads the fixed macOS **Trust anchor**, permits a **Trust anchor**-declared `op` path verified by the **Codesign verifier**, and excludes the **In-memory test adapter**; see also **Live build** and **Test build**.
+The compiled `credentials` binary that reads the fixed **Trust anchor** to run locally on macOS (with the **Codesign verifier**) or forward requests over the **Broker socket** on Linux, excluding the **In-memory test adapter**; see also **Live build**, **Test build**, **Trust anchor**, and **Broker socket**.
 _Avoid_: prod build, production build
 
 **Live build**:
@@ -132,7 +132,7 @@ The compiled `credentials` binary with the **Release build**'s adapters, **`op` 
 _Avoid_: staging build, check build
 
 **`op` verifier**:
-The runtime check, selected at build time, that the `op` binary at the configured path is the vendor's: the **Codesign verifier** in the **Release build** and **Live build**, and the **SHA256 verifier** on the `op` double in the **Test build**.
+The runtime check that the `op` binary at the configured path is the vendor's: the **Codesign verifier** in the macOS **Release build** and **Live build**, and the **SHA256 verifier** in the **Test build** and the Linux **Credential broker**.
 _Avoid_: signature check (unqualified); op validator
 
 **Rule digest**:
@@ -144,8 +144,8 @@ The compiled `credentials` binary with neutral fixture roots that registers the 
 _Avoid_: dev build, debug build, fixture build
 
 **Launch shim**:
-The `#!/bin/zsh -f` script that invokes a compiled `credentials` binary under `/usr/bin/env -i` with an empty environment.
-_Avoid_: wrapper script (for the launch shim)
+The platform environment-resetting script that invokes a compiled `credentials` binary with an empty environment; on macOS it acts as a security boundary, while on Linux it provides environment hygiene alongside **Broker user** privilege separation; see also **Release build** and **Broker user**.
+_Avoid_: wrapper script (for the launch shim), Linux launch shim
 
 **Credential execution**:
 Running one approved program via the **Exec command** with a secret from an **Access rule** inside a kernel state transaction.
@@ -169,7 +169,7 @@ The configured origin of a **Service-account token** for a **Secret scope** (`ma
 The **Release build** and **Live build** **`op` verifier** checking the configured `op` binary with macOS `codesign` against the 1Password requirement.
 
 **SHA256 verifier**:
-The **Test build** **`op` verifier** checking the `op` double against its expected SHA-256 digest.
+The **`op` verifier** checking the configured `op` binary against its expected SHA-256 digest in the **Test build** and the Linux **Credential broker**.
 
 **Host seam**:
 The injected **Seam** supplying host-owned user home, **Caller folder**, environment, platform, **Root chain** top, path ownership mapping, and built **Child environment** to a build.
@@ -182,6 +182,32 @@ A branded environment variable name (`SafeEnvVarName`) approved for **Secret del
 
 **Credential causes**:
 The domain cause rows declared for `credentials` stations.
+
+### Linux credential broker
+
+**Broker user**:
+Dedicated unprivileged Linux service user, disjoint from agents, **Runner user**, and `root`, running the **Credential broker** and owning its **Service-account token** and state folder; see also **Credential broker** and **Runner user**.
+_Avoid_: service user, broker account
+
+**Credential broker**:
+Privilege-separated Linux server running as **Broker user** that authenticates callers by **Peer credential**, validates **Root-owned** **Credential policy** and **Broker manifest**, executes approved programs as **Runner user**, and returns station JSON over the **Broker socket**; see also **Broker user**, **Broker manifest**, and **Broker socket**.
+_Avoid_: daemon, broker daemon, agent broker, secret server, proxy
+
+**Broker manifest**:
+**Root-owned**, host-owned file read only by the **Credential broker** declaring policy, state, socket, allowed callers, **Runner user**, and `op` verification settings; see also **Credential broker** and **Root chain**.
+_Avoid_: broker config, server config, daemon config
+
+**Broker socket**:
+Local Unix socket connecting a **Release build** in broker-client mode to one **Credential broker**; see also **Credential broker**, **Peer credential**, and **Trust anchor**.
+_Avoid_: unix socket (unqualified), ipc socket, control socket
+
+**Peer credential**:
+Linux kernel-verified caller identity (`pid`, `uid`, `gid`) from an accepted **Broker socket**; see also **Broker socket**.
+_Avoid_: peer uid, caller uid, ucred (in prose)
+
+**Runner user**:
+Unprivileged Linux user, disjoint from agents, **Broker user**, and `root`, running approved children with zero capabilities and empty supplementary groups; see also **Broker user** and **Credential broker**.
+_Avoid_: child user, exec user, worker user
 
 ### Wrapper cutover
 

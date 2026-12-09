@@ -1,14 +1,25 @@
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { HostSeam } from "../shared/host-seam.ts";
 import {
   type AbsolutePath,
+  checkRecordKeys,
+  type Milliseconds,
   type PolicyDigest,
   readAbsolutePath,
+  readMilliseconds,
   readPolicyDigest,
+  readRecordMap,
   requireAbsolutePath,
 } from "../shared/secret-references.ts";
-import { readRootOwnedFile } from "./root-chain.ts";
-import { checkRecordKeys, readRecordMap } from "./secret-scopes.ts";
+import { checkBrokerSocketPath } from "../shared/token-secret-file.ts";
+import { readRootOwnedFile, validateRootChain } from "./root-chain.ts";
+
+const brokerUidBrand: unique symbol = Symbol("BrokerUid");
+
+type BrokerUid = {
+  readonly [brokerUidBrand]: "BrokerUid";
+  readonly value: number;
+};
 
 type LocalMacosTrustAnchor = {
   readonly kind: "local-macos";
@@ -18,23 +29,45 @@ type LocalMacosTrustAnchor = {
   readonly policySha256?: PolicyDigest;
 };
 
+type BrokerClientTrustAnchor = {
+  readonly kind: "broker-client";
+  readonly socketPath: AbsolutePath;
+  readonly timeoutMs: Milliseconds;
+  readonly brokerUid?: BrokerUid;
+};
+
+export type TrustAnchor = LocalMacosTrustAnchor | BrokerClientTrustAnchor;
+
 export type TrustAnchorRefusalReason =
   | "unsupported-platform"
   | "anchor-unreadable"
   | "anchor-invalid";
 
 type TrustAnchorRead =
-  | { readonly ok: true; readonly anchor: LocalMacosTrustAnchor }
+  | { readonly ok: true; readonly anchor: TrustAnchor }
   | { readonly ok: false; readonly reason: TrustAnchorRefusalReason };
 
 const trustAnchorAllowedModes = new Set([0o444, 0o644]);
 const trustAnchorMaxBytes = 64 * 1024;
-const trustAnchorKeys = new Set([
+const brokerSocketParentAllowedModes = new Set([0o755, 0o750]);
+const brokerDefaultTimeoutMilliseconds = 630_000;
+const brokerMinTimeoutMilliseconds = 1_000;
+const brokerMaxTimeoutMilliseconds = 660_000;
+const maxBrokerUid = 2_147_483_647;
+
+const localMacosTrustAnchorKeys = new Set([
   "kind",
   "policyPath",
   "stateRoot",
   "opPath",
   "policySha256",
+]);
+
+const brokerClientTrustAnchorKeys = new Set([
+  "kind",
+  "socketPath",
+  "timeoutMs",
+  "brokerUid",
 ]);
 
 export function releaseTrustAnchorPath(): AbsolutePath {
@@ -44,6 +77,21 @@ export function releaseTrustAnchorPath(): AbsolutePath {
   );
 }
 
+export function brokerTrustAnchorPath(): AbsolutePath {
+  return requireAbsolutePath(
+    join("/", "etc", "agent-credentials", "trust-anchor.json"),
+    "trustAnchorPath",
+  );
+}
+
+export function trustAnchorPathForPlatform(
+  platform: NodeJS.Platform,
+): AbsolutePath {
+  return platform === "linux"
+    ? brokerTrustAnchorPath()
+    : releaseTrustAnchorPath();
+}
+
 function defaultMacosOpPath(): AbsolutePath {
   return requireAbsolutePath(
     join("/", "opt", "homebrew", "bin", "op"),
@@ -51,10 +99,22 @@ function defaultMacosOpPath(): AbsolutePath {
   );
 }
 
-function parseTrustAnchorFields(
+function readBrokerClientTimeout(raw: unknown): Milliseconds | undefined {
+  const value = raw === undefined ? brokerDefaultTimeoutMilliseconds : raw;
+  const parsed = readMilliseconds(value);
+  if (
+    parsed === undefined ||
+    parsed.value < brokerMinTimeoutMilliseconds ||
+    parsed.value > brokerMaxTimeoutMilliseconds
+  )
+    return undefined;
+  return parsed;
+}
+
+function parseLocalMacosTrustAnchor(
   fields: ReadonlyMap<string, unknown>,
 ): LocalMacosTrustAnchor | undefined {
-  if (!checkRecordKeys(fields, trustAnchorKeys)) return undefined;
+  if (!checkRecordKeys(fields, localMacosTrustAnchorKeys)) return undefined;
   if (fields.get("kind") !== "local-macos") return undefined;
 
   const policyPath = readAbsolutePath(fields.get("policyPath"));
@@ -85,11 +145,59 @@ function parseTrustAnchorFields(
   });
 }
 
+function readBrokerUid(raw: unknown): BrokerUid | undefined {
+  if (
+    typeof raw !== "number" ||
+    !Number.isSafeInteger(raw) ||
+    raw < 1 ||
+    raw > maxBrokerUid
+  )
+    return undefined;
+  return Object.freeze({
+    [brokerUidBrand]: "BrokerUid" as const,
+    value: raw,
+  });
+}
+
+function parseBrokerClientTrustAnchor(
+  fields: ReadonlyMap<string, unknown>,
+  host: Pick<HostSeam, "ownerUidForPath" | "chainTop">,
+): BrokerClientTrustAnchor | undefined {
+  if (!checkRecordKeys(fields, brokerClientTrustAnchorKeys)) return undefined;
+  if (fields.get("kind") !== "broker-client") return undefined;
+
+  const socketPath = readAbsolutePath(fields.get("socketPath"));
+  if (
+    socketPath === undefined ||
+    !checkBrokerSocketPath(socketPath, brokerSocketParentAllowedModes)
+  )
+    return undefined;
+
+  const socketParent = readAbsolutePath(dirname(socketPath.value));
+  if (socketParent === undefined || !validateRootChain(socketParent, host))
+    return undefined;
+
+  const timeoutMs = readBrokerClientTimeout(fields.get("timeoutMs"));
+  if (timeoutMs === undefined) return undefined;
+
+  const rawBrokerUid = fields.get("brokerUid");
+  const brokerUid =
+    rawBrokerUid === undefined ? undefined : readBrokerUid(rawBrokerUid);
+  if (rawBrokerUid !== undefined && brokerUid === undefined) return undefined;
+
+  return Object.freeze({
+    kind: "broker-client" as const,
+    socketPath,
+    timeoutMs,
+    ...(brokerUid === undefined ? {} : { brokerUid }),
+  });
+}
+
 export function readTrustAnchor(
   trustAnchorPath: AbsolutePath,
   host: Pick<HostSeam, "ownerUidForPath" | "chainTop" | "platform">,
 ): TrustAnchorRead {
-  if (host.platform !== "darwin") {
+  if (host.platform !== "darwin" && host.platform !== "linux") {
     return { ok: false, reason: "unsupported-platform" };
   }
 
@@ -115,10 +223,24 @@ export function readTrustAnchor(
     return { ok: false, reason: "anchor-invalid" };
   }
 
-  const anchor = parseTrustAnchorFields(fields);
+  const rawKind = fields.get("kind");
+  if (host.platform === "darwin") {
+    if (rawKind === "broker-client") {
+      return { ok: false, reason: "unsupported-platform" };
+    }
+    const anchor = parseLocalMacosTrustAnchor(fields);
+    if (anchor === undefined) {
+      return { ok: false, reason: "anchor-invalid" };
+    }
+    return { ok: true, anchor };
+  }
+
+  if (rawKind === "local-macos") {
+    return { ok: false, reason: "unsupported-platform" };
+  }
+  const anchor = parseBrokerClientTrustAnchor(fields, host);
   if (anchor === undefined) {
     return { ok: false, reason: "anchor-invalid" };
   }
-
   return { ok: true, anchor };
 }

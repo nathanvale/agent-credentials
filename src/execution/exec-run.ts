@@ -128,30 +128,32 @@ export async function matchExecRule(
       message: "No access rule approves this invocation.",
     };
 
-  let callerFolder: string;
-  try {
-    callerFolder = settings.host.callerFolder();
-  } catch {
-    return {
-      ok: false,
-      causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
-      message:
-        "The caller folder could not be resolved. Repair: run credentials from an existing folder outside the access rule's working folder.",
-    };
-  }
+  if (settings.policyMode !== "linux-broker") {
+    let callerFolder: string;
+    try {
+      callerFolder = settings.host.callerFolder();
+    } catch {
+      return {
+        ok: false,
+        causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
+        message:
+          "The caller folder could not be resolved. Repair: run credentials from an existing folder outside the access rule's working folder.",
+      };
+    }
 
-  const tripwire = policySeam.checkTripwire(
-    callerFolder,
-    rule.workingFolder,
-    settings.host.userHome,
-  );
-  if (!tripwire.ok)
-    return {
-      ok: false,
-      causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
-      message:
-        "The caller folder conflicts with the access rule working folder.",
-    };
+    const tripwire = policySeam.checkTripwire(
+      callerFolder,
+      rule.workingFolder,
+      settings.host.userHome,
+    );
+    if (!tripwire.ok)
+      return {
+        ok: false,
+        causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
+        message:
+          "The caller folder conflicts with the access rule working folder.",
+      };
+  }
 
   const scopeSettings = loaded.policy.scopes.get(rule.scope.value);
   const adapter =
@@ -282,6 +284,12 @@ export async function runExecRule(
                 workingFolder: boundary.path(prepared.rule.workingFolder.value),
                 environment: childEnvironment,
                 ...(stdinBytes === undefined ? {} : { input: stdinBytes }),
+                ...(settings.runnerUser === undefined
+                  ? {}
+                  : {
+                      uid: settings.runnerUser.uid,
+                      gid: settings.runnerUser.gid,
+                    }),
                 timeoutMilliseconds: prepared.rule.timeoutMs.value,
                 outputLimitBytes: childOutputLimitBytes,
                 shutdownMilliseconds: childShutdownMilliseconds,

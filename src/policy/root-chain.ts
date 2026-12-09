@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync } from "node:fs";
-import { dirname } from "node:path";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  realpathSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import type { HostSeam } from "../shared/host-seam.ts";
 import type {
   AbsolutePath,
@@ -31,6 +38,42 @@ function isRootOwnedDirectory(
   }
 }
 
+function resolveNativeRealpath(pathValue: string): string | undefined {
+  try {
+    return realpathSync.native(pathValue);
+  } catch {
+    return undefined;
+  }
+}
+
+function matchesFolderOrChild(pathValue: string, folder: string): boolean {
+  return pathValue === folder || pathValue.startsWith(`${folder}/`);
+}
+
+export function checkHostFolderPath(
+  pathValue: string,
+  chainTop: string,
+): boolean {
+  const scopedFolders =
+    chainTop === "/"
+      ? []
+      : [join(chainTop, "tmp"), join(chainTop, "var", "tmp")];
+  for (const scoped of scopedFolders) {
+    if (matchesFolderOrChild(pathValue, scoped)) return false;
+  }
+  if (chainTop !== "/" && matchesFolderOrChild(pathValue, chainTop)) {
+    return true;
+  }
+  for (const rootTmp of [join("/", "tmp"), join("/", "var", "tmp")]) {
+    if (matchesFolderOrChild(pathValue, rootTmp)) return false;
+    const resolved = resolveNativeRealpath(rootTmp);
+    if (resolved !== undefined && matchesFolderOrChild(pathValue, resolved)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function validateRootChain(
   targetFilePath: AbsolutePath,
   host: Pick<HostSeam, "ownerUidForPath" | "chainTop">,
@@ -56,6 +99,7 @@ export function readRootOwnedFile(input: {
   readonly allowedModes: ReadonlySet<number>;
   readonly maxBytes: number;
   readonly expectedDigest?: PolicyDigest;
+  readonly expectedGid?: number;
 }): RootOwnedFileRead {
   if (!validateRootChain(input.filePath, input.host)) return { ok: false };
   if (!checkFilePath(input.filePath.value)) return { ok: false };
@@ -69,6 +113,8 @@ export function readRootOwnedFile(input: {
       const stat = fstatSync(fd);
       if (!stat.isFile()) return { ok: false };
       if (input.host.ownerUidForPath(input.filePath.value, stat.uid) !== 0)
+        return { ok: false };
+      if (input.expectedGid !== undefined && stat.gid !== input.expectedGid)
         return { ok: false };
       if (!input.allowedModes.has(stat.mode & 0o777)) return { ok: false };
       if (stat.size > input.maxBytes) return { ok: false };

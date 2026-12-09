@@ -11,7 +11,7 @@ import {
 } from "agent-cli-kernel";
 import { type CredentialsCli, credentialsCli } from "../commands.ts";
 import {
-  releaseTrustAnchorPath,
+  trustAnchorPathForPlatform,
   type TrustAnchorRefusalReason,
 } from "../policy/trust-anchor.ts";
 import {
@@ -42,6 +42,7 @@ export type TrustAnchorBuildResult =
       readonly ok: false;
       readonly reason: TrustAnchorRefusalReason;
       readonly anchorPath: AbsolutePath;
+      readonly platform?: NodeJS.Platform;
     };
 
 type ResolvedBuildRun = {
@@ -54,13 +55,29 @@ function escapeShellSingleQuoted(value: string): string {
   return value.replaceAll("'", "'\\''");
 }
 
-export function buildLaunchShim(binaryPath: AbsolutePath): string {
+export function buildLaunchShim(
+  binaryPath: AbsolutePath,
+  platform: "darwin" | "linux" = "darwin",
+): string {
   const envBinary = join("/", "usr", "bin", "env");
   const escaped = escapeShellSingleQuoted(binaryPath.value);
-  return `#!/bin/zsh -f\nexec ${envBinary} -i -- '${escaped}' "$@"\n`;
+  switch (platform) {
+    case "darwin": {
+      const zshBinary = join("/", "bin", "zsh");
+      return `#!${zshBinary} -f\nexec ${envBinary} -i -- '${escaped}' "$@"\n`;
+    }
+    case "linux": {
+      const dashBinary = join("/", "usr", "bin", "dash");
+      return `#!${dashBinary}\nexec ${envBinary} -i -- '${escaped}' "$@"\n`;
+    }
+    default: {
+      const unhandled: never = platform;
+      throw new Error(`Unsupported launch shim platform: ${String(unhandled)}`);
+    }
+  }
 }
 
-function isDiscoveryInvocation(argv: readonly string[]): boolean {
+export function checkCliCommand(argv: readonly string[]): boolean {
   if (argv.length === 0) return true;
   for (const token of argv) {
     if (token === "--") return false;
@@ -74,8 +91,8 @@ function isDiscoveryInvocation(argv: readonly string[]): boolean {
   return false;
 }
 
-function buildDiscoveryCli(host: HostSeam): CredentialsCli {
-  const anchorPath = releaseTrustAnchorPath();
+export function buildCliContract(host: HostSeam): CredentialsCli {
+  const anchorPath = trustAnchorPathForPlatform(host.platform);
   return credentialsCli({
     policyPath: anchorPath,
     stateRoot: requireAbsolutePath(dirname(anchorPath.value), "stateRoot"),
@@ -133,24 +150,91 @@ function nonEmptyEnvironmentRefusalContract() {
   });
 }
 
+export function buildBrokerSocketRefusalContract(message: string) {
+  const repair =
+    "repair-custody: verify the Linux credential broker service, socket path, and permissions, then rerun.";
+  const refuse = command({
+    identity: unavailableCommandName,
+    route: ["unavailable"],
+    summary:
+      "Refuse execution when the Linux credential broker cannot be reached or returned an invalid reply.",
+    input: emptyInput,
+    capabilities: {},
+    stations: [
+      station(credentialCauses, {
+        ...stationDefaults,
+        commandIdentity: unavailableCommandName,
+        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+        trigger:
+          "The credential broker socket is unreachable, timed out, disconnected, or returned an invalid frame.",
+        guidance: {
+          next: {
+            kind: "instruction",
+            text: repair,
+          },
+        },
+        repairAction: repair,
+        independentObservable: `${unavailableCommandName}:broker-transport`,
+      }),
+    ],
+    run: (_input, context) =>
+      context.result(
+        {
+          commandIdentity: unavailableCommandName,
+          causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+        },
+        {
+          message: `${message} ${repair}`,
+          data: null,
+          effects: unchangedEffects,
+        },
+      ),
+  });
+
+  return contractFor({
+    cli: credentialsCliName,
+    commands: [refuse],
+    causes: credentialCauses,
+    installedAddons: [],
+  });
+}
+
 function unconfiguredRefusalCopy(
   reason: TrustAnchorRefusalReason,
   trustAnchorPath: AbsolutePath,
+  platform: NodeJS.Platform,
 ): {
   readonly trigger: string;
   readonly message: string;
   readonly repair: string;
 } {
   if (reason === "unsupported-platform") {
-    const repair = "repair-custody: run this release build on macOS.";
+    const repair =
+      "repair-custody: use kind local-macos on macOS or kind broker-client on Linux.";
     return {
       trigger:
-        "The macOS release build was invoked on an unsupported platform.",
-      message: `This credentials release build supports macOS only. ${repair}`,
+        "The release build or trust anchor kind does not match this platform.",
+      message: `This trust anchor kind is unsupported on ${platform}. ${repair}`,
       repair,
     };
   }
   const anchorPath = trustAnchorPath.value;
+  if (platform === "linux") {
+    const repair = `repair-custody: install root-owned ${anchorPath} with kind broker-client and a valid socketPath.`;
+    if (reason === "anchor-unreadable") {
+      return {
+        trigger:
+          "The Linux trust anchor file is missing or failed root-chain custody checks.",
+        message: `Trust anchor at ${anchorPath} is missing or failed root-chain custody checks. ${repair}`,
+        repair,
+      };
+    }
+    return {
+      trigger: "The Linux trust anchor file contains invalid settings.",
+      message: `Trust anchor at ${anchorPath} is invalid. ${repair}`,
+      repair,
+    };
+  }
   const anchorFolder = dirname(anchorPath);
   const anchorPayload = JSON.stringify({
     kind: "local-macos",
@@ -185,11 +269,12 @@ function unconfiguredRefusalCopy(
   };
 }
 
-function unconfiguredRefusalContract(
+export function buildTrustAnchorRefusalContract(
   reason: TrustAnchorRefusalReason,
   trustAnchorPath: AbsolutePath,
+  platform: NodeJS.Platform = "darwin",
 ) {
-  const copy = unconfiguredRefusalCopy(reason, trustAnchorPath);
+  const copy = unconfiguredRefusalCopy(reason, trustAnchorPath, platform);
   const refuse = command({
     identity: unconfiguredCommandName,
     route: ["unconfigured"],
@@ -240,8 +325,8 @@ export function buildTrustAnchorRun(
   build: () => TrustAnchorBuildResult,
   host: HostSeam = buildHostSeam(),
 ): ResolvedBuildRun {
-  if (isDiscoveryInvocation(argv)) {
-    const discovery = buildDiscoveryCli(host);
+  if (checkCliCommand(argv)) {
+    const discovery = buildCliContract(host);
     return {
       contract: discovery.contract,
       setup: discovery.setup,
@@ -251,7 +336,11 @@ export function buildTrustAnchorRun(
   const built = build();
   if (!built.ok) {
     return {
-      contract: unconfiguredRefusalContract(built.reason, built.anchorPath),
+      contract: buildTrustAnchorRefusalContract(
+        built.reason,
+        built.anchorPath,
+        built.platform ?? host.platform,
+      ),
       setup: undefined,
       argv: argv.includes("--json")
         ? ["unconfigured", "--json"]

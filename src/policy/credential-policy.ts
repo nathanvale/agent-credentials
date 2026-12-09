@@ -21,8 +21,10 @@ import type {
 import type { HostSeam } from "../shared/host-seam.ts";
 import {
   type AbsolutePath,
+  checkRecordKeys,
   type PolicyDigest,
   readAbsolutePath,
+  readRecordMap,
   readRuleDigest,
   readRuleMilliseconds,
   readSafeEnvVarName,
@@ -35,13 +37,13 @@ import {
   readHostFile,
   readTokenSecretFile,
 } from "../shared/token-secret-file.ts";
-import { readRootOwnedFile } from "./root-chain.ts";
-import { checkCallerFolderTripwirePath, ruleDigest } from "./rules.ts";
 import {
-  checkRecordKeys,
-  readRecordMap,
-  readSecretScopes,
-} from "./secret-scopes.ts";
+  checkHostFolderPath,
+  readRootOwnedFile,
+  validateRootChain,
+} from "./root-chain.ts";
+import { checkCallerFolderTripwirePath, ruleDigest } from "./rules.ts";
+import { readSecretScopes } from "./secret-scopes.ts";
 
 const rootKeys = new Set(["scopes", "rules"]);
 const stdinDeliveryKeys = new Set(["kind"]);
@@ -59,6 +61,7 @@ const ruleKeys = new Set([
 ]);
 
 const rootChainPolicyModes = new Set([0o400, 0o600, 0o440, 0o640]);
+const linuxBrokerPolicyModes = new Set([0o440]);
 const policyMaxBytes = 256 * 1024;
 
 type PolicyHostOwnership = Pick<
@@ -70,10 +73,12 @@ export type CredentialPolicyReadSettings =
   | {
       readonly policyMode: "direct-live-fixture";
       readonly expectedDigest?: never;
+      readonly expectedPolicyGid?: never;
     }
   | {
-      readonly policyMode?: "root-chain";
+      readonly policyMode?: "root-chain" | "linux-broker";
       readonly expectedDigest?: PolicyDigest;
+      readonly expectedPolicyGid?: number;
     };
 
 function validateDirectLivePolicyFolder(
@@ -139,14 +144,19 @@ function validateTokenFileCustody(
 function validateProgramCustody(
   program: AbsolutePath,
   host: PolicyHostOwnership,
+  policyMode: CredentialPolicyReadSettings["policyMode"],
 ): boolean {
   try {
     const stat = lstatSync(program.value);
     if (!stat.isFile() || stat.isSymbolicLink()) return false;
     const ownerUid = host.ownerUidForPath(program.value, stat.uid);
-    if (ownerUid !== host.uid && ownerUid !== 0) return false;
-    if ((stat.mode & 0o022) !== 0) return false;
+    if ((stat.mode & 0o6022) !== 0) return false;
     if (!checkFilePath(program.value)) return false;
+    if (policyMode === "linux-broker") {
+      if (ownerUid !== 0) return false;
+      return validateRootChain(program, host);
+    }
+    if (ownerUid !== host.uid && ownerUid !== 0) return false;
     const parentStat = lstatSync(dirname(program.value));
     if (!parentStat.isDirectory() || (parentStat.mode & 0o022) !== 0)
       return false;
@@ -159,13 +169,21 @@ function validateProgramCustody(
 function validateWorkingFolderCustody(
   workingFolder: AbsolutePath,
   host: PolicyHostOwnership,
+  policyMode: CredentialPolicyReadSettings["policyMode"],
 ): boolean {
   try {
     const stat = lstatSync(workingFolder.value);
     if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
     const ownerUid = host.ownerUidForPath(workingFolder.value, stat.uid);
-    if (ownerUid !== host.uid || (stat.mode & 0o022) !== 0) return false;
-    return checkFilePath(workingFolder.value);
+    if ((stat.mode & 0o022) !== 0) return false;
+    if (!checkFilePath(workingFolder.value)) return false;
+    if (policyMode === "linux-broker") {
+      if (!checkHostFolderPath(workingFolder.value, host.chainTop.value))
+        return false;
+      if (!validateRootChain(workingFolder, host)) return false;
+      return ownerUid === 0 || ownerUid === host.uid;
+    }
+    return ownerUid === host.uid;
   } catch {
     return false;
   }
@@ -205,6 +223,7 @@ function readSingleRule(
   scopes: ReadonlyMap<string, SecretScopeSettings>,
   adapters: AdapterRegistry,
   host: PolicyHostOwnership,
+  policyMode: CredentialPolicyReadSettings["policyMode"],
 ): AccessRule | undefined {
   const fields = readRecordMap(rawRule);
   if (fields === undefined || !checkRecordKeys(fields, ruleKeys))
@@ -233,8 +252,8 @@ function readSingleRule(
     return undefined;
 
   if (
-    !validateProgramCustody(program, host) ||
-    !validateWorkingFolderCustody(workingFolder, host)
+    !validateProgramCustody(program, host, policyMode) ||
+    !validateWorkingFolderCustody(workingFolder, host, policyMode)
   )
     return undefined;
 
@@ -291,11 +310,18 @@ function readPolicyText(
   const opened = readRootOwnedFile({
     filePath: policyPath,
     host,
-    allowedModes: rootChainPolicyModes,
+    allowedModes:
+      settings?.policyMode === "linux-broker"
+        ? linuxBrokerPolicyModes
+        : rootChainPolicyModes,
     maxBytes: policyMaxBytes,
     ...(settings?.expectedDigest === undefined
       ? {}
       : { expectedDigest: settings.expectedDigest }),
+    ...(settings?.policyMode === "linux-broker" &&
+    settings.expectedPolicyGid !== undefined
+      ? { expectedGid: settings.expectedPolicyGid }
+      : {}),
   });
   return opened.ok ? opened.text : undefined;
 }
@@ -330,7 +356,13 @@ export function readCredentialPolicy(
   const rules: AccessRule[] = [];
   const seenLabels = new Set<string>();
   for (const rawRule of rawRules) {
-    const rule = readSingleRule(rawRule, scopes, adapters, host);
+    const rule = readSingleRule(
+      rawRule,
+      scopes,
+      adapters,
+      host,
+      settings?.policyMode,
+    );
     if (rule === undefined || seenLabels.has(rule.label.value))
       return { ok: false, reason: "policy-rule-invalid" };
     seenLabels.add(rule.label.value);

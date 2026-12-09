@@ -333,3 +333,21 @@ export function readKeychainSecretReference(
     return undefined;
   return Object.freeze({ reference, service, account });
 }
+
+export function checkRecordKeys(
+  fields: ReadonlyMap<string, unknown>,
+  allowed: ReadonlySet<string>,
+): boolean {
+  for (const key of fields.keys()) {
+    if (!allowed.has(key)) return false;
+  }
+  return true;
+}
+
+export function readRecordMap(
+  value: unknown,
+): ReadonlyMap<string, unknown> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return undefined;
+  return new Map(Object.entries(value));
+}
