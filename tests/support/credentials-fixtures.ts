@@ -1,3 +1,4 @@
+import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -8,6 +9,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { testBuild } from "../../src/builds/test.ts";
+import { formatAdapterVerificationRefusal } from "../../src/shared/credential-causes.ts";
 
 type OpCallRecord = {
   readonly argv: readonly string[];
@@ -438,4 +440,22 @@ export function readOpRecords(recordFile: string): readonly OpCallRecord[] {
   const raw = readFileSync(recordFile, "utf8").trim();
   if (raw.length === 0) return [];
   return raw.split("\n").map(parseOpCallRecord);
+}
+
+export function expectAdapterVerificationRefusal(
+  ran: unknown,
+  adapterName: string,
+): void {
+  const expectedMessage = formatAdapterVerificationRefusal(adapterName);
+  expect(ran).toMatchObject({
+    kind: "envelope",
+    exitCode: 3,
+    envelope: {
+      message: expectedMessage,
+      result: { causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE" },
+    },
+  });
+  expect(expectedMessage).toContain(adapterName);
+  expect(expectedMessage).not.toContain("op binary");
+  expect(expectedMessage).not.toContain("op verifier");
 }

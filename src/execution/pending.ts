@@ -96,6 +96,7 @@ export function buildPendingCommand(
   return command({
     identity: pendingCommandName,
     route: ["pending"],
+    group: "Inspect (read-only)",
     summary: "List held and unresolved credential execution cases.",
     input: emptyInput,
     capabilities: { diagnostics: true },

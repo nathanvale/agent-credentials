@@ -1,6 +1,14 @@
 import { expect } from "bun:test";
-import { chmodSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { buildTrustAnchorRun } from "../../src/builds/launch-shim.ts";
 import { testTrustAnchorBuild } from "../../src/builds/test.ts";
@@ -277,6 +285,107 @@ export async function runTrustAnchorFixtureCli(
 
 export function generateInvalidTrustAnchorModes(): readonly number[] {
   return generateInvalidFileModes(new Set([0o444, 0o644]));
+}
+
+export const declaredWorkflowCommands = [
+  "credentials check --json",
+  "credentials check --label <label> --json",
+  "credentials exec --label <label> --program <path> [--arg <value>]... --json",
+  "credentials ssh --label <label> -- <args...>",
+  'GIT_SSH_VARIANT=ssh GIT_SSH_COMMAND="credentials ssh --label <label> --git --" git fetch',
+  "credentials pending --json",
+] as const;
+
+const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
+
+function resolveRelativeImport(fromFile: string, specifier: string): string {
+  const candidate = resolve(dirname(fromFile), specifier);
+  if (existsSync(candidate) && statSync(candidate).isFile()) {
+    return candidate;
+  }
+  const withTs = `${candidate}.ts`;
+  if (existsSync(withTs) && statSync(withTs).isFile()) {
+    return withTs;
+  }
+  const indexTs = join(candidate, "index.ts");
+  if (existsSync(indexTs) && statSync(indexTs).isFile()) {
+    return indexTs;
+  }
+  return candidate;
+}
+
+export function collectReachableFiles(entryFile: string): Set<string> {
+  const visited = new Set<string>();
+  const queue = [resolve(entryFile)];
+  while (queue.length > 0) {
+    const current = queue.pop();
+    if (current === undefined || visited.has(current)) continue;
+    visited.add(current);
+    const source = readFileSync(current, "utf8");
+    for (const scanned of tsTranspiler.scanImports(source)) {
+      if (scanned.path.startsWith(".") && !scanned.path.endsWith(".json")) {
+        queue.push(resolveRelativeImport(current, scanned.path));
+      }
+    }
+  }
+  return visited;
+}
+
+function runCompiledBinary(
+  binaryPath: string,
+  cwd: string,
+  argv: readonly string[],
+): string {
+  const ran = Bun.spawnSync([binaryPath, ...argv], {
+    cwd,
+    env: {},
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 15_000,
+  });
+  expect(ran.exitedDueToTimeout).toBe(false);
+  expect(ran.exitCode).toBe(0);
+  return ran.stdout.toString();
+}
+
+function readJsonRecord(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("Expected a JSON object.");
+  }
+  return Object.fromEntries(Object.entries(value));
+}
+
+export function expectCompiledReleaseMetadata(
+  binaryPath: string,
+  cwd: string,
+  expectedVersion: string,
+): void {
+  const versionText = runCompiledBinary(binaryPath, cwd, ["--version"]);
+  expect(versionText.startsWith(`credentials ${expectedVersion} (`)).toBe(true);
+
+  const versionJson: unknown = JSON.parse(
+    runCompiledBinary(binaryPath, cwd, ["--version", "--json"]),
+  );
+  const versionData = readJsonRecord(
+    readJsonRecord(readJsonRecord(versionJson)["result"])["data"],
+  );
+  expect(versionData["version"]).toBe(expectedVersion);
+
+  const helpJson: unknown = JSON.parse(
+    runCompiledBinary(binaryPath, cwd, ["--help", "--json"]),
+  );
+  const helpData = readJsonRecord(
+    readJsonRecord(readJsonRecord(helpJson)["result"])["data"],
+  );
+  const agentStart = readJsonRecord(helpData["agentStart"]);
+  const rawCommands = agentStart["commands"];
+  expect(Array.isArray(rawCommands)).toBe(true);
+  if (!Array.isArray(rawCommands)) return;
+  expect(rawCommands).toHaveLength(6);
+  const commands = rawCommands.map((entry) =>
+    String(readJsonRecord(entry)["command"]),
+  );
+  expect(commands).toEqual([...declaredWorkflowCommands]);
 }
 
 export function generateInvalidTrustAnchorShapes(

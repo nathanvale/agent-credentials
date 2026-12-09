@@ -48,6 +48,7 @@ export function buildExecCommand(
   return changing({
     identity: execCommandName,
     route: ["exec"],
+    group: "Deliver secrets (external)",
     summary:
       "Run an approved program with a secret from the credential policy.",
     input: {
@@ -164,15 +165,15 @@ export function buildExecCommand(
         commandIdentity: execCommandName,
         causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
         trigger:
-          "The credential adapter, op verifier, token source, or state journal is unavailable.",
+          "The credential adapter, its program check, token source, or state journal is unavailable.",
         guidance: {
           next: {
             kind: "instruction",
-            text: "repair-custody: verify op, the service-account token, and the state folder.",
+            text: "repair-custody: verify the credential adapter, its token source, and the state folder.",
           },
         },
         repairAction:
-          "repair-custody: verify op, the service-account token, and the state folder, then rerun.",
+          "repair-custody: verify the credential adapter, its token source, and the state folder, then rerun.",
         independentObservable: `${execCommandName}:unavailable`,
       }),
       station(credentialCauses, {

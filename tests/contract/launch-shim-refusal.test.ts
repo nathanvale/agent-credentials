@@ -7,7 +7,10 @@ import { buildLaunchShim } from "../../src/builds/launch-shim.ts";
 import { testBuild } from "../../src/builds/test.ts";
 import { matchAccessRule } from "../../src/policy/credential-policy.ts";
 import { requireAbsolutePath } from "../../src/shared/secret-references.ts";
-import { rootChainHostForPolicy } from "../support/credentials-fixtures.ts";
+import {
+  expectAdapterVerificationRefusal,
+  rootChainHostForPolicy,
+} from "../support/credentials-fixtures.ts";
 import {
   compileTestBinary,
   createCheck5Workspace,
@@ -18,6 +21,10 @@ const envBinary = join("/", "usr", "bin", "env");
 const zshBinary = join("/", "bin", "zsh");
 const dashBinary = join("/", "usr", "bin", "dash");
 const bashBinary = join("/", "bin", "bash");
+
+function check5ExecArgv(childPath: string): readonly string[] {
+  return ["exec", "--label", "check5-rule", "--program", childPath, "--json"];
+}
 
 describe("spec check 5 planted faults (1-8; fault 9 in caller-folder-tripwire)", () => {
   test("planted fault 1: binary without --no-compile-autoload-bunfig runs planted bunfig.toml preload", () => {
@@ -348,14 +355,7 @@ await runProcess(contract, setup)(process.argv.slice(2));
       const ran = await runInProcess(
         built.contract,
         built.setup,
-      )([
-        "exec",
-        "--label",
-        "check5-rule",
-        "--program",
-        ws.childPath,
-        "--json",
-      ]);
+      )(check5ExecArgv(ws.childPath));
       expect(ran.kind).toBe("envelope");
       if (ran.kind !== "envelope") return;
       expect(ran.exitCode).not.toBe(0);
@@ -370,16 +370,27 @@ await runProcess(contract, setup)(process.argv.slice(2));
     }
   });
 
-  test("planted fault 8: accept-all op verifier lets unverified fake op pass and execute", async () => {
+  test("planted fault 8: bad verifier refuses with adapter name and accept-all verifier lets unverified fake op execute", async () => {
     const ws = createCheck5Workspace("ac5-fault8-accept-all-");
     try {
-      const built = testBuild({
+      const baseOptions = {
         policyPath: ws.policyPath,
         stateRoot: ws.stateRoot,
         opPath: ws.fakeOpPath,
         opSha256: ws.opSha256,
         ...rootChainHostForPolicy(ws.policyPath),
         callerFolder: () => ws.callerFolder,
+      };
+      const execArgv = check5ExecArgv(ws.childPath);
+      const strict = testBuild(baseOptions);
+      expectAdapterVerificationRefusal(
+        await runInProcess(strict.contract, strict.setup)(execArgv),
+        "service-account",
+      );
+      expect(existsSync(ws.markers.fakeOp)).toBe(false);
+
+      const built = testBuild({
+        ...baseOptions,
         overrideServiceAccountAdapter: () =>
           buildServiceAccountAdapter({
             opPath: requireAbsolutePath(ws.fakeOpPath, "opPath"),
@@ -392,17 +403,7 @@ await runProcess(contract, setup)(process.argv.slice(2));
             },
           }),
       });
-      await runInProcess(
-        built.contract,
-        built.setup,
-      )([
-        "exec",
-        "--label",
-        "check5-rule",
-        "--program",
-        ws.childPath,
-        "--json",
-      ]);
+      await runInProcess(built.contract, built.setup)(execArgv);
       expect(existsSync(ws.markers.fakeOp)).toBe(true);
     } finally {
       rmSync(ws.root, { recursive: true, force: true });

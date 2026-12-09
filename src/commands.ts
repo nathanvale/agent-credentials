@@ -5,6 +5,7 @@ import {
   type RunAddon,
   type RunSetup,
 } from "agent-cli-kernel";
+import { version } from "../package.json" with { type: "json" };
 import { diagnosticsAddon } from "agent-cli-kernel/addons/diagnostics";
 import { programsAddon } from "agent-cli-kernel/addons/programs";
 import { stateAddon } from "agent-cli-kernel/addons/state";
@@ -33,6 +34,48 @@ export type CredentialsCli = {
 };
 
 const shutdownSettleMilliseconds = 500;
+
+const credentialsHelp = {
+  summary:
+    "Deliver policy-approved secrets by label. Use exec for JSON results with withheld stdout, or ssh for raw passthrough streams with stderr refusals.",
+  agentStart: {
+    note: "Probe readiness with check first, then run exec or ssh with an approved secret label. After a timed-out run, inspect pending before retrying. Run <command> --help for the full flag contract.",
+    commands: [
+      {
+        command: "credentials check --json",
+        summary:
+          "Before first use: inspects configured secret scopes and vault readiness.",
+      },
+      {
+        command: "credentials check --label <label> --json",
+        summary:
+          "Before one delivery: confirms that one approved label resolves.",
+      },
+      {
+        command:
+          "credentials exec --label <label> --program <path> [--arg <value>]... --json",
+        summary:
+          "When a rule approves a program: returns the exit status in JSON with stdout withheld.",
+      },
+      {
+        command: "credentials ssh --label <label> -- <args...>",
+        summary:
+          "When a rule approves an SSH host: streams the remote command's output.",
+      },
+      {
+        command:
+          'GIT_SSH_VARIANT=ssh GIT_SSH_COMMAND="credentials ssh --label <label> --git --" git fetch',
+        summary:
+          "When fetching or pushing an approved Git repository: Git appends its SSH arguments after --.",
+      },
+      {
+        command: "credentials pending --json",
+        summary:
+          "After a timeout or held lock: lists active or unresolved cases before retrying.",
+      },
+    ],
+  },
+} as const;
 
 function wrapProgramsAddonForShutdown(
   base: RunAddon<ProgramsCapability>,
@@ -125,6 +168,8 @@ export function credentialsCli(
 
   const contract = contractFor({
     cli: credentialsCliName,
+    version,
+    help: credentialsHelp,
     commands: [check, exec, pending, ssh],
     causes: credentialCauses,
     state: state.descriptor,

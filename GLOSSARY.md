@@ -260,6 +260,6 @@ _Avoid_: migration window, switchover
 
 This repository uses the following terms without redefining them. Each belongs to its upstream glossary:
 
-- **agent-cli-kernel** (`GLOSSARY-MAP.md` and its context glossaries): **Pin**, **Installed kernel**, **Add-on**, **Add-on selection**, **State add-on**, **Journal**, **Case**, **Unresolved case**, **Programs add-on**, **Diagnostics add-on**, **Approval add-on**, **Grant**, **Repair action**, **Kernel station**, **Plain renderer**, and **Shared edge**; and **Command Contract 3** for **Station**, **Cause row**, **Cause code**, **Outcome**, and **Handoff**.
+- **agent-cli-kernel** (`GLOSSARY-MAP.md` and its context glossaries): **Pin**, **Installed kernel**, **Add-on**, **Add-on selection**, **State add-on**, **Journal**, **Case**, **Unresolved case**, **Programs add-on**, **Diagnostics add-on**, **Approval add-on**, **Grant**, **Repair action**, **Kernel station**, **Plain renderer**, **Help group**, **Agent start block**, and **Shared edge**; and **Command Contract 3** for **Station**, **Cause row**, **Cause code**, **Outcome**, and **Handoff**.
 - **agent-repo-template** (`GLOSSARY.md`): **Generated repository**, **Template upgrade**, **Check command**, **Hosted check**, **Gate**, **Lint rule**, **Refusal**, **Repair**, **Negative control**, and **Planted fault**.
 - **codebase-design** (`SKILL.md`): **Module**, **Interface**, **Seam**, and **Adapter**.

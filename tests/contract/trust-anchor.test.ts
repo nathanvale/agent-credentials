@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
+import { version } from "../../package.json" with { type: "json" };
 import { testBuild } from "../../src/builds/test.ts";
 import {
   readTrustAnchor,
@@ -21,6 +22,7 @@ import { rootChainHostForPolicy } from "../support/credentials-fixtures.ts";
 import {
   collectTsFiles,
   createTrustAnchorFixture,
+  expectCompiledReleaseMetadata,
   expectUnconfiguredRefusal,
   expectUnconfiguredRepairJson,
   expectUnconfiguredRepairSequence,
@@ -468,6 +470,7 @@ describe("spec 3 check 1: macOS trust anchor, unconfigured refusal, and neutral 
         expect(help.stdout.toString()).toContain("exec");
         expect(help.stdout.toString()).toContain("pending");
       }
+      expectCompiledReleaseMetadata(binaryPath, fx.root, version);
 
       if (!existsSync(releaseTrustAnchorPath().value)) {
         const check = Bun.spawnSync([binaryPath, "check", "--json"], {

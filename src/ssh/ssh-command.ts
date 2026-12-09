@@ -93,6 +93,7 @@ export function buildSshCommand(
   return changing({
     identity: sshCommandName,
     route: ["ssh"],
+    group: "Deliver secrets (external)",
     summary:
       "Authenticate an approved SSH command through an ephemeral signing socket.",
     stdio: "raw-passthrough",
