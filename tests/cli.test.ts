@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { releaseTrustAnchorPath } from "../src/policy/trust-anchor.ts";
 import { testFolder } from "./support/test-folder.ts";
 
 const cli = join(import.meta.dir, "../src/cli.ts");
@@ -43,22 +44,24 @@ test("credentials discovery and version flags exit 0 unconfigured while check re
       expect(child.exitCode).toBe(0);
     }
 
-    for (const args of [
-      ["check", "--json"],
-      ["pending", "--json"],
-    ]) {
-      const operational = Bun.spawnSync(
-        [process.execPath, "run", cli, ...args],
-        {
-          cwd: elsewhere,
-          stdout: "pipe",
-          stderr: "pipe",
-        },
-      );
-      expect(operational.exitCode).toBe(3);
-      const stdout = operational.stdout.toString();
-      expect(stdout).toContain("credentials.unconfigured");
-      expect(stdout).toContain("DOMAIN_CREDENTIALS_POLICY_INVALID");
+    if (!existsSync(releaseTrustAnchorPath().value)) {
+      for (const args of [
+        ["check", "--json"],
+        ["pending", "--json"],
+      ]) {
+        const operational = Bun.spawnSync(
+          [process.execPath, "run", cli, ...args],
+          {
+            cwd: elsewhere,
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        );
+        expect(operational.exitCode).toBe(3);
+        const stdout = operational.stdout.toString();
+        expect(stdout).toContain("credentials.unconfigured");
+        expect(stdout).toContain("DOMAIN_CREDENTIALS_POLICY_INVALID");
+      }
     }
   } finally {
     rmSync(elsewhere, { recursive: true, force: true });

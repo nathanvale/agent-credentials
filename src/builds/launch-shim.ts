@@ -144,18 +144,34 @@ function unconfiguredRefusalCopy(reason: TrustAnchorRefusalReason): {
   }
   const anchorPath = releaseTrustAnchorPath().value;
   const anchorFolder = dirname(anchorPath);
-  const repair = `repair-custody: create root-owned ${anchorPath} (kind "local-macos") with: sudo mkdir -p ${anchorFolder} && sudo chown root:wheel ${anchorFolder} && sudo chmod 0755 ${anchorFolder} && sudo chown root:wheel ${anchorPath} && sudo chmod 0644 ${anchorPath}`;
+  const anchorPayload = JSON.stringify({
+    kind: "local-macos",
+    policyPath: join(anchorFolder, "policy.json"),
+    stateRoot: join(
+      "/",
+      "Users",
+      "<owner>",
+      ".local",
+      "state",
+      "agent-credentials",
+    ),
+  });
+  const braceFreePayload = anchorPayload
+    .replaceAll("{", "\\173")
+    .replaceAll("}", "\\175");
+  const messageRepair = `repair-custody: create root-owned ${anchorPath} (kind "local-macos") with: sudo mkdir -p ${anchorFolder} && sudo chown root:wheel ${anchorFolder} && sudo chmod 0755 ${anchorFolder} && printf '%s\\n' '${anchorPayload}' | sudo tee ${anchorPath} >/dev/null && sudo chown root:wheel ${anchorPath} && sudo chmod 0644 ${anchorPath}`;
+  const repair = `repair-custody: create root-owned ${anchorPath} (kind "local-macos") with: sudo mkdir -p ${anchorFolder} && sudo chown root:wheel ${anchorFolder} && sudo chmod 0755 ${anchorFolder} && printf '${braceFreePayload}\\n' | sudo tee ${anchorPath} >/dev/null && sudo chown root:wheel ${anchorPath} && sudo chmod 0644 ${anchorPath}`;
   if (reason === "anchor-unreadable") {
     return {
       trigger:
         "The macOS trust anchor file is missing or failed root-chain custody checks.",
-      message: `Trust anchor at ${anchorPath} is missing or failed root-chain custody checks. ${repair}`,
+      message: `Trust anchor at ${anchorPath} is missing or failed root-chain custody checks. ${messageRepair}`,
       repair,
     };
   }
   return {
     trigger: "The macOS trust anchor file contains invalid settings.",
-    message: `Trust anchor at ${anchorPath} is invalid. ${repair}`,
+    message: `Trust anchor at ${anchorPath} is invalid. ${messageRepair}`,
     repair,
   };
 }

@@ -65,6 +65,37 @@ export function expectUnconfiguredRefusal(result: unknown): void {
   });
 }
 
+export function expectUnconfiguredRepairSequence(
+  text: string,
+  anchorPath: string,
+): void {
+  const kindNeedle = '"kind":"local-macos"';
+  const policyPathNeedle = '"policyPath"';
+  const stateRootNeedle = '"stateRoot"';
+  const writeStep = `sudo tee ${anchorPath}`;
+  const chownStep = `sudo chown root:wheel ${anchorPath}`;
+  const chmodStep = `sudo chmod 0644 ${anchorPath}`;
+
+  expect(text).toContain("repair-custody");
+  expect(text).toContain(anchorPath);
+  expect(text).toContain("sudo");
+  expect(text).toContain(kindNeedle);
+  expect(text).toContain(policyPathNeedle);
+  expect(text).toContain(stateRootNeedle);
+  expect(text).toContain(writeStep);
+  expect(text).toContain(chownStep);
+  expect(text).toContain(chmodStep);
+
+  const writeIndex = text.indexOf(writeStep);
+  const chownIndex = text.indexOf(chownStep);
+  const chmodIndex = text.indexOf(chmodStep);
+  expect(text.indexOf(kindNeedle)).toBeLessThan(writeIndex);
+  expect(text.indexOf(policyPathNeedle)).toBeLessThan(writeIndex);
+  expect(text.indexOf(stateRootNeedle)).toBeLessThan(writeIndex);
+  expect(writeIndex).toBeLessThan(chownIndex);
+  expect(chownIndex).toBeLessThan(chmodIndex);
+}
+
 export function makeCombinedRootOwnership(
   chainTop: string,
   targetPaths: readonly string[],
@@ -232,4 +263,51 @@ export async function runTrustAnchorFixtureCli(
 
 export function generateInvalidTrustAnchorModes(): readonly number[] {
   return generateInvalidFileModes(new Set([0o444, 0o644]));
+}
+
+export function generateInvalidTrustAnchorShapes(
+  policyPath: string,
+  stateRoot: string,
+): readonly unknown[] {
+  return [
+    null,
+    [],
+    "local-macos",
+    42,
+    {},
+    {
+      kind: "local-macos",
+      policyPath: "relative/policy.json",
+      stateRoot,
+    },
+    {
+      kind: "local-macos",
+      policyPath,
+      stateRoot: "relative/state",
+    },
+    {
+      kind: "local-macos",
+      policyPath,
+      stateRoot,
+      opPath: "relative/op",
+    },
+    {
+      kind: "local-macos",
+      policyPath,
+      stateRoot,
+      opPath: null,
+    },
+    {
+      kind: "local-macos",
+      policyPath,
+      stateRoot,
+      policySha256: "A".repeat(64),
+    },
+    {
+      kind: "local-macos",
+      policyPath,
+      stateRoot,
+      policySha256: "a".repeat(63),
+    },
+  ];
 }

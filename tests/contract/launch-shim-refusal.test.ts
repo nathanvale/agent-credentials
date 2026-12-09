@@ -111,6 +111,7 @@ describe("spec check 5 planted faults (1-8; fault 9 in caller-folder-tripwire)",
         timeout: 15_000,
         killSignal: "SIGKILL",
       });
+      expect(ran.exitedDueToTimeout).toBe(false);
       expect(ran.exitCode).toBe(0);
       expect(ran.stdout.toString()).toContain("SUCCESS_UNCHANGED");
     } finally {

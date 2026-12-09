@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -21,7 +22,9 @@ import {
   collectTsFiles,
   createTrustAnchorFixture,
   expectUnconfiguredRefusal,
+  expectUnconfiguredRepairSequence,
   generateInvalidTrustAnchorModes,
+  generateInvalidTrustAnchorShapes,
   makeCombinedRootOwnership,
   runTrustAnchorFixtureCli,
   writeTrustAnchorFile,
@@ -104,10 +107,22 @@ describe("spec 3 check 1: macOS trust anchor, unconfigured refusal, and neutral 
       });
       expectUnconfiguredRefusal(jsonRun);
       if (jsonRun.kind === "envelope") {
-        const serialized = JSON.stringify(jsonRun.envelope);
-        expect(serialized).toContain("repair-custody");
-        expect(serialized).toContain(releaseTrustAnchorPath().value);
-        expect(serialized).toContain("sudo");
+        const anchorPath = releaseTrustAnchorPath().value;
+        expectUnconfiguredRepairSequence(jsonRun.envelope.message, anchorPath);
+        expect(jsonRun.envelope.result.repairAction).not.toBeNull();
+        if (jsonRun.envelope.result.repairAction !== null) {
+          expectUnconfiguredRepairSequence(
+            jsonRun.envelope.result.repairAction,
+            anchorPath,
+          );
+        }
+        expect(jsonRun.envelope.result.next?.kind).toBe("instruction");
+        if (jsonRun.envelope.result.next?.kind === "instruction") {
+          expectUnconfiguredRepairSequence(
+            jsonRun.envelope.result.next.text,
+            anchorPath,
+          );
+        }
       }
 
       for (const operationalArgv of [
@@ -136,6 +151,7 @@ describe("spec 3 check 1: macOS trust anchor, unconfigured refusal, and neutral 
         ],
         { cwd: fx.root, stdout: "pipe", stderr: "pipe", timeout: 30_000 },
       );
+      expect(compiled.exitedDueToTimeout).toBe(false);
       expect(compiled.exitCode).toBe(0);
       const plainRun = Bun.spawnSync([plainBinary, "check"], {
         cwd: fx.root,
@@ -144,12 +160,14 @@ describe("spec 3 check 1: macOS trust anchor, unconfigured refusal, and neutral 
         stderr: "pipe",
         timeout: 15_000,
       });
+      expect(plainRun.exitedDueToTimeout).toBe(false);
       expect(plainRun.exitCode).toBe(3);
       const plainText = `${plainRun.stdout.toString()}\n${plainRun.stderr.toString()}`;
       expect(plainText).toContain("DOMAIN_CREDENTIALS_POLICY_INVALID");
-      expect(plainText).toContain("repair-custody");
-      expect(plainText).toContain(releaseTrustAnchorPath().value);
-      expect(plainText).toContain("sudo");
+      expectUnconfiguredRepairSequence(
+        plainText,
+        releaseTrustAnchorPath().value,
+      );
     } finally {
       rmSync(fx.root, { recursive: true, force: true });
     }
@@ -361,47 +379,10 @@ describe("spec 3 check 1: macOS trust anchor, unconfigured refusal, and neutral 
       }
       chmodSync(fx.anchorPath, 0o644);
 
-      const invalidShapes: readonly unknown[] = [
-        null,
-        [],
-        "local-macos",
-        42,
-        {},
-        {
-          kind: "local-macos",
-          policyPath: "relative/policy.json",
-          stateRoot: fx.stateRoot,
-        },
-        {
-          kind: "local-macos",
-          policyPath: fx.policyPath,
-          stateRoot: "relative/state",
-        },
-        {
-          kind: "local-macos",
-          policyPath: fx.policyPath,
-          stateRoot: fx.stateRoot,
-          opPath: "relative/op",
-        },
-        {
-          kind: "local-macos",
-          policyPath: fx.policyPath,
-          stateRoot: fx.stateRoot,
-          opPath: null,
-        },
-        {
-          kind: "local-macos",
-          policyPath: fx.policyPath,
-          stateRoot: fx.stateRoot,
-          policySha256: "A".repeat(64),
-        },
-        {
-          kind: "local-macos",
-          policyPath: fx.policyPath,
-          stateRoot: fx.stateRoot,
-          policySha256: "a".repeat(63),
-        },
-      ];
+      const invalidShapes = generateInvalidTrustAnchorShapes(
+        fx.policyPath,
+        fx.stateRoot,
+      );
       for (const shape of invalidShapes) {
         writeTrustAnchorFile(fx.anchorPath, shape, 0o644);
         const refused = readTrustAnchor(anchorPath, host);
@@ -465,6 +446,7 @@ describe("spec 3 check 1: macOS trust anchor, unconfigured refusal, and neutral 
         ],
         { cwd: fx.root, stdout: "pipe", stderr: "pipe", timeout: 30_000 },
       );
+      expect(compile.exitedDueToTimeout).toBe(false);
       expect(compile.exitCode).toBe(0);
 
       const help = Bun.spawnSync([binaryPath, "--help"], {
@@ -474,23 +456,27 @@ describe("spec 3 check 1: macOS trust anchor, unconfigured refusal, and neutral 
         stderr: "pipe",
         timeout: 15_000,
       });
+      expect(help.exitedDueToTimeout).toBe(false);
       expect(help.exitCode).toBe(0);
       expect(help.stdout.toString()).toContain("check");
       expect(help.stdout.toString()).toContain("exec");
       expect(help.stdout.toString()).toContain("pending");
 
-      const check = Bun.spawnSync([binaryPath, "check", "--json"], {
-        cwd: fx.root,
-        env: {},
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: 15_000,
-      });
-      expect(check.exitCode).toBe(3);
-      expect(check.stdout.toString()).toContain("credentials.unconfigured");
-      expect(check.stdout.toString()).toContain(
-        "DOMAIN_CREDENTIALS_POLICY_INVALID",
-      );
+      if (!existsSync(releaseTrustAnchorPath().value)) {
+        const check = Bun.spawnSync([binaryPath, "check", "--json"], {
+          cwd: fx.root,
+          env: {},
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 15_000,
+        });
+        expect(check.exitedDueToTimeout).toBe(false);
+        expect(check.exitCode).toBe(3);
+        expect(check.stdout.toString()).toContain("credentials.unconfigured");
+        expect(check.stdout.toString()).toContain(
+          "DOMAIN_CREDENTIALS_POLICY_INVALID",
+        );
+      }
     } finally {
       rmSync(fx.root, { recursive: true, force: true });
     }
