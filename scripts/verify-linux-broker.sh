@@ -62,6 +62,10 @@ dump_diagnostics() {
 
 on_err() {
   local rc=$?
+  case "$-" in
+    *e*) ;;
+    *) return 0 ;;
+  esac
   printf 'ERROR: Command failed (exit %s): %s\nRepair: Inspect preserved diagnostics in %s and rerun.\n' "$rc" "$BASH_COMMAND" "${WORK_TMP:-<none>}" >&2
   dump_diagnostics
 }
