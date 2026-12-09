@@ -1,5 +1,11 @@
 import type { KeyObject } from "node:crypto";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  chownSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
@@ -55,6 +61,9 @@ type SshSigningSocketOptions = {
   readonly hostKey: SshHostKey;
   readonly socketRoot?: string;
   readonly socketMode?: number;
+  readonly socketDirMode?: number;
+  readonly knownHostsMode?: number;
+  readonly socketGid?: number;
   readonly signal?: AbortSignal;
   readonly idleTimeoutMs?: number;
   readonly boundTimeoutMs?: number;
@@ -299,6 +308,16 @@ function validateSigningSocketPaths(
   return { socketPath, knownHostsPath };
 }
 
+function grantSocketGroup(
+  targetPath: string,
+  mode: number,
+  currentUid: number,
+  socketGid: number | undefined,
+): void {
+  if (socketGid !== undefined) chownSync(targetPath, currentUid, socketGid);
+  chmodSync(targetPath, mode);
+}
+
 export async function startSshSigningSocket(
   options: SshSigningSocketOptions,
 ): Promise<SshSigningSocket> {
@@ -324,7 +343,6 @@ export async function startSshSigningSocket(
   });
   const timing = readIdleTiming(options);
   const directory = mkdtempSync(join(root, signingSocketFolderName));
-  chmodSync(directory, 0o700);
   const rawSocketPath = join(directory, "s");
   const rawKnownHostsPath = join(directory, "kh");
 
@@ -362,6 +380,12 @@ export async function startSshSigningSocket(
   let socketPath: AbsolutePath;
   let knownHostsPath: AbsolutePath;
   try {
+    grantSocketGroup(
+      directory,
+      options.socketDirMode ?? 0o700,
+      currentUid,
+      options.socketGid,
+    );
     ({ socketPath, knownHostsPath } = validateSigningSocketPaths(
       rawSocketPath,
       rawKnownHostsPath,
@@ -376,9 +400,19 @@ export async function startSshSigningSocket(
       formatSshHostKey(options.host, options.port, options.hostKey),
       { mode: 0o600 },
     );
-    chmodSync(knownHostsPath.value, 0o600);
+    grantSocketGroup(
+      knownHostsPath.value,
+      options.knownHostsMode ?? 0o600,
+      currentUid,
+      options.socketGid,
+    );
     await listenServer(server, socketPath.value);
-    chmodSync(socketPath.value, options.socketMode ?? 0o600);
+    grantSocketGroup(
+      socketPath.value,
+      options.socketMode ?? 0o600,
+      currentUid,
+      options.socketGid,
+    );
     if (options.signal?.aborted) {
       throw new Error("Signing socket startup was aborted.");
     }

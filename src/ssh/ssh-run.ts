@@ -29,10 +29,22 @@ import {
   readSecretLabel,
 } from "../shared/secret-references.ts";
 import { startSshSigningSocket } from "./signing-socket.ts";
+import {
+  buildGitEnvironment,
+  buildGitSshOptions,
+  type SshInvocation,
+} from "./ssh-git.ts";
 import { readSshKey } from "./ssh-key.ts";
+import {
+  mapLaunchRefusal,
+  mapStateRefusal,
+  type SshLaunchRefusal,
+  type SshRunRefusal,
+} from "./ssh-refusal.ts";
 
 const sshOutputLimitBytes = 4_096;
 const sshShutdownMilliseconds = 300;
+const probeProgramPath = join("/", "usr", "bin", "true");
 
 type StateAddonInstance = ReturnType<typeof stateAddon>;
 
@@ -52,24 +64,8 @@ type PreparedSsh =
       readonly message: string;
     };
 
-type SshPreExecFailure =
-  | { readonly kind: "none" }
-  | { readonly kind: "launch-unavailable" }
-  | { readonly kind: "missing" }
-  | { readonly kind: "unavailable" }
-  | { readonly kind: "key-invalid" }
-  | { readonly kind: "socket-unavailable" };
-
 type SshExecutionOutcome =
-  | {
-      readonly kind: "unchanged";
-      readonly causeCode:
-        | "DOMAIN_CREDENTIALS_HELD"
-        | "DOMAIN_CREDENTIALS_UNRESOLVED"
-        | "DOMAIN_CREDENTIALS_MISSING"
-        | "DOMAIN_CREDENTIALS_UNAVAILABLE";
-      readonly message: string;
-    }
+  | SshRunRefusal
   | {
       readonly kind: "completed";
       readonly proof: TransactionProof;
@@ -83,6 +79,7 @@ export function buildSshCommandArgv(
   rule: Pick<SshAccessRule, "host" | "port" | "user">,
   knownHostsPath: AbsolutePath,
   remoteArgs: readonly string[],
+  lockedOptions: readonly string[] = [],
 ): readonly string[] {
   const nullDevice = join("/", "dev", "null");
   const knownHostsOption = /\s/.test(knownHostsPath.value)
@@ -118,6 +115,7 @@ export function buildSshCommandArgv(
     `GlobalKnownHostsFile=${nullDevice}`,
     "-o",
     knownHostsOption,
+    ...lockedOptions,
     "-p",
     String(rule.port.value),
     "--",
@@ -222,36 +220,82 @@ export async function matchSshRule(
   return { ok: true, rule, scopeSettings, adapter };
 }
 
-type SshUnchangedOutcome = Extract<
-  SshExecutionOutcome,
-  { readonly kind: "unchanged" }
->;
+type SshLaunch = {
+  readonly executable: string;
+  readonly args: readonly string[];
+  readonly environment: Readonly<Record<string, string>>;
+  readonly close: () => Promise<void>;
+};
 
-type PreparedSigningSocket =
-  | {
-      readonly ok: true;
-      readonly signingSocket: Awaited<ReturnType<typeof startSshSigningSocket>>;
-    }
-  | {
-      readonly ok: false;
-      readonly failure: SshPreExecFailure;
+type PreparedLaunch =
+  | { readonly ok: true; readonly launch: SshLaunch }
+  | { readonly ok: false; readonly failure: SshLaunchRefusal };
+
+function buildSigningLaunch(
+  settings: BuildSettings,
+  rule: SshAccessRule,
+  invocation: Exclude<SshInvocation, { readonly kind: "probe" }>,
+  signingSocket: Awaited<ReturnType<typeof startSshSigningSocket>>,
+): SshLaunch {
+  const base = {
+    ...buildChildEnvironment(settings.host.userHome),
+    SSH_AUTH_SOCK: signingSocket.socketPath.value,
+  };
+  const close = (): Promise<void> => signingSocket.close();
+  if (invocation.kind === "raw") {
+    return {
+      executable: rule.sshPath.value,
+      args: buildSshCommandArgv(
+        rule,
+        signingSocket.knownHostsPath,
+        invocation.remoteArgs,
+      ),
+      environment: base,
+      close,
     };
+  }
+  return {
+    executable: rule.sshPath.value,
+    args: buildSshCommandArgv(
+      rule,
+      signingSocket.knownHostsPath,
+      [invocation.remoteCommand],
+      buildGitSshOptions(invocation),
+    ),
+    environment: {
+      ...base,
+      ...buildGitEnvironment(invocation, settings.host.environment),
+    },
+    close,
+  };
+}
 
-async function prepareSshSigningSocket(
+async function prepareSshLaunch(
+  settings: BuildSettings,
   prepared: Extract<PreparedSsh, { readonly ok: true }>,
+  invocation: SshInvocation,
   programs: ProgramsCapability,
   signal: AbortSignal,
-): Promise<PreparedSigningSocket> {
-  if (
-    !checkLaunchTarget(
-      prepared.rule.sshPath.value,
-      prepared.rule.workingFolder.value,
-    )
-  ) {
+): Promise<PreparedLaunch> {
+  const { rule } = prepared;
+  const executable =
+    invocation.kind === "probe" ? probeProgramPath : rule.sshPath.value;
+  if (!checkLaunchTarget(executable, rule.workingFolder.value)) {
     return { ok: false, failure: { kind: "launch-unavailable" } };
   }
+  if (invocation.kind === "probe") {
+    return {
+      ok: true,
+      launch: {
+        executable,
+        args: [],
+        environment: buildChildEnvironment(settings.host.userHome),
+        close: () => Promise.resolve(),
+      },
+    };
+  }
   const secretRead = await prepared.adapter.readSecret(
-    prepared.rule.reference,
+    rule.reference,
     prepared.scopeSettings,
     programs,
   );
@@ -265,109 +309,32 @@ async function prepareSshSigningSocket(
   if (!parsedKey.ok) {
     return { ok: false, failure: { kind: "key-invalid" } };
   }
+  let signingSocket: Awaited<ReturnType<typeof startSshSigningSocket>>;
   try {
-    const signingSocket = await startSshSigningSocket({
+    signingSocket = await startSshSigningSocket({
       privateKey: parsedKey.privateKey,
       publicKeyBlob: parsedKey.publicKeyBlob,
-      host: prepared.rule.host,
-      port: prepared.rule.port,
-      user: prepared.rule.user,
-      hostKey: prepared.rule.hostKey,
-      boundTimeoutMs: prepared.rule.timeoutMs.value,
+      host: rule.host,
+      port: rule.port,
+      user: rule.user,
+      hostKey: rule.hostKey,
+      boundTimeoutMs: rule.timeoutMs.value,
       signal,
     });
-    return { ok: true, signingSocket };
   } catch {
     return { ok: false, failure: { kind: "socket-unavailable" } };
   }
-}
-
-function mapTransactionRefusal(
-  outcome: Exclude<
-    Awaited<ReturnType<StateAddonInstance["transaction"]>>,
-    { readonly kind: "ran" }
-  >,
-): SshUnchangedOutcome {
-  if (outcome.kind === "held-lock" || outcome.kind === "busy") {
-    return {
-      kind: "unchanged",
-      causeCode: "DOMAIN_CREDENTIALS_HELD",
-      message:
-        "Another run holds the lock for this SSH run. Repair: wait for the active run to finish or run credentials pending to inspect it.",
-    };
-  }
-  if (outcome.kind === "unresolved-case") {
-    return {
-      kind: "unchanged",
-      causeCode: "DOMAIN_CREDENTIALS_UNRESOLVED",
-      message:
-        "An unresolved case blocks this SSH run. Repair: run credentials pending to inspect the unresolved case before retrying.",
-    };
-  }
   return {
-    kind: "unchanged",
-    causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-    message:
-      "The state journal could not be opened. Repair: verify the state folder permissions and integrity, then rerun.",
+    ok: true,
+    launch: buildSigningLaunch(settings, rule, invocation, signingSocket),
   };
-}
-
-function mapPreExecFailure(failure: SshPreExecFailure): SshUnchangedOutcome {
-  switch (failure.kind) {
-    case "launch-unavailable":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message:
-          "The SSH program or working folder is not launchable. Repair: verify that sshPath is executable and cwd is an accessible directory, then rerun.",
-      };
-    case "missing":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_MISSING",
-        message:
-          "The referenced SSH key secret is missing. Repair: verify that the SSH key secret exists in the configured vault, then rerun.",
-      };
-    case "unavailable":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message:
-          "The credential adapter could not read the SSH key secret. Repair: verify the credential adapter status and vault access, then rerun.",
-      };
-    case "key-invalid":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message:
-          "The SSH private key could not be parsed as Ed25519. Repair: replace the secret with a valid unencrypted Ed25519 private key, then rerun.",
-      };
-    case "socket-unavailable":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message:
-          "The signing socket could not be started. Repair: verify temporary folder permissions and available sockets, then rerun.",
-      };
-    case "none":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message:
-          "The SSH program could not be launched. Repair: verify that sshPath is executable and cwd is an accessible directory, then rerun.",
-      };
-    default: {
-      const unhandled: never = failure;
-      throw new Error(`Unhandled SSH pre-exec failure: ${String(unhandled)}`);
-    }
-  }
 }
 
 export async function runSshRule(
   settings: BuildSettings,
   state: StateAddonInstance,
   prepared: Extract<PreparedSsh, { readonly ok: true }>,
-  remoteArgs: readonly string[],
+  invocation: SshInvocation,
   context: {
     readonly state: StateCapability<"program.exec">;
     readonly programs: ProgramsCapability;
@@ -375,7 +342,7 @@ export async function runSshRule(
   },
 ): Promise<SshExecutionOutcome> {
   const runState: {
-    failure: SshPreExecFailure;
+    failure: SshLaunchRefusal;
     timedOut: boolean;
   } = {
     failure: { kind: "none" },
@@ -397,33 +364,27 @@ export async function runSshRule(
       supersedeUnresolved: true,
     },
     async (transaction) => {
-      const preparedSocket = await prepareSshSigningSocket(
+      const preparedLaunch = await prepareSshLaunch(
+        settings,
         prepared,
+        invocation,
         context.programs,
         context.signal,
       );
-      if (!preparedSocket.ok) {
-        runState.failure = preparedSocket.failure;
+      if (!preparedLaunch.ok) {
+        runState.failure = preparedLaunch.failure;
         return;
       }
+      const { launch } = preparedLaunch;
       try {
-        const lockedArgv = buildSshCommandArgv(
-          prepared.rule,
-          preparedSocket.signingSocket.knownHostsPath,
-          remoteArgs,
-        );
-        const environment = {
-          ...buildChildEnvironment(settings.host.userHome),
-          SSH_AUTH_SOCK: preparedSocket.signingSocket.socketPath.value,
-        };
         await transaction.record(
           "program.exec",
           (recorded) =>
             context.programs.domain(recorded).start({
-              executable: boundary.path(prepared.rule.sshPath.value),
-              args: lockedArgv,
+              executable: boundary.path(launch.executable),
+              args: launch.args,
               workingFolder: boundary.path(prepared.rule.workingFolder.value),
-              environment,
+              environment: launch.environment,
               stdio: "inherit",
               ...(settings.runnerUser === undefined
                 ? {}
@@ -444,16 +405,16 @@ export async function runSshRule(
           },
         );
       } finally {
-        await preparedSocket.signingSocket.close();
+        await launch.close();
       }
     },
   );
 
   if (outcome.kind !== "ran") {
-    return mapTransactionRefusal(outcome);
+    return mapStateRefusal(outcome);
   }
   if (outcome.proof.transactionState === "unchanged") {
-    return mapPreExecFailure(runState.failure);
+    return mapLaunchRefusal(runState.failure);
   }
   if (outcome.proof.transactionState === "completed") {
     return { kind: "completed", proof: outcome.proof };

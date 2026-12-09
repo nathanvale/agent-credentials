@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -435,6 +436,55 @@ describe("credentials ssh signing socket and argv hardening", () => {
       }
     } finally {
       await socket.close();
+    }
+  });
+
+  test("group options give a setgid 2710 folder, 0660 socket, and 0640 known_hosts owned by the socket group, and defaults stay 0700, 0600, 0600", async () => {
+    const goodHost = generateEd25519Pair();
+    const client = generateEd25519Pair();
+    const endpoint = requireSshEndpoint("127.0.0.1", 2222, "agent");
+    const primaryGid = process.getgid?.() ?? 0;
+    const socketGid =
+      process.getgroups?.().find((gid) => gid !== primaryGid) ?? primaryGid;
+    const base = {
+      privateKey: client.privateKey,
+      publicKeyBlob: client.publicKeyBlob,
+      ...endpoint,
+      hostKey: goodHost.hostKey,
+    };
+    const modesOf = (socket: { readonly socketPath: { value: string } }) =>
+      ["", "s", "kh"].map((name) => {
+        const stat = statSync(join(dirname(socket.socketPath.value), name));
+        return { mode: (stat.mode & 0o7777).toString(8), gid: stat.gid };
+      });
+
+    const grouped = await startSshSigningSocket({
+      ...base,
+      socketDirMode: 0o2710,
+      socketMode: 0o660,
+      knownHostsMode: 0o640,
+      socketGid,
+    });
+    try {
+      expect(modesOf(grouped)).toEqual([
+        { mode: "2710", gid: socketGid },
+        { mode: "660", gid: socketGid },
+        { mode: "640", gid: socketGid },
+      ]);
+    } finally {
+      await grouped.close();
+    }
+    expect(existsSync(dirname(grouped.socketPath.value))).toBe(false);
+
+    const defaults = await startSshSigningSocket(base);
+    try {
+      expect(modesOf(defaults).map((entry) => entry.mode)).toEqual([
+        "700",
+        "600",
+        "600",
+      ]);
+    } finally {
+      await defaults.close();
     }
   });
 });

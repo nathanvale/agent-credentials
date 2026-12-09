@@ -10,7 +10,7 @@ import { writeSshPolicyFixture } from "./ssh-loopback-fixtures.ts";
 
 const sshLoopbackRunnerPath = import.meta.path;
 
-export function runSshFixtureSubprocess(options: {
+type SshFixtureRun = {
   readonly configPath: string;
   readonly cwd: string;
   readonly mode?: "process" | "release-cli";
@@ -20,12 +20,16 @@ export function runSshFixtureSubprocess(options: {
     readonly callerFolder: string;
     readonly sshRules: readonly Record<string, unknown>[];
     readonly secrets: Readonly<Record<string, string>>;
+    readonly extraRootPaths?: readonly string[];
+    readonly hostEnvironment?: Readonly<Record<string, string>>;
   };
   readonly argv: readonly string[];
-}): {
-  readonly exitCode: number;
-  readonly stdout: string;
-  readonly stderr: string;
+  readonly readCountPath?: string;
+};
+
+export function writeSshFixtureRun(options: SshFixtureRun): {
+  readonly command: readonly string[];
+  readonly env: Record<string, string | undefined>;
 } {
   const { secrets, ...nonSecretFixture } = options.fixture;
   writeFileSync(
@@ -34,25 +38,65 @@ export function runSshFixtureSubprocess(options: {
       mode: options.mode ?? "process",
       fixture: nonSecretFixture,
       argv: options.argv,
+      ...(options.readCountPath === undefined
+        ? {}
+        : { readCountPath: options.readCountPath }),
     }),
   );
-  const child = Bun.spawnSync(
-    [process.execPath, "run", sshLoopbackRunnerPath, options.configPath],
-    {
-      cwd: options.cwd,
-      stdout: "pipe",
-      stderr: "pipe",
-      env: {
-        ...process.env,
-        SSH_LOOPBACK_TEST_SECRETS: JSON.stringify(secrets),
-      },
+  return {
+    command: [
+      process.execPath,
+      "run",
+      sshLoopbackRunnerPath,
+      options.configPath,
+    ],
+    env: {
+      ...process.env,
+      SSH_LOOPBACK_TEST_SECRETS: JSON.stringify(secrets),
     },
-  );
+  };
+}
+
+export function runSshFixtureSubprocess(options: SshFixtureRun): {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+} {
+  const run = writeSshFixtureRun(options);
+  const child = Bun.spawnSync([...run.command], {
+    cwd: options.cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+    env: run.env,
+  });
   return {
     exitCode: child.exitCode,
     stdout: child.stdout.toString(),
     stderr: child.stderr.toString(),
   };
+}
+
+export async function runSshFixtureProcess(
+  options: SshFixtureRun & { readonly stdin?: Uint8Array },
+): Promise<{
+  readonly exitCode: number;
+  readonly stdout: Buffer;
+  readonly stderr: string;
+}> {
+  const run = writeSshFixtureRun(options);
+  const child = Bun.spawn([...run.command], {
+    cwd: options.cwd,
+    stdin: options.stdin ?? "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    env: run.env,
+  });
+  const [exitCode, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).bytes(),
+    new Response(child.stderr).text(),
+  ]);
+  return { exitCode, stdout: Buffer.from(stdout), stderr };
 }
 
 function readRuleRecords(raw: unknown): Record<string, unknown>[] {
@@ -67,6 +111,7 @@ function readRuleRecords(raw: unknown): Record<string, unknown>[] {
 }
 
 function readStringMap(raw: unknown): Record<string, string> {
+  if (raw === undefined) return {};
   const map = readRecordMap(raw);
   if (map === undefined) throw new Error("Invalid secrets field.");
   const result: Record<string, string> = {};
@@ -80,6 +125,7 @@ function readStringMap(raw: unknown): Record<string, string> {
 }
 
 function readStringList(raw: unknown): string[] {
+  if (raw === undefined) return [];
   if (!Array.isArray(raw)) throw new Error("Invalid argv field.");
   const list: string[] = [];
   for (const item of raw) {
@@ -130,7 +176,10 @@ function parseRunnerPayload(configPath: string) {
     callerFolder: requireStringField(fields, "callerFolder"),
     sshRules: readRuleRecords(fields.get("sshRules")),
     secrets: readSecretsFromEnvironment(),
-    argv: readStringList(config.get("argv")),
+    extraRootPaths: readStringList(fields.get("extraRootPaths")),
+    hostEnvironment: readStringMap(fields.get("hostEnvironment")),
+    argv: [...readStringList(config.get("argv")), ...process.argv.slice(3)],
+    readCountPath: config.get("readCountPath"),
   };
 }
 
@@ -181,7 +230,15 @@ if (import.meta.main) {
       callerFolder: payload.callerFolder,
       sshRules: payload.sshRules,
       secrets: payload.secrets,
+      extraRootPaths: payload.extraRootPaths,
+      hostEnvironment: payload.hostEnvironment,
     });
+    const { readCountPath } = payload;
+    if (typeof readCountPath === "string") {
+      process.on("exit", () => {
+        writeFileSync(readCountPath, String(fixture.readCount()));
+      });
+    }
     await runProcess(fixture.cli.contract, fixture.cli.setup)(payload.argv);
   }
 }

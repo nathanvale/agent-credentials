@@ -1,0 +1,203 @@
+import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { userInfo } from "node:os";
+import { dirname, join } from "node:path";
+import { connectProbe } from "../../scripts/verify-linux-ssh-socket.ts";
+import { waitForFile } from "../support/live-playground-fixtures.ts";
+import { generateEd25519Pair } from "../support/ssh-loopback-fixtures.ts";
+import { testFolder } from "../support/test-folder.ts";
+
+const repositoryRoot = join(import.meta.dir, "..", "..");
+const harnessPath = join(
+  repositoryRoot,
+  "scripts",
+  "verify-linux-ssh-socket.sh",
+);
+const setupPath = join(
+  repositoryRoot,
+  "scripts",
+  "verify-linux-ssh-socket-setup.sh",
+);
+const helperPath = join(
+  repositoryRoot,
+  "scripts",
+  "verify-linux-ssh-socket.ts",
+);
+
+describe("spec 5 check 5: Linux three-UID Signing socket harness", () => {
+  test("verify-linux-ssh-socket.sh passes bash -n, handles its flags, and refuses unknown input with a Repair", () => {
+    const stat = statSync(harnessPath);
+    expect(stat.isFile()).toBe(true);
+    expect((stat.mode & 0o111) !== 0).toBe(true);
+    expect(statSync(helperPath).isFile()).toBe(true);
+
+    for (const shellPath of [harnessPath, setupPath]) {
+      const syntax = spawnSync("bash", ["-n", shellPath], { encoding: "utf8" });
+      expect(syntax.status).toBe(0);
+      expect(syntax.stderr).toBe("");
+    }
+    const setupAlone = spawnSync("bash", [setupPath], { encoding: "utf8" });
+    expect(setupAlone.status).toBe(1);
+    expect(setupAlone.stderr).toContain("Repair:");
+
+    const helpRun = spawnSync(harnessPath, ["--help"], { encoding: "utf8" });
+    expect(helpRun.status).toBe(0);
+    expect(helpRun.stdout).toContain("Usage:");
+    expect(helpRun.stdout).toContain("--image");
+    expect(helpRun.stdout).toContain("--in-container");
+
+    for (const args of [["--bogus-flag"], ["--image", "--in-container"]]) {
+      const refused = spawnSync(harnessPath, args, { encoding: "utf8" });
+      expect(refused.status).toBe(1);
+      expect(refused.stderr).toContain("Repair:");
+    }
+
+    const hostRun = spawnSync(harnessPath, ["--in-container"], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH ?? "" },
+    });
+    expect(hostRun.status).toBe(1);
+    expect(hostRun.stderr).toContain("Not in container");
+  });
+
+  test("the harness and helper hold no personal paths, usernames, 1Password references, or dashes that lint refuses", () => {
+    const combined = [harnessPath, setupPath, helperPath]
+      .map((filePath) => readFileSync(filePath, "utf8"))
+      .join("\n");
+
+    expect(combined).not.toContain(userInfo().username);
+    expect(combined).not.toContain(userInfo().homedir);
+    expect(combined).not.toMatch(/\/Users\/|\/home\/(?!cred-runner)/u);
+    expect(combined).not.toContain("op://");
+    expect(combined).not.toMatch(
+      /(?<![A-Za-z0-9+/_-])[a-z2-7]{26}(?![A-Za-z0-9+/=_-])/u,
+    );
+    expect(combined).not.toMatch(/[–—]/u);
+    expect(combined).not.toContain("BEGIN OPENSSH PRIVATE KEY");
+  });
+
+  test("the harness carries every Check 5 proof, its negative control, and the three-UID mode options", () => {
+    const content = `${readFileSync(harnessPath, "utf8")}\n${readFileSync(setupPath, "utf8")}`;
+    const helper = readFileSync(helperPath, "utf8");
+
+    for (const required of [
+      "#!/usr/bin/env bash",
+      "set -euo pipefail",
+      "VERIFY_LINUX_SSH_IMAGE:-contract3-linux:ubuntu24.04-bun1.4.4",
+      "docker run --rm --user 0:0",
+      "VERIFY_LINUX_SSH_RUN",
+      "openssh-server",
+      'BROKER_ID="2001"',
+      'RUNNER_ID="2002"',
+      'RUNNER_HOME="/home/cred-runner"',
+      "${RUNNER_HOME}/.ssh/config",
+      "ProxyCommand",
+      "HOME=/nonexistent",
+      "poisonMarkerExists=true",
+      "poisonMarkerExists=false",
+      '"${locked_argv[@]:2}"',
+      "Permission denied",
+      "connect=EACCES",
+      "connect=ok",
+      "GATE_OK",
+      "boundRejected",
+      "signCount",
+      "CapEff",
+      "2710 ${BROKER_ID} ${RUNNER_ID}",
+      "660 ${BROKER_ID} ${RUNNER_ID}",
+      "640 ${BROKER_ID} ${RUNNER_ID}",
+      "folderRemoved=true",
+      "Proof 1",
+      "Proof 2",
+      "Proof 3",
+      "Proof 4",
+      "Proof 5",
+      "restrict,command=",
+      "trap 'cleanup_container $?' EXIT",
+    ]) {
+      expect(content).toContain(required);
+    }
+    for (const required of [
+      "socketDirMode: 0o2710",
+      "socketMode: 0o660",
+      "knownHostsMode: 0o640",
+      "socketGid",
+      "buildSshCommandArgv",
+      "startSshSigningSocket",
+    ]) {
+      expect(helper).toContain(required);
+    }
+  });
+
+  test("the helper serves a group-owned Signing socket, answers a connect probe, and on SIGTERM removes its folder and exits 0 by itself", async () => {
+    const root = testFolder("linux-ssh-helper-");
+    const stateFolder = join(root, "state");
+    mkdirSync(stateFolder, { mode: 0o700 });
+    const client = generateEd25519Pair();
+    const privateKeyFile = join(root, "client-key");
+    const hostKeyFile = join(root, "host-key.pub");
+    writeFileSync(privateKeyFile, client.privateKeyPem, { mode: 0o600 });
+    writeFileSync(hostKeyFile, `${generateEd25519Pair().publicKeyOpenSsh}\n`);
+    const serving = Bun.spawn(
+      [
+        process.execPath,
+        helperPath,
+        "serve",
+        stateFolder,
+        dirname(root),
+        privateKeyFile,
+        hostKeyFile,
+        "2222",
+        "cred-runner",
+        String(process.getgid?.() ?? 0),
+      ],
+      { cwd: repositoryRoot, stdout: "pipe", stderr: "pipe" },
+    );
+    try {
+      await waitForFile(stateFolder, "socket", 15_000);
+      const socketPath = readFileSync(join(stateFolder, "socket"), "utf8");
+      const socketFolder = dirname(socketPath);
+      expect((statSync(socketFolder).mode & 0o7777).toString(8)).toBe("2710");
+      expect((statSync(socketPath).mode & 0o777).toString(8)).toBe("660");
+      expect(
+        (statSync(join(socketFolder, "kh")).mode & 0o777).toString(8),
+      ).toBe("640");
+      const lockedArgv = readFileSync(join(stateFolder, "argv"), "utf8").split(
+        "\n",
+      );
+      expect(lockedArgv[0]).toBe("-F");
+      expect(lockedArgv).toContain("cred-runner@127.0.0.1");
+      expect(lockedArgv).toContain("proof");
+
+      const probe = spawnSync(
+        process.execPath,
+        [helperPath, "connect", socketPath],
+        { cwd: repositoryRoot, encoding: "utf8" },
+      );
+      expect(probe.stdout).toBe("connect=ok\n");
+      expect(await connectProbe(socketPath)).toBe("connect=ok");
+      expect(await connectProbe(join(root, "absent"))).toBe("connect=ENOENT");
+
+      serving.kill("SIGTERM");
+      expect(await serving.exited).toBe(0);
+      expect(readFileSync(join(stateFolder, "closed"), "utf8")).toBe(
+        "folderRemoved=true\n",
+      );
+      expect(existsSync(socketFolder)).toBe(false);
+      const output = `${await new Response(serving.stdout).text()}${await new Response(serving.stderr).text()}`;
+      expect(output).toBe("");
+    } finally {
+      serving.kill("SIGKILL");
+      await serving.exited;
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+});

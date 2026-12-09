@@ -331,6 +331,7 @@ export function writeSshPolicyFixture(options: {
   readonly platform?: NodeJS.Platform;
   readonly policyMode?: "root-chain" | "linux-broker";
   readonly extraRootPaths?: readonly string[];
+  readonly hostEnvironment?: Readonly<Record<string, string>>;
   readonly programsAddon?: RunAddon<ProgramsCapability>;
 }): {
   readonly policyPath: ReturnType<typeof requireAbsolutePath>;
@@ -374,7 +375,7 @@ export function writeSshPolicyFixture(options: {
   const host: HostSeam = {
     userHome: requireAbsolutePath(homeDir, "userHome"),
     callerFolder: () => options.callerFolder,
-    environment: {},
+    environment: options.hostEnvironment ?? {},
     uid,
     ownerUidForPath: (targetPath: string, statUid: number): number =>
       rootPaths.has(targetPath) ? 0 : statUid,

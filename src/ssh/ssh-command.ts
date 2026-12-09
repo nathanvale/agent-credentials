@@ -15,6 +15,7 @@ import {
 } from "../shared/credential-causes.ts";
 import type { CredentialPolicySeam } from "../shared/credential-policy.ts";
 import type { BuildSettings } from "../shared/host-seam.ts";
+import { readSshInvocation } from "./ssh-git.ts";
 import { matchSshRule, runSshRule } from "./ssh-run.ts";
 
 const completedCause = "SUCCESS_COMPLETED" satisfies keyof typeof commonCauses;
@@ -112,6 +113,15 @@ export function buildSshCommand(
             choices: null,
             pattern: null,
           },
+        },
+        {
+          name: "--git",
+          aliases: [],
+          summary:
+            "Accept only the arguments git passes to ssh under GIT_SSH_VARIANT=ssh.",
+          required: false,
+          repeatable: false,
+          value: null,
         },
       ],
     },
@@ -230,10 +240,11 @@ export function buildSshCommand(
       }),
     ],
     run: async (input, context) => {
+      const rawLabel = input["--label"];
       const prepared = await matchSshRule(
         settings,
         policySeam,
-        input["--label"],
+        typeof rawLabel === "string" ? rawLabel : "",
         context.programs,
       );
       if (!prepared.ok) {
@@ -246,12 +257,29 @@ export function buildSshCommand(
           },
         );
       }
-      const remoteArgs = extractRemoteArgs(input);
+      const invocationRead = readSshInvocation(
+        input["--git"] === true,
+        extractRemoteArgs(input),
+        prepared.rule,
+      );
+      if (!invocationRead.ok) {
+        return context.result(
+          {
+            commandIdentity: sshCommandName,
+            causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
+          },
+          {
+            message: invocationRead.message,
+            data: null,
+            effects: unchangedEffects,
+          },
+        );
+      }
       const execution = await runSshRule(
         settings,
         state,
         prepared,
-        remoteArgs,
+        invocationRead.invocation,
         context,
       );
       switch (execution.kind) {
