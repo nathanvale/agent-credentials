@@ -22,6 +22,8 @@ const emptyStats = {
   signRejected: 0,
   boundOk: 0,
   boundRejected: 0,
+  mutatingRejected: 0,
+  peerErrors: 0,
 };
 
 async function startFixtureSocket() {
@@ -184,7 +186,16 @@ describe("signing socket request hardening and bounds", () => {
           );
         }
         expect(replies).toEqual(mutating.map(() => [5]));
-        expect(socket.stats()).toEqual(emptyStats);
+        expect(socket.stats()).toEqual({
+          ...emptyStats,
+          mutatingRejected: mutating.length,
+        });
+        const unknownReply = await sendAgentFrame(
+          conn,
+          frameAgentPayload(Buffer.from([24])),
+        );
+        expect(Array.from(unknownReply)).toEqual([5]);
+        expect(socket.stats().mutatingRejected).toBe(mutating.length);
 
         const bindReply = await sendAgentFrame(
           conn,
@@ -214,6 +225,7 @@ describe("signing socket request hardening and bounds", () => {
           ...emptyStats,
           boundOk: 1,
           signCount: 1,
+          mutatingRejected: 2 * mutating.length,
         });
       } finally {
         conn.destroy();
@@ -318,7 +330,7 @@ describe("signing socket request hardening and bounds", () => {
     }
   });
 
-  test("peers that vanish mid-frame or mid-reply leave the socket healthy for the next peer", async () => {
+  test("peers that vanish mid-frame or mid-reply, and a peer whose unread replies fail the write, leave the socket healthy for the next peer", async () => {
     const { client, goodHost, socket } = await startFixtureSocket();
     try {
       const identities = frameAgentPayload(Buffer.from([11]));
@@ -334,6 +346,33 @@ describe("signing socket request hardening and bounds", () => {
         abrupt.destroy();
         await closed;
       }
+
+      const unread = await connectUnixSocket(socket.socketPath.value);
+      const unreadClosed = waitForSocketClose(unread);
+      unread.pause();
+      await new Promise<void>((resolve) => {
+        unread.write(
+          Buffer.concat(Array.from({ length: 1_000 }, () => identities)),
+          () => {
+            resolve();
+          },
+        );
+      });
+      unread.destroy();
+      await unreadClosed;
+      const witness = await connectUnixSocket(socket.socketPath.value);
+      try {
+        for (
+          let roundTrip = 0;
+          roundTrip < 2_000 && socket.stats().peerErrors === 0;
+          roundTrip += 1
+        ) {
+          expectIdentities(await sendAgentFrame(witness, identities));
+        }
+      } finally {
+        witness.destroy();
+      }
+      expect(socket.stats().peerErrors).toBeGreaterThanOrEqual(1);
 
       const next = await connectUnixSocket(socket.socketPath.value);
       try {

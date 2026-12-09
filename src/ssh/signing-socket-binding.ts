@@ -31,6 +31,7 @@ type SigningSocketRequestState = {
   signRejected: number;
   boundOk: number;
   boundRejected: number;
+  mutatingRejected: number;
 };
 
 type SigningSocketRequestContext = {
@@ -229,7 +230,11 @@ export function runSigningSocketRequest(
 ): Buffer {
   const opcode = frame[0];
   const body = frame.subarray(1);
-  if (opcode === undefined || mutatingAgentRequests.has(opcode)) {
+  if (opcode === undefined) {
+    return buildFailureReply();
+  }
+  if (mutatingAgentRequests.has(opcode)) {
+    state.mutatingRejected += 1;
     return buildFailureReply();
   }
   if (opcode === sshAgentRequestIdentities) {

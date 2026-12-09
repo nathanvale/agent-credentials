@@ -24,7 +24,7 @@ import {
   type BrokerSocketSeam,
   startBrokerSocket,
 } from "../broker/broker-socket.ts";
-import { credentialsCli } from "../commands.ts";
+import { type CredentialsCli, credentialsCli } from "../commands.ts";
 import {
   checkHostFolderPath,
   readRootOwnedFile,
@@ -42,6 +42,7 @@ import {
   requireAbsolutePath,
 } from "../shared/secret-references.ts";
 import { checkFilePath } from "../shared/token-secret-file.ts";
+import { checkJsonOption } from "./launch-shim.ts";
 
 type CredentialBrokerSettings = {
   readonly manifestPath: AbsolutePath;
@@ -58,6 +59,14 @@ type CredentialBrokerSeamSettings = CredentialBrokerSettings & {
   readonly dropChildPrivilege?: boolean;
   readonly programsAddon?: RunAddon<ProgramsCapability>;
 };
+
+export async function runBrokerRequest(
+  cli: Pick<CredentialsCli, "contract" | "setup">,
+  argv: readonly string[],
+): Promise<BrokerSocketResult> {
+  const ran = await runInProcess(cli.contract, cli.setup)(argv);
+  return renderBrokerOutput(ran, checkJsonOption(argv));
+}
 
 function brokerManifestPath(): AbsolutePath {
   return requireAbsolutePath(
@@ -238,13 +247,8 @@ export async function startBrokerSeam(
         }),
   });
 
-  const handleRequest = async (
-    request: BrokerRequest,
-  ): Promise<BrokerSocketResult> => {
-    const jsonMode = request.argv.includes("--json");
-    const ran = await runInProcess(cli.contract, cli.setup)(request.argv);
-    return renderBrokerOutput(ran, jsonMode);
-  };
+  const handleRequest = (request: BrokerRequest): Promise<BrokerSocketResult> =>
+    runBrokerRequest(cli, request.argv);
 
   const socketServer = await startBrokerSocket({
     socketPath: manifest.socketPath,

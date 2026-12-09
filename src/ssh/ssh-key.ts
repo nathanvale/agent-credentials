@@ -230,7 +230,7 @@ function matchOpensshPublicKeys(
   );
 }
 
-export function readOpenSshKeyBytes(decoded: Buffer): SshKeyReadResult {
+export function consumeOpenSshKeyBytes(decoded: Buffer): SshKeyReadResult {
   const seed = Buffer.alloc(ed25519RawKeyBytes);
   const pkcs8Der = Buffer.alloc(
     ed25519Pkcs8SeedPrefix.length + ed25519RawKeyBytes,
@@ -267,8 +267,15 @@ function decodeOpensshPem(trimmed: string): Buffer | undefined {
   const body = trimmed
     .slice(opensshPemHeader.length, trimmed.length - opensshPemFooter.length)
     .replace(/\s+/g, "");
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(body)) return undefined;
-  return Buffer.from(body, "base64");
+  if (body.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(body)) {
+    return undefined;
+  }
+  const decoded = Buffer.from(body, "base64");
+  if (decoded.toString("base64") !== body) {
+    decoded.fill(0);
+    return undefined;
+  }
+  return decoded;
 }
 
 export function readSshKey(pem: string): SshKeyReadResult {
@@ -280,7 +287,7 @@ export function readSshKey(pem: string): SshKeyReadResult {
     const decoded = decodeOpensshPem(trimmed);
     return decoded === undefined
       ? refuseSshKey("invalid-key")
-      : readOpenSshKeyBytes(decoded);
+      : consumeOpenSshKeyBytes(decoded);
   }
   if (trimmed.includes(encryptedPkcs8PemHeader)) {
     return refuseSshKey("encrypted-key");

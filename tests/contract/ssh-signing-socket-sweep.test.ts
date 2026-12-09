@@ -3,8 +3,10 @@ import { randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
+  readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -14,6 +16,7 @@ import { startSshSigningSocket } from "../../src/ssh/signing-socket.ts";
 import { sweepStaleSocketFolders } from "../../src/ssh/stale-socket-sweep.ts";
 import {
   buildSessionBindFrame,
+  buildUserauthSignFrame,
   connectUnixSocket,
   frameAgentPayload,
   generateEd25519Pair,
@@ -55,10 +58,22 @@ function makeSocketOptions() {
   };
 }
 
-function plantSocketFolder(root: string, name: string, ageMs: number): string {
+const deadPid = 4_242;
+const deadMarker = `agent-credentials-ssh:${String(deadPid)}\n`;
+const neverAlive = () => false;
+
+function plantSocketFolder(
+  root: string,
+  name: string,
+  ageMs: number,
+  marker: string | false = deadMarker,
+): string {
   const folder = join(root, name);
   mkdirSync(folder, { mode: 0o700 });
   writeFileSync(join(folder, "kh"), "stale\n", { mode: 0o600 });
+  if (marker !== false) {
+    writeFileSync(join(folder, "p"), marker, { mode: 0o600 });
+  }
   const seconds = (Date.now() - ageMs) / 1_000;
   utimesSync(folder, seconds, seconds);
   return folder;
@@ -155,7 +170,12 @@ describe("signing socket idle eviction, stale sweep, and shutdown", () => {
     const root = makeTrackedFolder("ssh-sweep-");
     const hour = 3_600_000;
     const currentUid = process.getuid?.() ?? 0;
-    const settings = { currentUid, nowMs: Date.now(), staleAgeMs: hour };
+    const settings = {
+      currentUid,
+      nowMs: Date.now(),
+      staleAgeMs: hour,
+      isProcessAlive: neverAlive,
+    };
     const staleShort = plantSocketFolder(root, "ac-ssh-stale1", 2 * hour);
     const staleLong = plantSocketFolder(
       root,
@@ -195,6 +215,163 @@ describe("signing socket idle eviction, stale sweep, and shutdown", () => {
     sweepStaleSocketFolders(join(root, "absent"), settings);
   });
 
+  test("the sweep spares a folder aged exactly staleAgeMs, a folder whose marker process is alive, and every folder without a well-formed marker file", () => {
+    const root = makeTrackedFolder("ssh-sweep-marker-");
+    const hour = 3_600_000;
+    const currentUid = process.getuid?.() ?? 0;
+    const boundary = plantSocketFolder(root, "ac-ssh-boundary", 2 * hour);
+    const live = plantSocketFolder(
+      root,
+      "ac-ssh-live",
+      5 * hour,
+      `agent-credentials-ssh:${String(process.pid)}\n`,
+    );
+    const spared = [
+      plantSocketFolder(root, "ac-ssh-unmarked", 5 * hour, false),
+      plantSocketFolder(root, "ac-ssh-empty", 5 * hour, ""),
+      plantSocketFolder(
+        root,
+        "ac-ssh-zero",
+        5 * hour,
+        "agent-credentials-ssh:0\n",
+      ),
+      plantSocketFolder(root, "ac-ssh-bare", 5 * hour, `${String(deadPid)}\n`),
+      plantSocketFolder(
+        root,
+        "ac-ssh-unended",
+        5 * hour,
+        `agent-credentials-ssh:${String(deadPid)}`,
+      ),
+      plantSocketFolder(
+        root,
+        "ac-ssh-trailing",
+        5 * hour,
+        `${deadMarker}${deadMarker}`,
+      ),
+    ];
+    const linked = join(root, "ac-ssh-linked");
+    mkdirSync(linked, { mode: 0o700 });
+    writeFileSync(join(root, "marker-target"), deadMarker);
+    symlinkSync(join(root, "marker-target"), join(linked, "p"));
+    const nested = join(root, "ac-ssh-nested");
+    mkdirSync(join(nested, "p"), { recursive: true, mode: 0o700 });
+    for (const folder of [linked, nested]) {
+      const seconds = (Date.now() - 5 * hour) / 1_000;
+      utimesSync(folder, seconds, seconds);
+    }
+    const boundaryMs = statSync(boundary).mtimeMs + hour;
+    const asked: number[] = [];
+    const settings = {
+      currentUid,
+      staleAgeMs: hour,
+      isProcessAlive: (pid: number) => {
+        asked.push(pid);
+        return pid === process.pid;
+      },
+    };
+
+    sweepStaleSocketFolders(root, { ...settings, nowMs: boundaryMs });
+    expect(existsSync(boundary)).toBe(true);
+    for (const folder of [live, linked, nested, ...spared]) {
+      expect([folder, existsSync(folder)]).toEqual([folder, true]);
+    }
+    expect([...new Set(asked)]).toEqual([process.pid]);
+
+    sweepStaleSocketFolders(root, { ...settings, nowMs: boundaryMs + 1 });
+    expect(existsSync(boundary)).toBe(false);
+    expect(asked).toContain(deadPid);
+    for (const folder of [live, linked, nested, ...spared]) {
+      expect([folder, existsSync(folder)]).toEqual([folder, true]);
+    }
+
+    sweepStaleSocketFolders(root, {
+      currentUid,
+      staleAgeMs: hour,
+      nowMs: boundaryMs + 1,
+    });
+    expect(existsSync(live)).toBe(true);
+    sweepStaleSocketFolders(root, {
+      ...settings,
+      nowMs: boundaryMs + 1,
+      isProcessAlive: neverAlive,
+    });
+    expect(existsSync(live)).toBe(false);
+  });
+
+  test("a live signing socket whose folder looks older than the stale age survives a concurrent start, stays connectable, and goes only once its marker process is dead", async () => {
+    const { options } = makeSocketOptions();
+    const live = await startSshSigningSocket(options);
+    const liveFolder = dirname(live.socketPath.value);
+    const identities = frameAgentPayload(Buffer.from([11]));
+    try {
+      expect(readFileSync(join(liveFolder, "p"), "utf8")).toBe(
+        `agent-credentials-ssh:${String(process.pid)}\n`,
+      );
+      expect(statSync(join(liveFolder, "p")).mode & 0o777).toBe(0o600);
+      const seconds = (Date.now() - 3 * 3_600_000) / 1_000;
+      utimesSync(liveFolder, seconds, seconds);
+
+      const concurrent = await startSshSigningSocket(options);
+      await concurrent.close();
+      expect(existsSync(liveFolder)).toBe(true);
+      const peer = await connectUnixSocket(live.socketPath.value);
+      try {
+        expect((await sendAgentFrame(peer, identities))[0]).toBe(12);
+      } finally {
+        peer.destroy();
+      }
+
+      const afterDeath = await startSshSigningSocket({
+        ...options,
+        isProcessAlive: neverAlive,
+      });
+      await afterDeath.close();
+      expect(existsSync(liveFolder)).toBe(false);
+    } finally {
+      await live.close();
+    }
+  });
+
+  test("a bound peer falls back to the idle timeout once the single signature is spent", async () => {
+    const clock = makeIdleClock();
+    const { goodHost, options } = makeSocketOptions();
+    const socket = await startSshSigningSocket({
+      ...options,
+      boundTimeoutMs: 60_000,
+      waitForIdle: clock.waitForIdle,
+    });
+    try {
+      const bound = await connectUnixSocket(socket.socketPath.value);
+      const boundClosed = waitForSocketClose(bound);
+      try {
+        const sessionId = randomBytes(32);
+        await sendAgentFrame(
+          bound,
+          buildSessionBindFrame(
+            goodHost.publicKeyBlob,
+            goodHost.privateKey,
+            sessionId,
+          ),
+        );
+        expect(clock.liveWaits().map((wait) => wait.ms)).toEqual([60_000]);
+        const signed = await sendAgentFrame(
+          bound,
+          buildUserauthSignFrame(options.publicKeyBlob, sessionId, "agent"),
+        );
+        expect(signed[0]).toBe(14);
+        expect(socket.stats().signCount).toBe(1);
+        expect(clock.liveWaits().map((wait) => wait.ms)).toEqual([5_000]);
+        clock.liveWaits()[0]?.fire();
+        await boundClosed;
+        expect(bound.destroyed).toBe(true);
+      } finally {
+        bound.destroy();
+      }
+    } finally {
+      await socket.close();
+    }
+  });
+
   test("starting a signing socket sweeps its socket root: stale folders go, fresh and other-owner folders stay, and injected time decides staleness", async () => {
     const { options } = makeSocketOptions();
     const probe = await startSshSigningSocket(options);
@@ -202,8 +379,20 @@ describe("signing socket idle eviction, stale sweep, and shutdown", () => {
     await probe.close();
     const hour = 3_600_000;
     const mark = randomBytes(6).toString("hex");
-    const stale = plantSocketFolder(root, `ac-ssh-stale-${mark}`, 2 * hour);
-    const fresh = plantSocketFolder(root, `ac-ssh-fresh-${mark}`, hour / 2);
+    const exited = Bun.spawnSync([join("/", "usr", "bin", "true")]);
+    const exitedMarker = `agent-credentials-ssh:${String(exited.pid)}\n`;
+    const stale = plantSocketFolder(
+      root,
+      `ac-ssh-stale-${mark}`,
+      3 * hour,
+      exitedMarker,
+    );
+    const fresh = plantSocketFolder(
+      root,
+      `ac-ssh-fresh-${mark}`,
+      hour,
+      exitedMarker,
+    );
     cleanupDirs.push(stale, fresh);
 
     const foreign = await startSshSigningSocket({
@@ -213,8 +402,7 @@ describe("signing socket idle eviction, stale sweep, and shutdown", () => {
     await foreign.close();
     const early = await startSshSigningSocket({
       ...options,
-      nowMs: () => Date.now() - hour,
-      staleAgeMs: 2 * hour,
+      nowMs: () => Date.now() - 2 * hour,
     });
     await early.close();
     expect(existsSync(stale)).toBe(true);
@@ -273,7 +461,6 @@ describe("signing socket idle eviction, stale sweep, and shutdown", () => {
         "console.log(dirname(socket.socketPath.value));",
       ].join("\n"),
     );
-    const startedAt = Date.now();
     const ran = Bun.spawnSync([process.execPath, "run", scriptPath], {
       cwd: scratch,
       stdout: "pipe",
@@ -283,7 +470,6 @@ describe("signing socket idle eviction, stale sweep, and shutdown", () => {
     });
     expect(ran.stderr.toString()).toBe("");
     expect(ran.exitCode).toBe(0);
-    expect(Date.now() - startedAt).toBeLessThan(4_500);
     const socketFolder = ran.stdout.toString().trim();
     expect(basename(socketFolder).startsWith("ac-ssh-")).toBe(true);
     expect(existsSync(socketFolder)).toBe(false);

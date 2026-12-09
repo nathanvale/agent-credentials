@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { runBrokerRequest } from "../../src/builds/broker.ts";
 import {
   buildTrustAnchorRun,
   checkJsonOption,
+  checkSshCommand,
 } from "../../src/builds/launch-shim.ts";
 import { readCredentialPolicy } from "../../src/policy/credential-policy.ts";
 import { requireAbsolutePath } from "../../src/shared/secret-references.ts";
@@ -221,12 +223,28 @@ describe("spec 5 check 1: SSH access rule policy, check --label, and --json scan
     const goneFolder = makeFixture();
     rmSync(goneFolder.workDir, { recursive: true, force: true });
     writeFileSync(goneFolder.workDir, "not a folder\n");
-    const goneRan = await goneFolder.run(["check", "--label", "mini-ssh"]);
-    expect(goneRan.kind).toBe("envelope");
+    expect(await causeOf(goneFolder, ["check", "--label", "mini-ssh"])).toBe(
+      "DOMAIN_CREDENTIALS_POLICY_INVALID",
+    );
     expect(goneFolder.readCount()).toBe(0);
   });
 
-  test("checkJsonOption and the refusal routes read --json only before the -- separator", async () => {
+  test("checkSshCommand is true only when the first token that is not an option, before --, is ssh", () => {
+    expect(checkSshCommand(sshAfterSeparator)).toBe(true);
+    expect(checkSshCommand(sshBeforeSeparator)).toBe(true);
+    expect(checkSshCommand(["--json", "ssh", "--label", "mini-ssh"])).toBe(
+      true,
+    );
+    expect(checkSshCommand(["ssh"])).toBe(true);
+    expect(checkSshCommand([])).toBe(false);
+    expect(checkSshCommand(["check", "--label", "ssh"])).toBe(false);
+    expect(checkSshCommand(["exec", "ssh"])).toBe(false);
+    expect(checkSshCommand(["--", "ssh"])).toBe(false);
+    expect(checkSshCommand(["--json", "--", "ssh"])).toBe(false);
+    expect(checkSshCommand(["sshd"])).toBe(false);
+  });
+
+  test("checkJsonOption and the refusal routes read --json only before the -- separator, and every credentials ssh refusal before the spawn writes stderr only", async () => {
     expect(checkJsonOption(sshBeforeSeparator)).toBe(true);
     expect(checkJsonOption(["check", "--json"])).toBe(true);
     expect(checkJsonOption(sshAfterSeparator)).toBe(false);
@@ -255,16 +273,26 @@ describe("spec 5 check 1: SSH access rule policy, check --label, and --json scan
       missingAnchor,
     );
     expect(plainUnconfigured.exitCode).toBe(3);
-    expect(plainUnconfigured.stdout).toContain("repair-custody");
-    expect(isJsonEnvelope(plainUnconfigured.stdout)).toBe(false);
+    expect(plainUnconfigured.stdout).toBe("");
+    expect(plainUnconfigured.stderr).toContain("repair-custody");
+    expect(isJsonEnvelope(plainUnconfigured.stderr)).toBe(false);
     const jsonUnconfigured = await captureReleaseCli(
       sshBeforeSeparator,
       fixture.host,
       missingAnchor,
     );
     expect(jsonUnconfigured.exitCode).toBe(3);
-    expect(isJsonEnvelope(jsonUnconfigured.stdout)).toBe(true);
-    expect(jsonUnconfigured.stdout).toContain("credentials.unconfigured");
+    expect(jsonUnconfigured.stdout).toBe("");
+    expect(isJsonEnvelope(jsonUnconfigured.stderr)).toBe(true);
+    expect(jsonUnconfigured.stderr).toContain("credentials.unconfigured");
+    const otherRoute = await captureReleaseCli(
+      ["check", "--json"],
+      fixture.host,
+      missingAnchor,
+    );
+    expect(otherRoute.exitCode).toBe(3);
+    expect(isJsonEnvelope(otherRoute.stdout)).toBe(true);
+    expect(otherRoute.stderr).toBe("");
 
     const broker = createBrokerTestFixture("ac44-json-scan-");
     cleanupDirs.push(broker.root);
@@ -280,15 +308,17 @@ describe("spec 5 check 1: SSH access rule policy, check --label, and --json scan
       brokerAnchor,
     );
     expect(plainBroker.exitCode).toBe(3);
-    expect(plainBroker.stdout).toContain("repair-custody");
-    expect(isJsonEnvelope(plainBroker.stdout)).toBe(false);
+    expect(plainBroker.stdout).toBe("");
+    expect(plainBroker.stderr).toContain("repair-custody");
+    expect(isJsonEnvelope(plainBroker.stderr)).toBe(false);
     const jsonBroker = await captureReleaseCli(
       sshBeforeSeparator,
       broker.host,
       brokerAnchor,
     );
-    expect(isJsonEnvelope(jsonBroker.stdout)).toBe(true);
-    expect(jsonBroker.stdout).toContain("DOMAIN_CREDENTIALS_UNAVAILABLE");
+    expect(jsonBroker.stdout).toBe("");
+    expect(isJsonEnvelope(jsonBroker.stderr)).toBe(true);
+    expect(jsonBroker.stderr).toContain("DOMAIN_CREDENTIALS_UNAVAILABLE");
 
     const anchored = makeFixture({ trustAnchor: true });
     const anchoredOptions = {
@@ -317,21 +347,51 @@ describe("spec 5 check 1: SSH access rule policy, check --label, and --json scan
       anchoredOptions,
     );
     expect(plainLocal.exitCode).toBe(3);
-    expect(plainLocal.stdout).toContain(
+    expect(plainLocal.stdout).toBe("");
+    expect(plainLocal.stderr).toContain(
       "No SSH access rule approves this label.",
     );
-    expect(isJsonEnvelope(plainLocal.stdout)).toBe(false);
+    expect(isJsonEnvelope(plainLocal.stderr)).toBe(false);
     const jsonLocal = await captureReleaseCli(
       unapprovedBefore,
       anchored.host,
       anchoredOptions,
     );
-    expect(isJsonEnvelope(jsonLocal.stdout)).toBe(true);
-    expect(jsonLocal.stdout).toContain("DOMAIN_CREDENTIALS_UNAPPROVED");
+    expect(jsonLocal.stdout).toBe("");
+    expect(isJsonEnvelope(jsonLocal.stderr)).toBe(true);
+    expect(jsonLocal.stderr).toContain("DOMAIN_CREDENTIALS_UNAPPROVED");
     expect(anchored.readCount()).toBe(0);
   });
 
-  test("a compiled-style start with a non-empty environment emits JSON only when --json precedes --", () => {
+  test("the broker request route renders JSON for credentials ssh only when --json precedes --", async () => {
+    const fixture = makeFixture();
+    const after = await runBrokerRequest(fixture.cli, [
+      "ssh",
+      "--label",
+      "absent-label",
+      "--",
+      "mini-check",
+      "--json",
+    ]);
+    expect(after.exitCode).toBe(3);
+    expect(after.stdout).toContain("No SSH access rule approves this label.");
+    expect(isJsonEnvelope(after.stdout)).toBe(false);
+
+    const before = await runBrokerRequest(fixture.cli, [
+      "ssh",
+      "--json",
+      "--label",
+      "absent-label",
+      "--",
+      "mini-check",
+    ]);
+    expect(before.exitCode).toBe(3);
+    expect(isJsonEnvelope(before.stdout)).toBe(true);
+    expect(before.stdout).toContain("DOMAIN_CREDENTIALS_UNAPPROVED");
+    expect(fixture.readCount()).toBe(0);
+  });
+
+  test("a compiled-style start with a non-empty environment refuses credentials ssh on stderr only, as JSON only when --json precedes --", () => {
     const scratch = testFolder("ssh-json-env-");
     cleanupDirs.push(scratch);
     const scriptPath = join(scratch, "start.ts");
@@ -368,8 +428,14 @@ describe("spec 5 check 1: SSH access rule policy, check --label, and --json scan
 
     const before = start(sshBeforeSeparator);
     expect(before.exitCode).toBe(3);
-    expect(isJsonEnvelope(before.stdout)).toBe(true);
-    expect(before.stdout).toContain("DOMAIN_CREDENTIALS_UNAVAILABLE");
+    expect(before.stdout).toBe("");
+    expect(isJsonEnvelope(before.stderr)).toBe(true);
+    expect(before.stderr).toContain("DOMAIN_CREDENTIALS_UNAVAILABLE");
+
+    const otherRoute = start(["check", "--json"]);
+    expect(otherRoute.exitCode).toBe(3);
+    expect(isJsonEnvelope(otherRoute.stdout)).toBe(true);
+    expect(otherRoute.stdout).toContain("DOMAIN_CREDENTIALS_UNAVAILABLE");
   });
 
   test("the happy path hands --json after -- to the remote command verbatim with one secret read", async () => {

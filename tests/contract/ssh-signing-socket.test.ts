@@ -135,7 +135,7 @@ describe("credentials ssh signing socket and argv hardening", () => {
       expect(readFileSync(socket.knownHostsPath.value, "utf8")).toBe(
         `[127.0.0.1]:2222 ${goodHost.hostKey.value}\n`,
       );
-      expect(readdirSync(socketDir).sort()).toEqual(["kh", "s"]);
+      expect(readdirSync(socketDir).sort()).toEqual(["kh", "p", "s"]);
 
       const conn = await connectUnixSocket(socket.socketPath.value);
       try {
@@ -157,6 +157,8 @@ describe("credentials ssh signing socket and argv hardening", () => {
           signRejected: 1,
           boundOk: 0,
           boundRejected: 0,
+          mutatingRejected: 0,
+          peerErrors: 0,
         });
 
         const rogueBindReply = await sendAgentFrame(

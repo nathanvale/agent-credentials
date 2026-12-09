@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { createPublicKey, randomBytes, sign, verify } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { readSshKey, readOpenSshKeyBytes } from "../../src/ssh/ssh-key.ts";
+import { readSshKey, consumeOpenSshKeyBytes } from "../../src/ssh/ssh-key.ts";
 import { generateEd25519Pair } from "../support/ssh-loopback-fixtures.ts";
 import {
   buildOpensshKeyBytes,
@@ -213,6 +213,14 @@ describe("SSH key parsing for PKCS#8 and OpenSSH Ed25519 PEM", () => {
         buildOpensshKeyBytes(raw, { padding: Buffer.from([1, 2, 3, 4, 5]) }),
       ],
       [
+        "padding of a whole block",
+        "invalid-key",
+        buildOpensshKeyBytes(raw, {
+          comment: "exact",
+          padding: Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]),
+        }),
+      ],
+      [
         "padding junk",
         "invalid-key",
         buildOpensshKeyBytes(raw, {
@@ -257,6 +265,41 @@ describe("SSH key parsing for PKCS#8 and OpenSSH Ed25519 PEM", () => {
       "invalid-key",
       secrets,
     );
+    const validBody = buildOpensshKeyBytes(raw).toString("base64");
+    const wrapBody = (body: string) =>
+      `-----BEGIN OPENSSH PRIVATE KEY-----\n${body}\n-----END OPENSSH PRIVATE KEY-----\n`;
+    const unpaddedBody = validBody.replace(/=+$/, "");
+    const base64Alphabet =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const lastSymbol = unpaddedBody.at(-1) ?? "";
+    const looseBitsBody = [
+      unpaddedBody.slice(0, -1),
+      base64Alphabet[base64Alphabet.indexOf(lastSymbol) + 1],
+      validBody.slice(unpaddedBody.length),
+    ].join("");
+    expect(validBody.endsWith("=")).toBe(true);
+    expect(
+      Buffer.from(looseBitsBody, "base64").equals(buildOpensshKeyBytes(raw)),
+    ).toBe(true);
+    expect(readSshKey(wrapBody(validBody)).ok).toBe(true);
+    expect(
+      readSshKey(
+        wrapOpensshPem(
+          buildOpensshKeyBytes(raw, {
+            comment: "exact",
+            padding: Buffer.alloc(0),
+          }),
+        ),
+      ).ok,
+    ).toBe(true);
+    for (const body of [
+      unpaddedBody,
+      `${validBody}AAAAA`,
+      `${unpaddedBody}A=`,
+      looseBitsBody,
+    ]) {
+      expectRefusalWithoutLeak(wrapBody(body), "invalid-key", secrets);
+    }
     expectRefusalWithoutLeak(
       "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n",
       "encrypted-key",
@@ -271,7 +314,7 @@ describe("SSH key parsing for PKCS#8 and OpenSSH Ed25519 PEM", () => {
   test("every intermediate OpenSSH key buffer handed to the parser is zeroed on success and on refusal", () => {
     const raw = readEd25519RawPair(generateEd25519Pair());
     const accepted = buildOpensshKeyBytes(raw);
-    expect(readOpenSshKeyBytes(accepted).ok).toBe(true);
+    expect(consumeOpenSshKeyBytes(accepted).ok).toBe(true);
     expect(accepted.every((byte) => byte === 0)).toBe(true);
 
     for (const keyBytes of [
@@ -280,7 +323,7 @@ describe("SSH key parsing for PKCS#8 and OpenSSH Ed25519 PEM", () => {
       buildOpensshKeyBytes(raw, { privateTail: randomBytes(32) }),
       buildOpensshKeyBytes({ seed: raw.seed, publicKey: randomBytes(32) }),
     ]) {
-      expect(readOpenSshKeyBytes(keyBytes).ok).toBe(false);
+      expect(consumeOpenSshKeyBytes(keyBytes).ok).toBe(false);
       expect(keyBytes.every((byte) => byte === 0)).toBe(true);
     }
   });
