@@ -36,7 +36,7 @@ export function liveBuild(settings: LiveBuildSettings): CredentialsCli {
     opPath,
     opVerifier,
     userHome: host.userHome,
-    hostUid: host.uid,
+    host,
   });
   const desktopApp = buildDesktopAppAdapter({
     opPath,
@@ -58,6 +58,7 @@ export function liveBuild(settings: LiveBuildSettings): CredentialsCli {
     stateRoot: requireAbsolutePath(settings.stateRoot, "stateRoot"),
     adapters,
     host,
+    policyMode: "direct-live-fixture",
   });
 }
 

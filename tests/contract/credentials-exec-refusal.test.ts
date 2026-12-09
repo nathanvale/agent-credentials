@@ -7,6 +7,7 @@ import {
   makeFixtureId,
   makeFixtureOpReference,
   readOpRecords,
+  rootChainHostForPolicy,
   sha256Hex,
   writeFixtureChild,
   writeOpDouble,
@@ -125,6 +126,7 @@ describe("credentials exec refusal contracts (spec check 2)", () => {
         opPath: opDouble.path,
         opSha256: opDouble.sha256,
         userHome,
+        ...rootChainHostForPolicy(policyPath),
         inMemorySecrets: new Map([
           ["memory://mem-scope/item-b", "secret-never-read"],
         ]),
@@ -331,6 +333,7 @@ describe("credentials exec refusal contracts (spec check 2)", () => {
         opPath: opDouble.path,
         opSha256: opDouble.sha256,
         userHome,
+        ...rootChainHostForPolicy(policyPath),
       });
       for (const argv of mutatedArgInvocations) {
         await assertExecRefusedUnapproved(realBuilt, argv);
@@ -343,6 +346,7 @@ describe("credentials exec refusal contracts (spec check 2)", () => {
         opPath: opDouble.path,
         opSha256: opDouble.sha256,
         userHome,
+        ...rootChainHostForPolicy(policyPath),
         matchAccessRule: (policy, label, program) =>
           policy.rules.find(
             (rule) =>

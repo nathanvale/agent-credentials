@@ -27,6 +27,8 @@ declare const BUILD_OP_SHA256: string | undefined;
 declare const BUILD_SECURITY_PATH: string | undefined;
 declare const BUILD_KEYCHAIN_SECRET_VALUE: string | undefined;
 declare const BUILD_KEYCHAIN_RECORD_FILE: string | undefined;
+declare const BUILD_CHAIN_TOP: string | undefined;
+declare const BUILD_PLATFORM: NodeJS.Platform | undefined;
 
 type TestBuildSettings = {
   readonly policyPath: string;
@@ -36,6 +38,8 @@ type TestBuildSettings = {
   readonly userHome?: string;
   readonly uid?: number;
   readonly ownerUidForPath?: (path: string, statUid: number) => number;
+  readonly chainTop?: string;
+  readonly platform?: NodeJS.Platform;
   readonly callerFolder?: () => string;
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly inMemorySecrets?: ReadonlyMap<string, string>;
@@ -70,6 +74,11 @@ function buildTestHost(settings: TestBuildSettings): HostSeam {
     environment: settings.environment ?? {},
     uid: settings.uid ?? baseHost.uid,
     ownerUidForPath: settings.ownerUidForPath ?? baseHost.ownerUidForPath,
+    chainTop:
+      settings.chainTop === undefined
+        ? baseHost.chainTop
+        : requireAbsolutePath(settings.chainTop, "chainTop"),
+    platform: settings.platform ?? baseHost.platform,
   };
 }
 
@@ -83,7 +92,7 @@ function buildTestAdapters(
     opPath,
     opVerifier,
     userHome: host.userHome,
-    hostUid: host.uid,
+    host,
     ...(settings.serviceAccountHelperTimeoutMs === undefined
       ? {}
       : { helperTimeoutMilliseconds: settings.serviceAccountHelperTimeoutMs }),
@@ -169,19 +178,32 @@ export function testBuild(settings: TestBuildSettings): CredentialsCli {
   );
 }
 
+function buildCompiledPolicyRootOwner(
+  chainTop: string,
+  policyPath: string,
+): (path: string, statUid: number) => number {
+  const prefix = chainTop === "/" ? "/" : `${chainTop}/`;
+  return (path: string, statUid: number): number => {
+    if (path === policyPath || path === chainTop) return 0;
+    if (path.startsWith(prefix) && policyPath.startsWith(`${path}/`)) return 0;
+    return statUid;
+  };
+}
+
 function compiledTestSettings(): TestBuildSettings {
   const host = buildHostSeam();
+  const policyPath =
+    typeof BUILD_POLICY_PATH === "string"
+      ? BUILD_POLICY_PATH
+      : join(
+          host.userHome.value,
+          ".config",
+          "my-agent-dojo",
+          "agent-credentials",
+          "test-policy.json",
+        );
   return {
-    policyPath:
-      typeof BUILD_POLICY_PATH === "string"
-        ? BUILD_POLICY_PATH
-        : join(
-            host.userHome.value,
-            ".config",
-            "my-agent-dojo",
-            "agent-credentials",
-            "test-policy.json",
-          ),
+    policyPath,
     stateRoot:
       typeof BUILD_STATE_ROOT === "string"
         ? BUILD_STATE_ROOT
@@ -199,6 +221,16 @@ function compiledTestSettings(): TestBuildSettings {
     opSha256:
       typeof BUILD_OP_SHA256 === "string" ? BUILD_OP_SHA256 : "0".repeat(64),
     userHome: host.userHome.value,
+    ...(typeof BUILD_CHAIN_TOP === "string"
+      ? {
+          chainTop: BUILD_CHAIN_TOP,
+          ownerUidForPath: buildCompiledPolicyRootOwner(
+            BUILD_CHAIN_TOP,
+            policyPath,
+          ),
+        }
+      : {}),
+    ...(typeof BUILD_PLATFORM === "string" ? { platform: BUILD_PLATFORM } : {}),
     ...(typeof BUILD_SECURITY_PATH === "string"
       ? { securityPath: BUILD_SECURITY_PATH }
       : {}),

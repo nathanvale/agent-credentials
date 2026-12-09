@@ -13,6 +13,7 @@ import { testBuild } from "../../src/builds/test.ts";
 import {
   readOpRecords,
   releaseAdapterNames,
+  rootChainHostForPolicy,
 } from "../support/credentials-fixtures.ts";
 import {
   assertNoSurvivors,
@@ -64,6 +65,7 @@ describe.each(releaseAdapterNames)(
           opPath: heldWs.opPath,
           opSha256: heldWs.opSha256,
           securityPath: heldWs.securityPath,
+          ...rootChainHostForPolicy(heldWs.policyPath),
           readKeychainSecret: () => {
             heldKeychainCalls += 1;
             return Promise.resolve(heldSecretValue);
@@ -280,6 +282,7 @@ describe.each(releaseAdapterNames)(
           opPath: unresWs.opPath,
           opSha256: unresWs.opSha256,
           securityPath: unresWs.securityPath,
+          ...rootChainHostForPolicy(unresWs.policyPath),
           readKeychainSecret: () => {
             unresKeychainCalls += 1;
             return Promise.resolve(unresWs.secretValue);

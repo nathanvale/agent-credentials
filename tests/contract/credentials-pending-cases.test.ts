@@ -5,7 +5,10 @@ import { runInProcess } from "agent-cli-kernel";
 import { stateAddon } from "agent-cli-kernel/addons/state";
 import { testBuild } from "../../src/builds/test.ts";
 import { pendingCommandName } from "../../src/shared/credential-causes.ts";
-import { readOpRecords } from "../support/credentials-fixtures.ts";
+import {
+  readOpRecords,
+  rootChainHostForPolicy,
+} from "../support/credentials-fixtures.ts";
 import { createSkippedJournalExecRunner } from "../support/exec-refusal-fixtures.ts";
 import {
   isProcessAlive,
@@ -54,6 +57,7 @@ describe("credentials pending recovery, _HELD, SIGKILL supersede, and _UNRESOLVE
         opPath: workspace.opPath,
         opSha256: workspace.opSha256,
         userHome: workspace.userHome,
+        ...rootChainHostForPolicy(workspace.policyPath),
         callerFolder: () => callerFolder,
       });
       const run = runInProcess(built.contract, built.setup);
@@ -295,6 +299,7 @@ describe("credentials pending recovery, _HELD, SIGKILL supersede, and _UNRESOLVE
         opPath: join(root, "unused-op"),
         opSha256: "0".repeat(64),
         userHome: workspace.userHome,
+        ...rootChainHostForPolicy(workspace.policyPath),
         callerFolder: () => workspace.callerFolder,
         inMemorySecrets: new Map([[workspace.reference, "secret"]]),
         onInMemoryRead: () => {

@@ -37,7 +37,14 @@ export function credentialsCli(
   });
   const policySeam: CredentialPolicySeam = {
     read: (policyPath) =>
-      readCredentialPolicy(policyPath, settings.adapters, settings.host),
+      readCredentialPolicy(
+        policyPath,
+        settings.adapters,
+        settings.host,
+        settings.policyMode === undefined
+          ? undefined
+          : { policyMode: settings.policyMode },
+      ),
     match: policyOverrides?.match ?? matchAccessRule,
     checkTripwire: policyOverrides?.checkTripwire ?? checkCallerFolderTripwire,
   };

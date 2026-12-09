@@ -1,12 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   type ProgramRequest,
@@ -17,21 +10,26 @@ import {
 import { programsAddon } from "agent-cli-kernel/addons/programs";
 import { buildCodesignVerifier } from "../../src/adapters/one-password-cli.ts";
 import { buildServiceAccountAdapter } from "../../src/adapters/service-account-adapter.ts";
+import { liveBuild } from "../../src/builds/live.ts";
 import { testBuild } from "../../src/builds/test.ts";
+import { buildHostSeam } from "../../src/shared/host-seam.ts";
 import {
   readAbsolutePath,
   readOnePasswordId,
   readOnePasswordSecretReference,
   readSecretScope,
+  requireAbsolutePath,
 } from "../../src/shared/secret-references.ts";
+import { readTokenSecretFile } from "../../src/shared/token-secret-file.ts";
 import {
   makeFixtureId,
   makeFixtureOpReference,
-  sha256Hex,
-  writeFixtureChild,
-  writeOpDouble,
-  writePolicyFile,
+  rootChainHostForPolicy,
 } from "../support/credentials-fixtures.ts";
+import {
+  createCheck4TokenFixture,
+  createCrAndEmptyServiceAccountFixtures,
+} from "../support/root-chain-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
 
 const expectedRequirement =
@@ -180,7 +178,10 @@ describe("service-account adapter contracts", () => {
       opPath,
       opVerifier: () => Promise.resolve({ ok: true }),
       userHome,
-      hostUid: 501,
+      host: {
+        uid: 501,
+        ownerUidForPath: (_path: string, statUid: number): number => statUid,
+      },
     });
     const result = await adapter.readSecret(
       parsedRef.reference,
@@ -236,134 +237,26 @@ describe("service-account adapter contracts", () => {
   test("preserves trailing CR in secret and refuses empty op output without spawning child", async () => {
     const root = testFolder("ac3-cr-empty-");
     try {
-      const userHome = join(root, "home");
-      const workingFolder = join(root, "work");
-      const stateRoot = join(root, "state");
-      mkdirSync(userHome, { recursive: true });
-      mkdirSync(workingFolder, { recursive: true });
-
-      const tokenPath = join(root, "sa-token");
-      writeFileSync(tokenPath, `ops_host_${randomBytes(8).toString("hex")}\n`, {
-        mode: 0o600,
-      });
-
-      const crSecret = "secret-ending-with-cr\r";
-      const crRecord = join(root, "op-cr-record.json");
-      const crOp = writeOpDouble(root, {
-        recordFile: crRecord,
-        secretValue: crSecret,
-      });
-      const crChild = writeFixtureChild(root, {
-        secretSha256: sha256Hex(crSecret),
-        args: [],
-        workingFolder,
-        home: userHome,
-      });
-
-      const crPolicyPath = writePolicyFile(
-        join(root, "policy-cr-dir"),
-        "policy-cr.json",
-        {
-          scopes: {
-            "fixture-scope": {
-              adapter: "service-account",
-              vaultId: makeFixtureId("a"),
-              tokenSource: { kind: "host-secret-file", path: tokenPath },
-            },
-          },
-          rules: [
-            {
-              label: "cr-secret",
-              name: "CR secret",
-              scope: "fixture-scope",
-              reference: makeFixtureOpReference("a", "b", "credential"),
-              program: crChild,
-              args: [],
-              cwd: workingFolder,
-            },
-          ],
-        },
-      );
-
-      const crBuilt = testBuild({
-        policyPath: crPolicyPath,
-        stateRoot,
-        opPath: crOp.path,
-        opSha256: crOp.sha256,
-        userHome,
-      });
+      const fx = createCrAndEmptyServiceAccountFixtures(root);
       const crResult = await runInProcess(
-        crBuilt.contract,
-        crBuilt.setup,
-      )(["exec", "--label", "cr-secret", "--program", crChild, "--json"]);
+        fx.crBuilt.contract,
+        fx.crBuilt.setup,
+      )(["exec", "--label", "cr-secret", "--program", fx.crChild, "--json"]);
       expect(crResult).toMatchObject({
         kind: "envelope",
         exitCode: 0,
         envelope: { result: { causeCode: "SUCCESS_COMPLETED" } },
       });
 
-      const emptyRoot = join(root, "empty-case");
-      mkdirSync(emptyRoot, { recursive: true });
-      const emptyRecord = join(emptyRoot, "op-empty-record.json");
-      const emptyOp = writeOpDouble(emptyRoot, {
-        recordFile: emptyRecord,
-        secretValue: "",
-        mode: "empty",
-      });
-      const childMarker = join(emptyRoot, "child-ran.txt");
-      const markerChild = join(emptyRoot, "marker-child.ts");
-      writeFileSync(
-        markerChild,
-        `#!${process.execPath}
-import { writeFileSync } from "node:fs";
-writeFileSync(${JSON.stringify(childMarker)}, "spawned");
-process.exit(0);
-`,
-        { mode: 0o700 },
-      );
-      chmodSync(markerChild, 0o700);
-
-      const emptyPolicyPath = writePolicyFile(
-        join(emptyRoot, "policy-empty-dir"),
-        "policy-empty.json",
-        {
-          scopes: {
-            "fixture-scope": {
-              adapter: "service-account",
-              vaultId: makeFixtureId("a"),
-              tokenSource: { kind: "host-secret-file", path: tokenPath },
-            },
-          },
-          rules: [
-            {
-              label: "empty-secret",
-              name: "Empty secret",
-              scope: "fixture-scope",
-              reference: makeFixtureOpReference("a", "b", "credential"),
-              program: markerChild,
-              args: [],
-              cwd: workingFolder,
-            },
-          ],
-        },
-      );
-
-      const emptyBuilt = testBuild({
-        policyPath: emptyPolicyPath,
-        stateRoot: join(emptyRoot, "state"),
-        opPath: emptyOp.path,
-        opSha256: emptyOp.sha256,
-        userHome,
-      });
       const emptyResult = await runInProcess(
-        emptyBuilt.contract,
-        emptyBuilt.setup,
+        fx.emptyBuilt.contract,
+        fx.emptyBuilt.setup,
       )([
         "exec",
         "--label",
         "empty-secret",
         "--program",
-        markerChild,
+        fx.markerChild,
         "--json",
       ]);
       expect(emptyResult).toMatchObject({
@@ -373,7 +266,7 @@ process.exit(0);
           result: { causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE" },
         },
       });
-      expect(existsSync(childMarker)).toBe(false);
+      expect(existsSync(fx.childMarker)).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -427,7 +320,10 @@ process.exit(0);
         opPath,
         opVerifier: () => Promise.resolve({ ok: true }),
         userHome,
-        hostUid: 501,
+        host: {
+          uid: 501,
+          ownerUidForPath: (_path: string, statUid: number): number => statUid,
+        },
       });
       const scopeSettings = {
         scope,
@@ -457,6 +353,127 @@ process.exit(0);
         kind: "unavailable",
         reason: "op-scope-not-found",
       });
+    }
+  });
+
+  test("spec 3 check 4: shared readTokenSecretFile accepts host.uid 0400/0600 up to 16 KiB, rejects 16 KiB + 1 and uid 0, and preserves liveBuild direct fixture mode", async () => {
+    const root = testFolder("ac26-token-file-");
+    try {
+      const fx = createCheck4TokenFixture(root);
+      const nonRootUid = 501;
+      const baseHost = buildHostSeam();
+      const userOwnedHost = {
+        uid: nonRootUid,
+        ownerUidForPath: (_path: string, _statUid: number): number =>
+          nonRootUid,
+      };
+      const rootOwnedHost = {
+        uid: nonRootUid,
+        ownerUidForPath: (_path: string, _statUid: number): number => 0,
+      };
+
+      const exact16KiB = "t".repeat(16_384);
+      for (const mode of [0o400, 0o600]) {
+        const tokenPath = join(root, `token-exact-${mode.toString(8)}`);
+        writeFileSync(tokenPath, exact16KiB, { mode });
+        chmodSync(tokenPath, mode);
+        const absToken = requireAbsolutePath(tokenPath, "tokenPath");
+        expect(
+          readTokenSecretFile({ filePath: absToken, host: userOwnedHost }),
+        ).toEqual({ ok: true, token: exact16KiB });
+        expect(
+          readTokenSecretFile({ filePath: absToken, host: rootOwnedHost }),
+        ).toEqual({ ok: false, reason: "file-invalid" });
+        chmodSync(tokenPath, 0o600);
+      }
+
+      const oversizedPath = join(root, "token-oversized");
+      writeFileSync(oversizedPath, "t".repeat(16_385), { mode: 0o600 });
+      chmodSync(oversizedPath, 0o600);
+      expect(
+        readTokenSecretFile({
+          filePath: requireAbsolutePath(oversizedPath, "oversizedPath"),
+          host: userOwnedHost,
+        }),
+      ).toEqual({ ok: false, reason: "file-invalid" });
+
+      const built = testBuild({
+        policyPath: fx.rootPolicyPath,
+        stateRoot: fx.stateRoot,
+        opPath: fx.opDouble.path,
+        opSha256: fx.opDouble.sha256,
+        userHome: fx.userHome,
+        ...rootChainHostForPolicy(fx.rootPolicyPath),
+      });
+      expect(
+        await runInProcess(built.contract, built.setup)(["check", "--json"]),
+      ).toMatchObject({
+        kind: "envelope",
+        exitCode: 0,
+        envelope: {
+          result: {
+            data: { scopes: [{ scope: "fixture-scope", readiness: "ready" }] },
+          },
+        },
+      });
+
+      const plantedRootTokenBuilt = testBuild({
+        policyPath: fx.rootPolicyPath,
+        stateRoot: fx.stateRoot,
+        opPath: fx.opDouble.path,
+        opSha256: fx.opDouble.sha256,
+        userHome: fx.userHome,
+        uid: nonRootUid,
+        ...rootChainHostForPolicy(fx.rootPolicyPath, {
+          overrides: new Map([
+            [fx.validTokenPath, 0],
+            [fx.workingFolder, nonRootUid],
+            [fx.childPath, nonRootUid],
+          ]),
+        }),
+      });
+      expect(
+        await runInProcess(
+          plantedRootTokenBuilt.contract,
+          plantedRootTokenBuilt.setup,
+        )(["check", "--json"]),
+      ).toMatchObject({
+        kind: "envelope",
+        exitCode: 3,
+        envelope: {
+          result: { causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID" },
+        },
+      });
+
+      const liveBuilt = liveBuild({
+        policyPath: fx.directLivePolicyPath,
+        stateRoot: join(root, "live-state"),
+        host: {
+          ...baseHost,
+          userHome: requireAbsolutePath(fx.userHome, "userHome"),
+          callerFolder: () => root,
+          environment: {},
+        },
+      });
+      expect(
+        await runInProcess(
+          liveBuilt.contract,
+          liveBuilt.setup,
+        )(["check", "--json"]),
+      ).toMatchObject({
+        kind: "envelope",
+        exitCode: 0,
+        envelope: {
+          result: {
+            causeCode: "SUCCESS_UNCHANGED",
+            data: {
+              scopes: [{ scope: "keychain-scope", adapter: "keychain" }],
+            },
+          },
+        },
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

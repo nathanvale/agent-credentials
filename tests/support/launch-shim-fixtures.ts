@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   makeFixtureId,
   makeReleaseScopeSettings,
@@ -293,6 +293,7 @@ export function compileTestBinary(options: {
   readonly opPath: string;
   readonly opSha256: string;
   readonly securityPath?: string;
+  readonly chainTop?: string;
   readonly keychainSecretValue?: string;
   readonly keychainRecordFile?: string;
   readonly allowAutoloadBunfig?: boolean;
@@ -314,6 +315,8 @@ export function compileTestBinary(options: {
     `BUILD_OP_PATH=${JSON.stringify(options.opPath)}`,
     "--define",
     `BUILD_OP_SHA256=${JSON.stringify(options.opSha256)}`,
+    "--define",
+    `BUILD_CHAIN_TOP=${JSON.stringify(options.chainTop ?? dirname(options.policyPath))}`,
   );
   if (options.securityPath !== undefined) {
     args.push(

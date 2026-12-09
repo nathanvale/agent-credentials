@@ -15,7 +15,10 @@ import {
   readMilliseconds,
   readSecretScope,
 } from "../../src/shared/secret-references.ts";
-import { sha256Hex } from "../support/credentials-fixtures.ts";
+import {
+  rootChainHostForPolicy,
+  sha256Hex,
+} from "../support/credentials-fixtures.ts";
 import {
   assertSecurityCheckReferenceRecord,
   assertSecurityCheckScopeRecord,
@@ -115,6 +118,7 @@ describe("spec 2 check 3: keychain adapter core contracts", () => {
         opPath: join("/", "bin", "false"),
         opSha256: "0".repeat(64),
         securityPath: ws.securityDouble.path,
+        ...rootChainHostForPolicy(ws.policyPath),
         readKeychainSecret: ({ service, account }) => {
           secretCalls.push({ service: service.value, account: account.value });
           return Promise.resolve(ws.secretValue);
@@ -233,6 +237,7 @@ describe("spec 2 check 3: keychain adapter core contracts", () => {
         opPath: join("/", "bin", "false"),
         opSha256: "0".repeat(64),
         securityPath: emptyScopeWs.securityDouble.path,
+        ...rootChainHostForPolicy(emptyScopeWs.policyPath),
         readKeychainSecret: ({ service, account }) => {
           emptyScopeCalls.push({
             service: service.value,
@@ -334,6 +339,7 @@ describe("spec 2 check 3: keychain adapter core contracts", () => {
         opPath: join("/", "bin", "false"),
         opSha256: "0".repeat(64),
         securityPath: errWs.securityDouble.path,
+        ...rootChainHostForPolicy(errWs.policyPath),
         readKeychainSecret: () => Promise.reject(interactionError),
         userHome: errWs.userHome,
         callerFolder: () => errWs.callerFolder,
@@ -416,6 +422,7 @@ describe("spec 2 check 3: keychain adapter core contracts", () => {
         opPath: join("/", "bin", "false"),
         opSha256: "0".repeat(64),
         securityPath: stallWs.securityDouble.path,
+        ...rootChainHostForPolicy(stallWs.policyPath),
         readKeychainSecret: () =>
           new Promise<string | null>((_resolve, reject) => {
             const late = setTimeout(() => {

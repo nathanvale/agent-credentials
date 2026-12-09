@@ -1,11 +1,3 @@
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  openSync,
-  readFileSync,
-  realpathSync,
-} from "node:fs";
 import { join } from "node:path";
 import { boundary, type ProgramsCapability } from "agent-cli-kernel";
 import type {
@@ -18,12 +10,13 @@ import type {
   SecretScopeSettings,
   TokenSource,
 } from "../shared/credential-adapter.ts";
-import { buildChildEnvironment } from "../shared/host-seam.ts";
+import { buildChildEnvironment, type HostSeam } from "../shared/host-seam.ts";
 import type {
   AbsolutePath,
   Milliseconds,
   SecretReference,
 } from "../shared/secret-references.ts";
+import { readTokenSecretFile } from "../shared/token-secret-file.ts";
 import {
   type OpRunCheck,
   readOnePasswordScopeReference,
@@ -47,30 +40,14 @@ function opEnvironment(
 
 function readTokenFile(
   path: AbsolutePath,
-  hostUid: number,
+  host: Pick<HostSeam, "uid" | "ownerUidForPath">,
 ): string | undefined {
-  try {
-    if (realpathSync.native(path.value) !== path.value) return undefined;
-    const fd = openSync(
-      path.value,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
-    try {
-      const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.uid !== hostUid) return undefined;
-      const mode = stat.mode & 0o777;
-      if (mode !== 0o600 && mode !== 0o400) return undefined;
-      const raw = new TextDecoder("utf-8", { fatal: true }).decode(
-        readFileSync(fd),
-      );
-      const trimmed = raw.replace(/\r?\n$/, "");
-      return trimmed.length > 0 ? trimmed : undefined;
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    return undefined;
-  }
+  const result = readTokenSecretFile({
+    filePath: path,
+    host,
+    maxBytes: tokenOutputLimitBytes,
+  });
+  return result.ok ? result.token : undefined;
 }
 
 async function readKeychainToken(input: {
@@ -115,14 +92,14 @@ async function readKeychainToken(input: {
 async function readToken(input: {
   readonly tokenSource: TokenSource;
   readonly userHome: AbsolutePath;
-  readonly hostUid: number;
+  readonly host: Pick<HostSeam, "uid" | "ownerUidForPath">;
   readonly programs: ProgramsCapability;
   readonly timeoutMilliseconds: number;
   readonly shutdownMilliseconds: number;
 }): Promise<string | undefined> {
   switch (input.tokenSource.kind) {
     case "host-secret-file":
-      return readTokenFile(input.tokenSource.path, input.hostUid);
+      return readTokenFile(input.tokenSource.path, input.host);
     case "macos-keychain":
       return await readKeychainToken({
         service: input.tokenSource.service,
@@ -170,7 +147,7 @@ export function buildServiceAccountAdapter(settings: {
   readonly opPath: AbsolutePath;
   readonly opVerifier: OpVerifier;
   readonly userHome: AbsolutePath;
-  readonly hostUid: number;
+  readonly host: Pick<HostSeam, "uid" | "ownerUidForPath">;
   readonly helperTimeoutMilliseconds?: Milliseconds;
   readonly now?: () => number;
 }): Extract<CredentialAdapter, { readonly reportsMissingOnCheck: true }> {
@@ -188,7 +165,7 @@ export function buildServiceAccountAdapter(settings: {
     const token = await readToken({
       tokenSource: scopeSettings.tokenSource,
       userHome: settings.userHome,
-      hostUid: settings.hostUid,
+      host: settings.host,
       programs,
       timeoutMilliseconds: timing.timeoutMilliseconds,
       shutdownMilliseconds: timing.shutdownMilliseconds,

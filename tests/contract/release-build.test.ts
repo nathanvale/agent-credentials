@@ -14,8 +14,14 @@ import { buildLaunchShim } from "../../src/builds/launch-shim.ts";
 import { liveBuild } from "../../src/builds/live.ts";
 import { releaseBuild, releaseBuildPaths } from "../../src/builds/release.ts";
 import { buildHostSeam, type HostSeam } from "../../src/shared/host-seam.ts";
-import { readAbsolutePath } from "../../src/shared/secret-references.ts";
-import { writePolicyFile } from "../support/credentials-fixtures.ts";
+import {
+  readAbsolutePath,
+  requireAbsolutePath,
+} from "../../src/shared/secret-references.ts";
+import {
+  rootChainHostForPolicy,
+  writePolicyFile,
+} from "../support/credentials-fixtures.ts";
 import {
   makeFixtureKeychainReference,
   makeRandomFixtureKeychainAccount,
@@ -219,19 +225,32 @@ describe("release build isolation and compiled binary guards", () => {
             },
           ],
         },
+        { folderMode: 0o700 },
       );
       expect(policyPath).toBe(paths.policyPath.value);
 
       const baseHost = buildHostSeam();
-      const host: HostSeam = {
+      const rootChain = rootChainHostForPolicy(policyPath);
+      const releaseHost: HostSeam = {
+        userHome: userHomePath,
+        callerFolder: () => callerFolder,
+        environment: {},
+        uid: baseHost.uid,
+        ownerUidForPath: rootChain.ownerUidForPath,
+        chainTop: requireAbsolutePath(rootChain.chainTop, "chainTop"),
+        platform: baseHost.platform,
+      };
+      const liveHost: HostSeam = {
         userHome: userHomePath,
         callerFolder: () => callerFolder,
         environment: {},
         uid: baseHost.uid,
         ownerUidForPath: baseHost.ownerUidForPath,
+        chainTop: baseHost.chainTop,
+        platform: baseHost.platform,
       };
 
-      const release = releaseBuild(host);
+      const release = releaseBuild(releaseHost);
       const releaseResult = await runInProcess(
         release.contract,
         release.setup,
@@ -257,7 +276,7 @@ describe("release build isolation and compiled binary guards", () => {
       const live = liveBuild({
         policyPath,
         stateRoot: liveStateRoot,
-        host,
+        host: liveHost,
       });
       const liveResult = await runInProcess(
         live.contract,

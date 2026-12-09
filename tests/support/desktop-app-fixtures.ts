@@ -16,6 +16,7 @@ import {
   makeReleaseSecretReference,
   type ReleaseAdapterName,
   type readOpRecords,
+  rootChainHostForPolicy,
   sha256Hex,
   writeFixtureChild,
   writeOpDouble,
@@ -236,7 +237,10 @@ export function readAdapterReportsMissingOnCheck(
     opPath,
     opVerifier: noopVerifier,
     userHome,
-    hostUid: 501,
+    host: {
+      uid: 501,
+      ownerUidForPath: (_path: string, statUid: number): number => statUid,
+    },
   }).reportsMissingOnCheck;
 }
 
@@ -419,6 +423,7 @@ export function createReleaseSuiteWorkspace(
     readKeychainSecret,
     userHome,
     callerFolder: () => callerFolder,
+    ...rootChainHostForPolicy(policyPath),
   });
 
   return {

@@ -60,7 +60,7 @@ export function releaseBuild(host: HostSeam = buildHostSeam()): CredentialsCli {
     opPath: paths.opPath,
     opVerifier,
     userHome: host.userHome,
-    hostUid: host.uid,
+    host,
   });
   const desktopApp = buildDesktopAppAdapter({
     opPath: paths.opPath,

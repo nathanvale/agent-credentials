@@ -19,6 +19,7 @@ import {
 import type { CredentialPolicySeam } from "../../src/shared/credential-policy.ts";
 import { buildHostSeam } from "../../src/shared/host-seam.ts";
 import { requireAbsolutePath } from "../../src/shared/secret-references.ts";
+import { rootChainHostForPolicy } from "./credentials-fixtures.ts";
 
 type TransactionRefusalFixture =
   | { readonly kind: "busy" }
@@ -42,11 +43,14 @@ function createInMemoryExecWiring(options: InMemoryExecOptions) {
     options.onRead,
   );
   const baseHost = buildHostSeam();
+  const rootChain = rootChainHostForPolicy(options.policyPath);
   const host = {
     ...baseHost,
     userHome: requireAbsolutePath(options.userHome, "userHome"),
     callerFolder: () => options.callerFolder,
     environment: {},
+    chainTop: requireAbsolutePath(rootChain.chainTop, "chainTop"),
+    ownerUidForPath: rootChain.ownerUidForPath,
   };
   const adapters = new Map([[inMemory.name, inMemory]]);
   const policySeam: CredentialPolicySeam = {

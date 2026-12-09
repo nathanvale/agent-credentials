@@ -10,10 +10,12 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { boundary, runInProcess } from "agent-cli-kernel";
 import { buildCodesignVerifier } from "../../src/adapters/one-password-cli.ts";
-import { testBuild } from "../../src/builds/test.ts";
 import { buildChildEnvironment } from "../../src/shared/host-seam.ts";
 import { readAbsolutePath } from "../../src/shared/secret-references.ts";
-import { sha256Hex } from "../support/credentials-fixtures.ts";
+import {
+  sha256Hex,
+  testBuildWithRootChain,
+} from "../support/credentials-fixtures.ts";
 import {
   compileLiveBuildWithShim,
   createThrowawayPlaygroundItem,
@@ -417,16 +419,14 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
           { mode: 0o600 },
         );
         chmodSync(policyPath, 0o600);
-
         const homePath = readAbsolutePath(userHome);
         const opPath = readAbsolutePath(homebrewOpExecutable);
         expect(homePath).toBeDefined();
         expect(opPath).toBeDefined();
         if (homePath === undefined || opPath === undefined) return;
         const codesignVerifier = buildCodesignVerifier();
-
         let plantedItemGetRan = false;
-        const plantedBuilt = testBuild({
+        const plantedBuilt = testBuildWithRootChain({
           policyPath,
           stateRoot,
           opPath: homebrewOpExecutable,

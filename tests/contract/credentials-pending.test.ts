@@ -23,6 +23,7 @@ import {
   independentRuleDigestOracle,
   makeFixtureId,
   makeFixtureOpReference,
+  rootChainHostForPolicy,
   sha256Hex,
   writeFixtureChild,
   writeOpDouble,
@@ -73,6 +74,7 @@ describe("credentials pending, journal, discovery, and design contract", () => {
         opPath: join(root, "unused-op"),
         opSha256: "0".repeat(64),
         userHome,
+        ...rootChainHostForPolicy(policyPath),
         inMemorySecrets: new Map([["memory://mem-scope/audit", secretValue]]),
       });
 
@@ -149,6 +151,7 @@ describe("credentials pending, journal, discovery, and design contract", () => {
         opPath: join(root, "unused-op"),
         opSha256: "0".repeat(64),
         userHome,
+        ...rootChainHostForPolicy(policyPath),
         inMemorySecrets: new Map([["memory://mem-scope/audit", secretValue]]),
         onInMemoryRead: () => {
           readCalls += 1;
@@ -333,6 +336,7 @@ describe("credentials pending, journal, discovery, and design contract", () => {
         opPath: opDouble.path,
         opSha256: "f".repeat(64),
         userHome,
+        ...rootChainHostForPolicy(policyPath),
       });
       const refused = await runInProcess(
         badVerifierBuilt.contract,

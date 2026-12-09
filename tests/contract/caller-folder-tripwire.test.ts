@@ -13,6 +13,7 @@ import {
   makeFixtureId,
   makeFixtureOpReference,
   readOpRecords,
+  rootChainHostForPolicy,
   sha256Hex,
   writeFixtureChild,
   writeOpDouble,
@@ -107,6 +108,7 @@ async function execFromCallerFolder(
     opPath: harness.opPath,
     opSha256: harness.opSha256,
     userHome: harness.userHome,
+    ...rootChainHostForPolicy(harness.policyPath),
     callerFolder: () => callerFolder,
     ...(extra?.checkTripwire === undefined
       ? {}
@@ -305,6 +307,7 @@ describe("caller folder tripwire", () => {
         opPath: harness.opPath,
         opSha256: harness.opSha256,
         userHome: harness.userHome,
+        ...rootChainHostForPolicy(harness.policyPath),
         callerFolder: () => {
           const error: NodeJS.ErrnoException = new Error(
             "ENOENT: no such file or directory, uv_cwd",

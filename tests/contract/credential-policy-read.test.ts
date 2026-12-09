@@ -14,6 +14,7 @@ import {
   makeFixtureId,
   makeFixtureOpReference,
   readOpRecords,
+  rootChainHostForPolicy,
   sha256Hex,
   writeFixtureChild,
   writeOpDouble,
@@ -183,6 +184,7 @@ describe("credential policy and token file FIFO and fatal UTF-8 contracts", () =
         opPath: fx.opDouble.path,
         opSha256: fx.opDouble.sha256,
         userHome: fx.userHome,
+        ...rootChainHostForPolicy(goodPolicyPath),
       });
       expect(
         await runInProcess(
@@ -202,8 +204,8 @@ describe("credential policy and token file FIFO and fatal UTF-8 contracts", () =
       });
 
       const fifoPolicyDir = join(root, "fifo-policy-dir");
-      mkdirSync(fifoPolicyDir, { recursive: true, mode: 0o700 });
-      chmodSync(fifoPolicyDir, 0o700);
+      mkdirSync(fifoPolicyDir, { recursive: true, mode: 0o755 });
+      chmodSync(fifoPolicyDir, 0o755);
       const fifoPolicyPath = join(fifoPolicyDir, "policy.json");
       createFifo(fifoPolicyPath);
       await expectBothPolicyInvalid(
@@ -213,6 +215,7 @@ describe("credential policy and token file FIFO and fatal UTF-8 contracts", () =
           opPath: fx.opDouble.path,
           opSha256: fx.opDouble.sha256,
           userHome: fx.userHome,
+          ...rootChainHostForPolicy(fifoPolicyPath),
         }),
         fx.childPath,
       );
@@ -240,6 +243,7 @@ describe("credential policy and token file FIFO and fatal UTF-8 contracts", () =
           opPath: fx.opDouble.path,
           opSha256: fx.opDouble.sha256,
           userHome: fx.userHome,
+          ...rootChainHostForPolicy(fifoTokenPolicyPath),
         }),
         fx.childPath,
       );
@@ -271,7 +275,10 @@ describe("credential policy and token file FIFO and fatal UTF-8 contracts", () =
         opPath: opAbsPath,
         opVerifier: () => Promise.resolve({ ok: true }),
         userHome: homeAbsPath,
-        hostUid: process.getuid ? process.getuid() : 0,
+        host: {
+          uid: process.getuid ? process.getuid() : 0,
+          ownerUidForPath: (_path: string, statUid: number): number => statUid,
+        },
       });
       const adapterResult = await adapter.readSecret(
         parsedRef.reference,
@@ -312,6 +319,7 @@ describe("credential policy and token file FIFO and fatal UTF-8 contracts", () =
         opPath: fx.opDouble.path,
         opSha256: fx.opDouble.sha256,
         userHome: fx.userHome,
+        ...rootChainHostForPolicy(goodPolicyPath),
       });
       expect(
         await runInProcess(
@@ -331,8 +339,8 @@ describe("credential policy and token file FIFO and fatal UTF-8 contracts", () =
       });
 
       const badUtf8PolicyDir = join(root, "bad-utf8-policy-dir");
-      mkdirSync(badUtf8PolicyDir, { recursive: true, mode: 0o700 });
-      chmodSync(badUtf8PolicyDir, 0o700);
+      mkdirSync(badUtf8PolicyDir, { recursive: true, mode: 0o755 });
+      chmodSync(badUtf8PolicyDir, 0o755);
       const badUtf8PolicyPath = join(badUtf8PolicyDir, "policy.json");
       const [beforeName, afterName] = JSON.stringify(fx.policy).split(
         "NAME_PLACEHOLDER",
@@ -358,6 +366,7 @@ describe("credential policy and token file FIFO and fatal UTF-8 contracts", () =
           opPath: fx.opDouble.path,
           opSha256: fx.opDouble.sha256,
           userHome: fx.userHome,
+          ...rootChainHostForPolicy(badUtf8PolicyPath),
         }),
         fx.childPath,
       );
@@ -390,6 +399,7 @@ describe("credential policy and token file FIFO and fatal UTF-8 contracts", () =
         opPath: fx.opDouble.path,
         opSha256: fx.opDouble.sha256,
         userHome: fx.userHome,
+        ...rootChainHostForPolicy(badTokenPolicyPath),
       });
       expect(
         await runInProcess(

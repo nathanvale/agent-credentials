@@ -9,8 +9,24 @@ Inside a spec or document that has used a qualified term once, its short form (r
 ### Policy and access
 
 **Credential policy**:
-The host-owned file declaring allowed **Secret scopes** and **Access rules** for one machine.
+The host-owned file declaring allowed **Secret scopes** and **Access rules** for one machine; see also **Trust anchor**, **Root chain**, and **Policy digest**.
+Here host-owned means kept on one machine outside git, distinct from root-owned (`uid 0`) and user-owned (`host.uid`).
 _Avoid_: policy (unqualified, outside the policy file); allowlist; config (for the credential policy)
+
+**Trust anchor**:
+The root-owned, host-owned file at a fixed operating-system path that binds a **Release build** to its **Credential policy** (optionally pinned by a **Policy digest**) and runtime state folder; see also **Root chain** and **Credential policy**.
+_Avoid_: anchor (unqualified), bootstrap config, config pointer, root config
+
+**Root chain**:
+The ancestor folder chain of a target file path from its immediate parent up to the filesystem root, where every ancestor is a real, **Root-owned** directory not writable by non-root users; see also **Trust anchor**, **Credential policy**, and **Root-owned**.
+_Avoid_: folder chain, parent chain, custody chain
+
+**Root-owned**:
+Owned by the operating-system superuser (`uid 0`), distinct from host-owned (kept on one machine outside git) and user-owned (`host.uid`); see also **Trust anchor** and **Root chain**.
+
+**Policy digest**:
+The 64-character lowercase hex SHA-256 of a **Credential policy**'s exact bytes, optionally pinned in a **Trust anchor** and verified on the policy's open file descriptor; see also **Rule digest** and **Trust anchor**.
+_Avoid_: policy hash, policy checksum, policy fingerprint
 
 **Secret scope**:
 A 1Password vault (with a **Token source** for the **Service-account adapter** or an `account` field for the **Desktop-app adapter**) or macOS Keychain service (with a `service` field for the **Keychain adapter**) that is part of a **Credential policy** and mapped to one **Credential adapter**; see also **Secret reference**.
@@ -103,23 +119,23 @@ A private holder for one secret value that yields its bytes at most once, clears
 _Avoid_: one-shot secret, single-use secret
 
 **Release build**:
-The compiled `credentials` binary with fixed user-home and vendor tool roots, excluding the **In-memory test adapter**; see also **Live build** and **Test build**.
+The compiled `credentials` binary that reads the fixed macOS **Trust anchor**, permits an anchor-declared `op` path verified by the **Codesign verifier**, and excludes the **In-memory test adapter**; see also **Live build** and **Test build**.
 _Avoid_: prod build, production build
 
 **Live build**:
-The compiled `credentials` binary with the **Release build**'s adapters, `op` path and **`op` verifier**, and fixture roots; used by the live checks and the registry check; see also **Release build**.
+The compiled `credentials` binary with the **Release build**'s adapters, **`op` verifier**, and neutral fixture roots; used by the live checks and the registry check; see also **Release build**.
 _Avoid_: staging build, check build
 
 **`op` verifier**:
-The runtime check, selected at build time, that the `op` binary at the fixed path is the vendor's: `codesign` against the 1Password requirement in the **Release build** and **Live build**, a SHA-256 match on the `op` double in the **Test build**.
+The runtime check, selected at build time, that the `op` binary at the configured path is the vendor's: the **Codesign verifier** in the **Release build** and **Live build**, and the **SHA256 verifier** on the `op` double in the **Test build**.
 _Avoid_: signature check (unqualified); op validator
 
 **Rule digest**:
-The first 12 hex characters of the SHA-256 of an **Access rule**'s canonical JSON (sorted keys, defaults filled, no whitespace); it keys the rule's coordination lock and names the rule in audit facts.
+The first 12 hex characters of the SHA-256 of an **Access rule**'s canonical JSON (sorted keys, defaults filled, no whitespace); it keys the rule's coordination lock and names the rule in audit facts; see also **Policy digest**.
 _Avoid_: rule index, rule id
 
 **Test build**:
-The compiled `credentials` binary with fixture roots that registers the **In-memory test adapter** for contract tests; see also **Release build**.
+The compiled `credentials` binary with neutral fixture roots that registers the **In-memory test adapter** for contract tests; see also **Release build**.
 _Avoid_: dev build, debug build, fixture build
 
 **Launch shim**:
@@ -145,13 +161,13 @@ The build-time map of registered **Credential adapters** compiled into a build.
 The configured origin of a **Service-account token** for a **Secret scope** (`macos-keychain` or `host-secret-file`).
 
 **Codesign verifier**:
-The **Release build** and **Live build** **`op` verifier** checking `/opt/homebrew/bin/op` with macOS `codesign` against the 1Password requirement.
+The **Release build** and **Live build** **`op` verifier** checking the configured `op` binary with macOS `codesign` against the 1Password requirement.
 
 **SHA256 verifier**:
 The **Test build** **`op` verifier** checking the `op` double against its expected SHA-256 digest.
 
 **Host seam**:
-The injected **Seam** supplying host-owned user home, **Caller folder**, environment, and built **Child environment** to a build.
+The injected **Seam** supplying host-owned user home, **Caller folder**, environment, platform, **Root chain** top, path ownership mapping, and built **Child environment** to a build.
 
 **Child environment**:
 The minimal environment (`PATH`, `LANG`, `HOME`, plus an approved **Safe env var name** when configured) passed to an approved program.

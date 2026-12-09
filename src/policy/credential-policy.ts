@@ -4,10 +4,9 @@ import {
   fstatSync,
   lstatSync,
   openSync,
-  readFileSync,
   realpathSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import type {
   AdapterRegistry,
   SecretScopeSettings,
@@ -19,9 +18,10 @@ import type {
   SecretDelivery,
   TripwireCheck,
 } from "../shared/credential-policy.ts";
-import type { HostSeam } from "../shared/host-seam.ts";
+import type { BuildSettings, HostSeam } from "../shared/host-seam.ts";
 import {
   type AbsolutePath,
+  type PolicyDigest,
   readAbsolutePath,
   readRuleDigest,
   readRuleMilliseconds,
@@ -29,6 +29,13 @@ import {
   readSecretLabel,
   type SecretLabel,
 } from "../shared/secret-references.ts";
+import {
+  checkFilePath,
+  checkGitFolder,
+  readHostFile,
+  readTokenSecretFile,
+} from "../shared/token-secret-file.ts";
+import { readRootOwnedFile } from "./root-chain.ts";
 import { checkCallerFolderTripwirePath, ruleDigest } from "./rules.ts";
 import {
   checkRecordKeys,
@@ -51,99 +58,77 @@ const ruleKeys = new Set([
   "timeoutMs",
 ]);
 
-function isErrorCode(error: unknown, code: string): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    Reflect.get(error, "code") === code
-  );
-}
+const rootChainPolicyModes = new Set([0o400, 0o600, 0o440, 0o640]);
+const policyMaxBytes = 256 * 1024;
 
-function isInsideGitWorkTree(folderPath: string): boolean {
-  let current = folderPath;
-  for (;;) {
-    if (
-      lstatSync(join(current, ".git"), { throwIfNoEntry: false }) !== undefined
-    )
-      return true;
-    const parent = dirname(current);
-    if (parent === current) return false;
-    current = parent;
-  }
-}
+type PolicyHostOwnership = Pick<
+  HostSeam,
+  "uid" | "ownerUidForPath" | "chainTop"
+>;
 
-function isExactRealpath(pathValue: string): boolean {
-  try {
-    return realpathSync.native(pathValue) === pathValue;
-  } catch {
-    return false;
-  }
-}
+type CredentialPolicyReadOptions = {
+  readonly policyMode?: BuildSettings["policyMode"];
+  readonly expectedDigest?: PolicyDigest;
+};
 
-type PolicyHostOwnership = Pick<HostSeam, "uid" | "ownerUidForPath">;
-
-function validatePolicyFolderCustody(
+function validateDirectLivePolicyFolder(
   policyFolder: string,
-  host: PolicyHostOwnership,
+  host: Pick<HostSeam, "uid" | "ownerUidForPath">,
 ): boolean {
   try {
     const stat = lstatSync(policyFolder);
     if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
     const ownerUid = host.ownerUidForPath(policyFolder, stat.uid);
     if (ownerUid !== host.uid || (stat.mode & 0o777) !== 0o700) return false;
-    return isExactRealpath(policyFolder);
+    return checkFilePath(policyFolder);
   } catch {
     return false;
   }
 }
 
-function openPrivateOwnedFile(
-  filePath: AbsolutePath,
-  host: PolicyHostOwnership,
-  readText: boolean,
-): { readonly ok: true; readonly text: string } | { readonly ok: false } {
-  if (!isExactRealpath(filePath.value)) return { ok: false };
+function readDirectLiveFixturePolicyText(
+  policyPath: AbsolutePath,
+  host: Pick<HostSeam, "uid" | "ownerUidForPath">,
+): string | undefined {
+  if (!validateDirectLivePolicyFolder(dirname(policyPath.value), host))
+    return undefined;
+  if (!checkFilePath(policyPath.value)) return undefined;
+  if (checkGitFolder(dirname(policyPath.value))) return undefined;
   try {
     const fd = openSync(
-      filePath.value,
+      policyPath.value,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
     try {
       const stat = fstatSync(fd);
       const mode = stat.mode & 0o777;
-      const ownerUid = host.ownerUidForPath(filePath.value, stat.uid);
+      const ownerUid = host.ownerUidForPath(policyPath.value, stat.uid);
       if (
         !stat.isFile() ||
         ownerUid !== host.uid ||
-        (mode !== 0o600 && mode !== 0o400)
+        (mode !== 0o600 && mode !== 0o400) ||
+        stat.size > policyMaxBytes
       )
-        return { ok: false };
-      return {
-        ok: true,
-        text: readText
-          ? new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(fd))
-          : "",
-      };
+        return undefined;
+      return readHostFile({ fd, maxBytes: policyMaxBytes })?.text;
     } finally {
       closeSync(fd);
     }
   } catch {
-    return { ok: false };
+    return undefined;
   }
 }
 
 function validateTokenFileCustody(
   tokenPath: AbsolutePath,
-  host: PolicyHostOwnership,
+  host: Pick<HostSeam, "uid" | "ownerUidForPath">,
 ): boolean {
-  try {
-    const preStat = lstatSync(tokenPath.value);
-    if (!preStat.isFile() || preStat.isSymbolicLink()) return false;
-  } catch (error) {
-    return isErrorCode(error, "ENOENT");
-  }
-  if (!openPrivateOwnedFile(tokenPath, host, false).ok) return false;
-  return !isInsideGitWorkTree(dirname(tokenPath.value));
+  const result = readTokenSecretFile({ filePath: tokenPath, host });
+  return (
+    result.ok ||
+    result.reason === "not-found" ||
+    result.reason === "content-invalid"
+  );
 }
 
 function validateProgramCustody(
@@ -156,7 +141,7 @@ function validateProgramCustody(
     const ownerUid = host.ownerUidForPath(program.value, stat.uid);
     if (ownerUid !== host.uid && ownerUid !== 0) return false;
     if ((stat.mode & 0o022) !== 0) return false;
-    if (!isExactRealpath(program.value)) return false;
+    if (!checkFilePath(program.value)) return false;
     const parentStat = lstatSync(dirname(program.value));
     if (!parentStat.isDirectory() || (parentStat.mode & 0o022) !== 0)
       return false;
@@ -175,7 +160,7 @@ function validateWorkingFolderCustody(
     if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
     const ownerUid = host.ownerUidForPath(workingFolder.value, stat.uid);
     if (ownerUid !== host.uid || (stat.mode & 0o022) !== 0) return false;
-    return isExactRealpath(workingFolder.value);
+    return checkFilePath(workingFolder.value);
   } catch {
     return false;
   }
@@ -292,10 +277,20 @@ function readSingleRule(
 function readPolicyText(
   policyPath: AbsolutePath,
   host: PolicyHostOwnership,
+  options?: CredentialPolicyReadOptions,
 ): string | undefined {
-  if (!validatePolicyFolderCustody(dirname(policyPath.value), host))
-    return undefined;
-  const opened = openPrivateOwnedFile(policyPath, host, true);
+  if (options?.policyMode === "direct-live-fixture") {
+    return readDirectLiveFixturePolicyText(policyPath, host);
+  }
+  const opened = readRootOwnedFile({
+    filePath: policyPath,
+    host,
+    allowedModes: rootChainPolicyModes,
+    maxBytes: policyMaxBytes,
+    ...(options?.expectedDigest === undefined
+      ? {}
+      : { expectedDigest: options.expectedDigest }),
+  });
   return opened.ok ? opened.text : undefined;
 }
 
@@ -303,8 +298,9 @@ export function readCredentialPolicy(
   policyPath: AbsolutePath,
   adapters: AdapterRegistry,
   host: PolicyHostOwnership,
+  options?: CredentialPolicyReadOptions,
 ): CredentialPolicyRead {
-  const text = readPolicyText(policyPath, host);
+  const text = readPolicyText(policyPath, host, options);
   if (text === undefined) return { ok: false, reason: "policy-unreadable" };
 
   let parsedJson: unknown;

@@ -27,6 +27,7 @@ import {
 import {
   makeFixtureId,
   makeFixtureOpReference,
+  rootChainHostForPolicy,
   writePolicyFile,
 } from "../support/credentials-fixtures.ts";
 import {
@@ -92,6 +93,7 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
         opPath: join(root, "unused-op"),
         opSha256: "0".repeat(64),
         userHome,
+        ...rootChainHostForPolicy(policyPath),
         callerFolder: () => callerFolder,
         inMemorySecrets: new Map([["memory://mem-scope/item-1", "secret-val"]]),
       });
@@ -355,6 +357,7 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
         opPath: opDouble.path,
         opSha256: opDouble.sha256,
         userHome,
+        ...rootChainHostForPolicy(policyPath),
         callerFolder: () => callerFolder,
         serviceAccountHelperTimeoutMs: extendedTimeout,
       });
@@ -444,7 +447,10 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
         opPath,
         opVerifier: () => Promise.resolve({ ok: true }),
         userHome,
-        hostUid: 501,
+        host: {
+          uid: 501,
+          ownerUidForPath: (_path: string, statUid: number): number => statUid,
+        },
         now: () => currentMs,
       });
       const readResult = await adapter.readSecret(
