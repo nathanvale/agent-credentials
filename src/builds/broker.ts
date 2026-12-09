@@ -25,7 +25,11 @@ import {
   startBrokerSocket,
 } from "../broker/broker-socket.ts";
 import { credentialsCli } from "../commands.ts";
-import { readRootOwnedFile, validateRootChain } from "../policy/root-chain.ts";
+import {
+  checkHostFolderPath,
+  readRootOwnedFile,
+  validateRootChain,
+} from "../policy/root-chain.ts";
 import type {
   CredentialAdapter,
   CredentialAdapterName,
@@ -74,7 +78,7 @@ function buildLinuxBrokerOpVerifier(
       }
       if (
         host.ownerUidForPath(opPath.value, stat.uid) !== 0 ||
-        (stat.mode & 0o022) !== 0 ||
+        (stat.mode & 0o6022) !== 0 ||
         !checkFilePath(opPath.value) ||
         !validateRootChain(opPath, host)
       ) {
@@ -140,6 +144,26 @@ function buildBrokerAdapters(
   ]);
 }
 
+function validateBrokerStateRoot(
+  stateRoot: AbsolutePath,
+  brokerUid: number,
+  host: Pick<HostSeam, "ownerUidForPath" | "chainTop">,
+): boolean {
+  try {
+    const stat = lstatSync(stateRoot.value);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+    if (!checkFilePath(stateRoot.value)) return false;
+    if ((stat.mode & 0o7777) !== 0o700) return false;
+    if (host.ownerUidForPath(stateRoot.value, stat.uid) !== brokerUid) {
+      return false;
+    }
+    if (!validateRootChain(stateRoot, host)) return false;
+    return checkHostFolderPath(stateRoot.value, host.chainTop.value);
+  } catch {
+    return false;
+  }
+}
+
 function manifestAllowedPeerUidsTuple(
   manifest: BrokerManifest,
 ): LinuxBrokerAllowedUids {
@@ -154,7 +178,7 @@ export async function startBrokerSeam(
   const hardened = harden();
   if (hardened.kind !== "hardened") {
     throw new Error(
-      `Linux credential broker hardening failed (${hardened.code}): ${hardened.message}`,
+      `Linux credential broker hardening failed (${hardened.code}): ${hardened.message} Repair: run the credential broker as the dedicated unprivileged broker user with zero ambient or inheritable capabilities and non-dumpable process state.`,
     );
   }
 
@@ -167,19 +191,24 @@ export async function startBrokerSeam(
   );
   if (!manifestRead.ok) {
     throw new Error(
-      `Broker manifest at ${options.manifestPath.value} failed validation (${manifestRead.reason}).`,
+      `Broker manifest at ${options.manifestPath.value} failed validation (${manifestRead.reason}). Repair: ensure ${options.manifestPath.value} is a root-owned mode 0440 file inside a root-owned ancestor chain with valid broker manifest JSON.`,
     );
   }
 
   const { manifest } = manifestRead;
   if (hardened.uid !== manifest.brokerUid.value) {
     throw new Error(
-      `Broker process UID (${String(hardened.uid)}) does not match manifest brokerUid (${String(manifest.brokerUid.value)}).`,
+      `Broker process UID (${String(hardened.uid)}) does not match manifest brokerUid (${String(manifest.brokerUid.value)}). Repair: start the credential broker as UID ${String(manifest.brokerUid.value)} or update brokerUid in ${options.manifestPath.value}.`,
     );
   }
   if (manifest.runnerGid.value === hardened.gid) {
     throw new Error(
-      `Broker manifest runnerGid (${String(manifest.runnerGid.value)}) must differ from broker process GID (${String(hardened.gid)}).`,
+      `Broker manifest runnerGid (${String(manifest.runnerGid.value)}) must differ from broker process GID (${String(hardened.gid)}). Repair: assign a dedicated runnerGid distinct from broker GID ${String(hardened.gid)} in ${options.manifestPath.value}.`,
+    );
+  }
+  if (!validateBrokerStateRoot(manifest.stateRoot, hardened.uid, host)) {
+    throw new Error(
+      `Broker stateRoot at ${manifest.stateRoot.value} failed custody validation. Repair: create ${manifest.stateRoot.value} outside /tmp and /var/tmp as a non-symlink directory owned by UID ${String(hardened.uid)} with mode 0700 under a root-owned ancestor chain.`,
     );
   }
   const adapters = buildBrokerAdapters(manifest, host);
@@ -264,7 +293,9 @@ function readManifestFlag(argv: readonly string[]): AbsolutePath {
     if (token === "--manifest") {
       const next = argv[index + 1];
       if (next === undefined) {
-        throw new Error("--manifest requires an absolute file path.");
+        throw new Error(
+          "--manifest requires an absolute file path. Repair: pass --manifest /etc/agent-credentials/broker-manifest.json with an absolute path to the broker manifest.",
+        );
       }
       return requireAbsolutePath(next, "brokerManifestPath");
     }

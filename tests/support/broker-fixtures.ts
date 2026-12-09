@@ -1,5 +1,17 @@
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
+import type {
+  ProgramRequest,
+  ProgramsCapability,
+  RunAddon,
+} from "agent-cli-kernel";
+import { programsAddon } from "agent-cli-kernel/addons/programs";
 import type { LinuxBrokerHardeningResult } from "agent-cli-kernel/linux-broker";
 import { runReleaseCli } from "../../src/builds/release.ts";
 import { ruleDigest } from "../../src/policy/rules.ts";
@@ -102,6 +114,7 @@ type BrokerFixtureOptions = {
   readonly workingFolderOverride?: string;
   readonly policyRootOwnerOverride?: number;
   readonly stateRootOverride?: string;
+  readonly baseDir?: string;
 };
 
 function resolveBrokerIds(options: BrokerFixtureOptions | undefined): {
@@ -128,13 +141,20 @@ export function createBrokerTestFixture(
   prefix: string,
   options?: BrokerFixtureOptions,
 ): BrokerTestFixture {
-  const root = testFolder("b-");
+  const root =
+    options?.baseDir === undefined
+      ? testFolder("b-")
+      : (() => {
+          const dir = join(options.baseDir, "b");
+          mkdirSync(dir, { recursive: true, mode: 0o700 });
+          return realpathSync.native(dir);
+        })();
   const chainTop = join(root, "c");
   const etcDir = join(chainTop, "e");
   const runDir = join(chainTop, "r");
   const workDir = join(chainTop, "w");
   const binDir = join(chainTop, "b");
-  const stateRoot = options?.stateRootOverride ?? join(root, "st");
+  const stateRoot = options?.stateRootOverride ?? join(chainTop, "s");
   const userHome = join(root, "hm");
 
   makeDirs([chainTop, etcDir, runDir, workDir, binDir], 0o755);
@@ -236,12 +256,10 @@ export function createBrokerTestFixture(
     0o644,
   );
 
-  const overrides =
-    options?.policyRootOwnerOverride === undefined
-      ? undefined
-      : new Map<string, number>([
-          [policyPath, options.policyRootOwnerOverride],
-        ]);
+  const overrides = new Map<string, number>([[stateRoot, ids.brokerUid]]);
+  if (options?.policyRootOwnerOverride !== undefined) {
+    overrides.set(policyPath, options.policyRootOwnerOverride);
+  }
   const ownerUidForPath = makeCombinedRootOwnership(
     chainTop,
     [
@@ -293,6 +311,91 @@ export function createBrokerTestFixture(
     runnerUid: ids.runnerUid,
     runnerGid: ids.runnerGid,
   };
+}
+
+export function createRecordingProgramsAddon(
+  recorded: ProgramRequest[],
+): RunAddon<ProgramsCapability> {
+  const basePrograms = programsAddon();
+  return {
+    attach(run) {
+      const attached = basePrograms.attach(run);
+      return {
+        capability: Object.freeze({
+          inspect: (request) => {
+            recorded.push(request);
+            return attached.capability.inspect(request);
+          },
+          supplied: (request) => {
+            recorded.push(request);
+            return attached.capability.supplied(request);
+          },
+          domain: (effect) => {
+            const handle = attached.capability.domain(effect);
+            return Object.freeze({
+              effect: handle.effect,
+              start: (request: ProgramRequest) => {
+                recorded.push(request);
+                const withoutDrop: ProgramRequest = {
+                  executable: request.executable,
+                  args: request.args,
+                  timeoutMilliseconds: request.timeoutMilliseconds,
+                  outputLimitBytes: request.outputLimitBytes,
+                  shutdownMilliseconds: request.shutdownMilliseconds,
+                  ...(request.input === undefined
+                    ? {}
+                    : { input: request.input }),
+                  ...(request.environment === undefined
+                    ? {}
+                    : { environment: request.environment }),
+                  ...(request.workingFolder === undefined
+                    ? {}
+                    : { workingFolder: request.workingFolder }),
+                };
+                return handle.start(withoutDrop);
+              },
+            });
+          },
+        }),
+        settle: attached.settle,
+        killNow: attached.killNow,
+      };
+    },
+  };
+}
+
+export async function expectBrokerStartupRefusal(
+  promise: Promise<{ readonly close?: () => Promise<void> } | undefined | void>,
+  expected: string,
+): Promise<void> {
+  let message = "";
+  try {
+    const result = await promise;
+    if (result?.close !== undefined) {
+      await result.close();
+    }
+  } catch (error) {
+    message = error instanceof Error ? error.message : String(error);
+  }
+  if (!message.includes(expected) || !message.includes("Repair:")) {
+    throw new Error(
+      `Expected startup refusal containing "${expected}" and "Repair:", got: ${message || "<resolved>"}`,
+    );
+  }
+}
+
+export function replaceManifestPathField(
+  manifestPath: string,
+  previousValue: string,
+  nextValue: string,
+): void {
+  chmodSync(manifestPath, 0o600);
+  const updated = readFileSync(manifestPath, "utf8").replace(
+    previousValue,
+    nextValue,
+  );
+  writeFileSync(manifestPath, updated, { mode: 0o440 });
+  chmodSync(manifestPath, 0o440);
 }
 
 export async function captureReleaseCli(

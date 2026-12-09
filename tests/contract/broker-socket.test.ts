@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import {
@@ -179,6 +185,34 @@ describe.if(process.platform === "linux")(
         opSha256Override: "f".repeat(64),
       });
       trackRoot(fx.root);
+
+      trackServer(
+        await startBrokerSeam({
+          manifestPath: requireAbsolutePath(fx.manifestPath, "manifestPath"),
+          host: fx.host,
+          harden: hardenedLinuxStub,
+          dropChildPrivilege: false,
+        }),
+      );
+
+      const anchorPath = requireAbsolutePath(
+        fx.trustAnchorPath,
+        "trustAnchorPath",
+      );
+      const ran = await captureReleaseCli(
+        ["exec", "--label", "broker-rule", "--program", fx.childPath, "--json"],
+        fx.host,
+        { trustAnchorPath: anchorPath },
+      );
+      expect(ran.exitCode).toBe(3);
+      expect(ran.stdout).toContain("DOMAIN_CREDENTIALS_UNAVAILABLE");
+      expect(readOpRecords(fx.opRecordFile)).toHaveLength(0);
+    });
+
+    test("NC: setgid bit (02755) on pinned op binary returns DOMAIN_CREDENTIALS_UNAVAILABLE with zero op invocations", async () => {
+      const fx = createBrokerTestFixture("ac36-op-sgid-");
+      trackRoot(fx.root);
+      chmodSync(fx.opPath, 0o2755);
 
       trackServer(
         await startBrokerSeam({

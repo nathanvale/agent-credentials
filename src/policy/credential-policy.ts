@@ -6,7 +6,7 @@ import {
   openSync,
   realpathSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import type {
   AdapterRegistry,
   SecretScopeSettings,
@@ -37,7 +37,11 @@ import {
   readHostFile,
   readTokenSecretFile,
 } from "../shared/token-secret-file.ts";
-import { readRootOwnedFile, validateRootChain } from "./root-chain.ts";
+import {
+  checkHostFolderPath,
+  readRootOwnedFile,
+  validateRootChain,
+} from "./root-chain.ts";
 import { checkCallerFolderTripwirePath, ruleDigest } from "./rules.ts";
 import { readSecretScopes } from "./secret-scopes.ts";
 
@@ -137,26 +141,6 @@ function validateTokenFileCustody(
   );
 }
 
-function isInsideTemporaryFolder(pathValue: string, chainTop: string): boolean {
-  const tmpFolder = join("/", "tmp");
-  if (chainTop !== "/") {
-    const scopedTmp = join(chainTop, "tmp");
-    if (pathValue === scopedTmp || pathValue.startsWith(`${scopedTmp}/`))
-      return true;
-    if (pathValue === chainTop || pathValue.startsWith(`${chainTop}/`))
-      return false;
-  }
-  if (pathValue === tmpFolder || pathValue.startsWith(`${tmpFolder}/`))
-    return true;
-  const resolvedTmp = resolveNativeRealpath(tmpFolder);
-  if (
-    resolvedTmp !== undefined &&
-    (pathValue === resolvedTmp || pathValue.startsWith(`${resolvedTmp}/`))
-  )
-    return true;
-  return false;
-}
-
 function validateProgramCustody(
   program: AbsolutePath,
   host: PolicyHostOwnership,
@@ -166,7 +150,7 @@ function validateProgramCustody(
     const stat = lstatSync(program.value);
     if (!stat.isFile() || stat.isSymbolicLink()) return false;
     const ownerUid = host.ownerUidForPath(program.value, stat.uid);
-    if ((stat.mode & 0o022) !== 0) return false;
+    if ((stat.mode & 0o6022) !== 0) return false;
     if (!checkFilePath(program.value)) return false;
     if (policyMode === "linux-broker") {
       if (ownerUid !== 0) return false;
@@ -194,7 +178,7 @@ function validateWorkingFolderCustody(
     if ((stat.mode & 0o022) !== 0) return false;
     if (!checkFilePath(workingFolder.value)) return false;
     if (policyMode === "linux-broker") {
-      if (isInsideTemporaryFolder(workingFolder.value, host.chainTop.value))
+      if (!checkHostFolderPath(workingFolder.value, host.chainTop.value))
         return false;
       if (!validateRootChain(workingFolder, host)) return false;
       return ownerUid === 0 || ownerUid === host.uid;

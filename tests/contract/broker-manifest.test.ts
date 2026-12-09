@@ -12,6 +12,7 @@ import { buildServiceAccountAdapter } from "../../src/adapters/service-account-a
 import { readBrokerManifest } from "../../src/broker/broker-manifest.ts";
 import type { BrokerSocket } from "../../src/broker/broker-socket.ts";
 import {
+  runBrokerSeamProcess,
   startBrokerSeam,
   startCredentialBroker,
 } from "../../src/builds/broker.ts";
@@ -21,6 +22,7 @@ import { requireAbsolutePath } from "../../src/shared/secret-references.ts";
 import {
   captureReleaseCli,
   createBrokerTestFixture,
+  expectBrokerStartupRefusal,
   hardenedLinuxStub,
   raceWithTimeout,
 } from "../support/broker-fixtures.ts";
@@ -60,19 +62,6 @@ function trackServer(server: BrokerSocket): BrokerSocket {
 function trackRoot(root: string): string {
   cleanupRoots.push(root);
   return root;
-}
-
-async function expectRejectsContaining(
-  promise: Promise<unknown>,
-  expected: string,
-): Promise<void> {
-  let message = "";
-  try {
-    await promise;
-  } catch (error) {
-    message = error instanceof Error ? error.message : String(error);
-  }
-  expect(message).toContain(expected);
 }
 
 afterEach(async () => {
@@ -165,7 +154,7 @@ describe("spec 4 check 3a: broker manifest, UID/GID custody, hardening, and poli
     trackRoot(fx.root);
     const manifestPath = requireAbsolutePath(fx.manifestPath, "manifestPath");
 
-    await expectRejectsContaining(
+    await expectBrokerStartupRefusal(
       startBrokerSeam({
         manifestPath,
         host: fx.host,
@@ -179,7 +168,7 @@ describe("spec 4 check 3a: broker manifest, UID/GID custody, hardening, and poli
       runnerGid: process.getgid?.() ?? 1_000,
     });
     trackRoot(runnerGidFx.root);
-    await expectRejectsContaining(
+    await expectBrokerStartupRefusal(
       startBrokerSeam({
         manifestPath: requireAbsolutePath(
           runnerGidFx.manifestPath,
@@ -193,7 +182,7 @@ describe("spec 4 check 3a: broker manifest, UID/GID custody, hardening, and poli
       "runnerGid",
     );
 
-    await expectRejectsContaining(
+    await expectBrokerStartupRefusal(
       startBrokerSeam({
         manifestPath,
         host: fx.host,
@@ -248,9 +237,8 @@ describe("spec 4 check 3a: broker manifest, UID/GID custody, hardening, and poli
     const fx = createBrokerTestFixture("ac36-harden-fail-");
     trackRoot(fx.root);
 
-    let message = "";
-    try {
-      await startBrokerSeam({
+    await expectBrokerStartupRefusal(
+      startBrokerSeam({
         manifestPath: requireAbsolutePath(fx.manifestPath, "manifestPath"),
         host: fx.host,
         harden: () => ({
@@ -258,13 +246,11 @@ describe("spec 4 check 3a: broker manifest, UID/GID custody, hardening, and poli
           code: "root-uid",
           message: "refused root uid",
         }),
-      });
-    } catch (error) {
-      message = error instanceof Error ? error.message : String(error);
-    }
-    expect(message).toContain("root-uid");
+      }),
+      "root-uid",
+    );
 
-    await expectRejectsContaining(
+    await expectBrokerStartupRefusal(
       startCredentialBroker({
         manifestPath: requireAbsolutePath(
           join(fx.root, "missing-manifest.json"),
@@ -272,6 +258,14 @@ describe("spec 4 check 3a: broker manifest, UID/GID custody, hardening, and poli
         ),
       }),
       "failed",
+    );
+
+    await expectBrokerStartupRefusal(
+      runBrokerSeamProcess(["--manifest"], {
+        host: fx.host,
+        harden: () => hardenedLinuxStub(fx.brokerUid, fx.myGid),
+      }),
+      "--manifest",
     );
   });
 
@@ -381,6 +375,25 @@ describe("spec 4 check 3a: broker manifest, UID/GID custody, hardening, and poli
       expect(read).toEqual({ ok: false, reason: "policy-rule-invalid" });
     },
   );
+
+  test("NC: readCredentialPolicy rejects setgid (02755) approved program executable", () => {
+    const fx = createBrokerTestFixture("ac36-prog-sgid-");
+    trackRoot(fx.root);
+    chmodSync(fx.childPath, 0o2755);
+    const adapter = buildServiceAccountAdapter({
+      opPath: requireAbsolutePath(fx.opPath, "opPath"),
+      opVerifier: buildSha256Verifier(fx.opSha256),
+      userHome: fx.host.userHome,
+      host: fx.host,
+    });
+    const read = readCredentialPolicy(
+      requireAbsolutePath(fx.policyPath, "policyPath"),
+      new Map([[adapter.name, adapter]]),
+      fx.host,
+      { policyMode: "linux-broker", expectedPolicyGid: fx.myGid },
+    );
+    expect(read).toEqual({ ok: false, reason: "policy-rule-invalid" });
+  });
 
   test("static check: broker.ts cannot reach in-memory-test-adapter.ts and src/ has zero banned runtime APIs or process.exit", () => {
     const brokerFiles = collectReachableFiles(

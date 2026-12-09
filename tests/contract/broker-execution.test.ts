@@ -1,20 +1,25 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import type {
-  ProgramRequest,
-  ProgramsCapability,
-  RunAddon,
-} from "agent-cli-kernel";
-import { programsAddon } from "agent-cli-kernel/addons/programs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import type { ProgramRequest } from "agent-cli-kernel";
 import type { BrokerSocket } from "../../src/broker/broker-socket.ts";
 import { startBrokerSeam } from "../../src/builds/broker.ts";
 import { requireAbsolutePath } from "../../src/shared/secret-references.ts";
 import {
   captureReleaseCli,
   createBrokerTestFixture,
+  createRecordingProgramsAddon,
+  expectBrokerStartupRefusal,
   hardenedLinuxStub,
   raceWithTimeout,
+  replaceManifestPathField,
   waitForProcessGone,
 } from "../support/broker-fixtures.ts";
 import { brokerProcessRunnerPath } from "../support/broker-process-runner.ts";
@@ -138,7 +143,7 @@ describe("spec 4 check 3b: broker locks, timeouts, disconnect, SIGTERM, and chil
       const qualified = createQualifiedStateRoot(qualifiedParent);
       cleanupCallbacks.push(qualified.cleanup);
       const unresolvedFx = createBrokerTestFixture("ac36-unresolved-", {
-        stateRootOverride: qualified.stateRoot,
+        baseDir: dirname(qualified.stateRoot),
       });
       trackRoot(unresolvedFx.root);
       await seedWiderScopeUnresolvedCase(
@@ -267,6 +272,7 @@ describe("spec 4 check 3b: broker locks, timeouts, disconnect, SIGTERM, and chil
         configPath,
         JSON.stringify({
           chainTop: fx.chainTop,
+          stateRoot: fx.stateRoot,
           userHome: fx.userHome,
           manifestPath: fx.manifestPath,
           readyFile,
@@ -365,52 +371,7 @@ describe("spec 4 check 3b: broker locks, timeouts, disconnect, SIGTERM, and chil
       const fx = createBrokerTestFixture("ac36-uid-gid-drop-");
       trackRoot(fx.root);
       const recorded: ProgramRequest[] = [];
-      const basePrograms = programsAddon();
-      const recordingPrograms: RunAddon<ProgramsCapability> = {
-        attach(run) {
-          const attached = basePrograms.attach(run);
-          return {
-            capability: Object.freeze({
-              inspect: (request) => {
-                recorded.push(request);
-                return attached.capability.inspect(request);
-              },
-              supplied: (request) => {
-                recorded.push(request);
-                return attached.capability.supplied(request);
-              },
-              domain: (effect) => {
-                const handle = attached.capability.domain(effect);
-                return Object.freeze({
-                  effect: handle.effect,
-                  start: (request: ProgramRequest) => {
-                    recorded.push(request);
-                    const withoutDrop: ProgramRequest = {
-                      executable: request.executable,
-                      args: request.args,
-                      timeoutMilliseconds: request.timeoutMilliseconds,
-                      outputLimitBytes: request.outputLimitBytes,
-                      shutdownMilliseconds: request.shutdownMilliseconds,
-                      ...(request.input === undefined
-                        ? {}
-                        : { input: request.input }),
-                      ...(request.environment === undefined
-                        ? {}
-                        : { environment: request.environment }),
-                      ...(request.workingFolder === undefined
-                        ? {}
-                        : { workingFolder: request.workingFolder }),
-                    };
-                    return handle.start(withoutDrop);
-                  },
-                });
-              },
-            }),
-            settle: attached.settle,
-            killNow: attached.killNow,
-          };
-        },
-      };
+      const recordingPrograms = createRecordingProgramsAddon(recorded);
 
       trackServer(
         await startBrokerSeam({
@@ -447,4 +408,66 @@ describe("spec 4 check 3b: broker locks, timeouts, disconnect, SIGTERM, and chil
       expect(childCalls[0]?.gid).toBe(fx.runnerGid);
     },
   );
+
+  test("NC: startBrokerSeam refuses stateRoot with mode 0755, symlink, wrong owner, writable ancestor, or /tmp location", async () => {
+    const startWith = (
+      fx: ReturnType<typeof createBrokerTestFixture>,
+      host = fx.host,
+    ) =>
+      expectBrokerStartupRefusal(
+        startBrokerSeam({
+          manifestPath: requireAbsolutePath(fx.manifestPath, "manifestPath"),
+          host,
+          harden: () => hardenedLinuxStub(fx.brokerUid, fx.myGid),
+          dropChildPrivilege: false,
+        }),
+        "stateRoot",
+      );
+
+    const modeFx = createBrokerTestFixture("ac36-st-mode-");
+    trackRoot(modeFx.root);
+    chmodSync(modeFx.stateRoot, 0o755);
+    await startWith(modeFx);
+
+    const symFx = createBrokerTestFixture("ac36-st-sym-");
+    trackRoot(symFx.root);
+    const symTarget = join(symFx.root, "target-state");
+    mkdirSync(symTarget, { mode: 0o700 });
+    rmSync(symFx.stateRoot, { recursive: true, force: true });
+    symlinkSync(symTarget, symFx.stateRoot);
+    await startWith(symFx);
+
+    const ownFx = createBrokerTestFixture("ac36-st-own-");
+    trackRoot(ownFx.root);
+    await startWith(ownFx, {
+      ...ownFx.host,
+      ownerUidForPath: (path, statUid) =>
+        path === ownFx.stateRoot
+          ? ownFx.brokerUid + 1
+          : ownFx.host.ownerUidForPath(path, statUid),
+    });
+
+    for (const [dirName, dirMode] of [
+      ["w-anc", 0o777],
+      ["tmp", 0o755],
+    ] as const) {
+      const fx = createBrokerTestFixture("ac36-st-loc-");
+      trackRoot(fx.root);
+      const parentDir = join(fx.chainTop, dirName);
+      const nestedState = join(parentDir, "s");
+      mkdirSync(nestedState, { recursive: true, mode: 0o700 });
+      chmodSync(parentDir, dirMode);
+      chmodSync(nestedState, 0o700);
+      replaceManifestPathField(fx.manifestPath, fx.stateRoot, nestedState);
+      await startWith(fx, {
+        ...fx.host,
+        ownerUidForPath: (path, statUid) =>
+          path === nestedState
+            ? fx.brokerUid
+            : path === parentDir
+              ? 0
+              : fx.host.ownerUidForPath(path, statUid),
+      });
+    }
+  });
 });

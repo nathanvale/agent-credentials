@@ -19,6 +19,7 @@ async function main(): Promise<void> {
     throw new Error("Invalid broker process runner config.");
   }
   const chainTop = fields.get("chainTop");
+  const stateRoot = fields.get("stateRoot");
   const userHome = fields.get("userHome");
   const manifestPath = fields.get("manifestPath");
   const readyFile = fields.get("readyFile");
@@ -26,6 +27,7 @@ async function main(): Promise<void> {
   const brokerGid = fields.get("brokerGid");
   if (
     typeof chainTop !== "string" ||
+    typeof stateRoot !== "string" ||
     typeof userHome !== "string" ||
     typeof manifestPath !== "string" ||
     typeof readyFile !== "string" ||
@@ -40,8 +42,10 @@ async function main(): Promise<void> {
     ...baseHost,
     userHome: requireAbsolutePath(userHome, "userHome"),
     chainTop: requireAbsolutePath(chainTop, "chainTop"),
-    ownerUidForPath: (path: string, statUid: number) =>
-      path === chainTop || path.startsWith(`${chainTop}/`) ? 0 : statUid,
+    ownerUidForPath: (path: string, statUid: number) => {
+      if (path === stateRoot) return brokerUid;
+      return path === chainTop || path.startsWith(`${chainTop}/`) ? 0 : statUid;
+    },
     platform: "linux" as const,
   };
 
