@@ -27,9 +27,23 @@ test("credentials --help reports check, exec, and pending from any folder", () =
   }
 });
 
-test("credentials discovery and version flags exit 0 unconfigured while check refuses credentials.unconfigured", () => {
+test("credentials empty args, discovery, and version flags exit 0 unconfigured while operational args refuse credentials.unconfigured", () => {
   const elsewhere = testFolder("cli-unconfigured-");
   try {
+    const bare = Bun.spawnSync([process.execPath, "run", cli], {
+      cwd: elsewhere,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect({
+      exitCode: bare.exitCode,
+      stderr: bare.stderr.toString(),
+    }).toEqual({ exitCode: 0, stderr: "" });
+    const bareStdout = bare.stdout.toString();
+    expect(bareStdout).toContain("check");
+    expect(bareStdout).toContain("exec");
+    expect(bareStdout).toContain("pending");
+
     for (const args of [
       ["--version"],
       ["--discover"],
@@ -46,6 +60,7 @@ test("credentials discovery and version flags exit 0 unconfigured while check re
 
     if (!existsSync(releaseTrustAnchorPath().value)) {
       for (const args of [
+        ["--json"],
         ["check", "--json"],
         ["pending", "--json"],
       ]) {

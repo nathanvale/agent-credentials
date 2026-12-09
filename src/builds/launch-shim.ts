@@ -38,7 +38,11 @@ const discoverySwitches = new Set([
 
 export type TrustAnchorBuildResult =
   | { readonly ok: true; readonly cli: CredentialsCli }
-  | { readonly ok: false; readonly reason: TrustAnchorRefusalReason };
+  | {
+      readonly ok: false;
+      readonly reason: TrustAnchorRefusalReason;
+      readonly anchorPath: AbsolutePath;
+    };
 
 type ResolvedBuildRun = {
   readonly contract: ReturnType<typeof contractFor>;
@@ -57,6 +61,7 @@ export function buildLaunchShim(binaryPath: AbsolutePath): string {
 }
 
 function isDiscoveryInvocation(argv: readonly string[]): boolean {
+  if (argv.length === 0) return true;
   for (const token of argv) {
     if (token === "--") return false;
     if (
@@ -128,7 +133,10 @@ function nonEmptyEnvironmentRefusalContract() {
   });
 }
 
-function unconfiguredRefusalCopy(reason: TrustAnchorRefusalReason): {
+function unconfiguredRefusalCopy(
+  reason: TrustAnchorRefusalReason,
+  trustAnchorPath: AbsolutePath,
+): {
   readonly trigger: string;
   readonly message: string;
   readonly repair: string;
@@ -142,7 +150,7 @@ function unconfiguredRefusalCopy(reason: TrustAnchorRefusalReason): {
       repair,
     };
   }
-  const anchorPath = releaseTrustAnchorPath().value;
+  const anchorPath = trustAnchorPath.value;
   const anchorFolder = dirname(anchorPath);
   const anchorPayload = JSON.stringify({
     kind: "local-macos",
@@ -156,10 +164,11 @@ function unconfiguredRefusalCopy(reason: TrustAnchorRefusalReason): {
       "agent-credentials",
     ),
   });
-  const braceFreePayload = anchorPayload
+  const escapedPayload = escapeShellSingleQuoted(anchorPayload);
+  const braceFreePayload = escapedPayload
     .replaceAll("{", "\\173")
     .replaceAll("}", "\\175");
-  const messageRepair = `repair-custody: create root-owned ${anchorPath} (kind "local-macos") with: sudo mkdir -p ${anchorFolder} && sudo chown root:wheel ${anchorFolder} && sudo chmod 0755 ${anchorFolder} && printf '%s\\n' '${anchorPayload}' | sudo tee ${anchorPath} >/dev/null && sudo chown root:wheel ${anchorPath} && sudo chmod 0644 ${anchorPath}`;
+  const messageRepair = `repair-custody: create root-owned ${anchorPath} (kind "local-macos") with: sudo mkdir -p ${anchorFolder} && sudo chown root:wheel ${anchorFolder} && sudo chmod 0755 ${anchorFolder} && printf '%s\\n' '${escapedPayload}' | sudo tee ${anchorPath} >/dev/null && sudo chown root:wheel ${anchorPath} && sudo chmod 0644 ${anchorPath}`;
   const repair = `repair-custody: create root-owned ${anchorPath} (kind "local-macos") with: sudo mkdir -p ${anchorFolder} && sudo chown root:wheel ${anchorFolder} && sudo chmod 0755 ${anchorFolder} && printf '${braceFreePayload}\\n' | sudo tee ${anchorPath} >/dev/null && sudo chown root:wheel ${anchorPath} && sudo chmod 0644 ${anchorPath}`;
   if (reason === "anchor-unreadable") {
     return {
@@ -176,8 +185,11 @@ function unconfiguredRefusalCopy(reason: TrustAnchorRefusalReason): {
   };
 }
 
-function unconfiguredRefusalContract(reason: TrustAnchorRefusalReason) {
-  const copy = unconfiguredRefusalCopy(reason);
+function unconfiguredRefusalContract(
+  reason: TrustAnchorRefusalReason,
+  trustAnchorPath: AbsolutePath,
+) {
+  const copy = unconfiguredRefusalCopy(reason, trustAnchorPath);
   const refuse = command({
     identity: unconfiguredCommandName,
     route: ["unconfigured"],
@@ -239,7 +251,7 @@ export function buildTrustAnchorRun(
   const built = build();
   if (!built.ok) {
     return {
-      contract: unconfiguredRefusalContract(built.reason),
+      contract: unconfiguredRefusalContract(built.reason, built.anchorPath),
       setup: undefined,
       argv: argv.includes("--json")
         ? ["unconfigured", "--json"]

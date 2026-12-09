@@ -60,7 +60,11 @@ export function buildTrustAnchorReleaseCli(
 ): TrustAnchorBuildResult {
   const anchorRead = readTrustAnchor(trustAnchorPath, host);
   if (!anchorRead.ok) {
-    return { ok: false, reason: anchorRead.reason };
+    return {
+      ok: false,
+      reason: anchorRead.reason,
+      anchorPath: trustAnchorPath,
+    };
   }
   const { anchor } = anchorRead;
   const adapters = buildReleaseAdapters(anchor.opPath, host);

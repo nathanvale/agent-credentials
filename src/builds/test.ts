@@ -226,12 +226,13 @@ export function testTrustAnchorBuild(
   settings: TestTrustAnchorBuildSettings,
 ): TrustAnchorBuildResult {
   const host = buildTestHost(settings);
-  const anchorRead = readTrustAnchor(
-    requireAbsolutePath(settings.trustAnchorPath, "trustAnchorPath"),
-    host,
+  const anchorPath = requireAbsolutePath(
+    settings.trustAnchorPath,
+    "trustAnchorPath",
   );
+  const anchorRead = readTrustAnchor(anchorPath, host);
   if (!anchorRead.ok) {
-    return { ok: false, reason: anchorRead.reason };
+    return { ok: false, reason: anchorRead.reason, anchorPath };
   }
   const { anchor } = anchorRead;
   return {

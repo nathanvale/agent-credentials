@@ -33,23 +33,26 @@ import {
 const repoRoot = join(import.meta.dir, "../..");
 
 describe("spec 3 check 1: macOS trust anchor, unconfigured refusal, and neutral builds", () => {
-  test("unconfigured --help, --version, and --discover exit 0 listing check, exec, and pending", async () => {
+  test("unconfigured bare invocation, --help, --version, and --discover exit 0 listing check, exec, and pending", async () => {
     const fx = createTrustAnchorFixture("ac27-unconfigured-help-", {
       skipAnchorWrite: true,
     });
     try {
-      for (const argv of [["--help"], ["--version"], ["--discover"]]) {
+      for (const argv of [[], ["--help"], ["--version"], ["--discover"]]) {
         const ran = await runTrustAnchorFixtureCli(fx, argv);
         expect(ran).toMatchObject({ kind: "envelope", exitCode: 0 });
       }
-      const help = await runTrustAnchorFixtureCli(fx, ["--help"]);
-      expect(help.kind).toBe("envelope");
-      if (help.kind !== "envelope") return;
-      expect(help.exitCode).toBe(0);
-      const helpText = JSON.stringify(help.envelope);
-      expect(helpText).toContain("check");
-      expect(helpText).toContain("exec");
-      expect(helpText).toContain("pending");
+      for (const argv of [[], ["--help"]]) {
+        const help = await runTrustAnchorFixtureCli(fx, argv);
+        expect(help.kind).toBe("envelope");
+        if (help.kind !== "envelope") return;
+        expect(help.exitCode).toBe(0);
+        const helpText = JSON.stringify(help.envelope);
+        expect(helpText).toContain("check");
+        expect(helpText).toContain("exec");
+        expect(helpText).toContain("pending");
+      }
+      expectUnconfiguredRefusal(await runTrustAnchorFixtureCli(fx, ["--json"]));
 
       const discover = await runTrustAnchorFixtureCli(fx, [
         "--discover",
@@ -107,20 +110,22 @@ describe("spec 3 check 1: macOS trust anchor, unconfigured refusal, and neutral 
       });
       expectUnconfiguredRefusal(jsonRun);
       if (jsonRun.kind === "envelope") {
-        const anchorPath = releaseTrustAnchorPath().value;
-        expectUnconfiguredRepairSequence(jsonRun.envelope.message, anchorPath);
+        expectUnconfiguredRepairSequence(
+          jsonRun.envelope.message,
+          fx.anchorPath,
+        );
         expect(jsonRun.envelope.result.repairAction).not.toBeNull();
         if (jsonRun.envelope.result.repairAction !== null) {
           expectUnconfiguredRepairSequence(
             jsonRun.envelope.result.repairAction,
-            anchorPath,
+            fx.anchorPath,
           );
         }
         expect(jsonRun.envelope.result.next?.kind).toBe("instruction");
         if (jsonRun.envelope.result.next?.kind === "instruction") {
           expectUnconfiguredRepairSequence(
             jsonRun.envelope.result.next.text,
-            anchorPath,
+            fx.anchorPath,
           );
         }
       }
@@ -164,10 +169,7 @@ describe("spec 3 check 1: macOS trust anchor, unconfigured refusal, and neutral 
       expect(plainRun.exitCode).toBe(3);
       const plainText = `${plainRun.stdout.toString()}\n${plainRun.stderr.toString()}`;
       expect(plainText).toContain("DOMAIN_CREDENTIALS_POLICY_INVALID");
-      expectUnconfiguredRepairSequence(
-        plainText,
-        releaseTrustAnchorPath().value,
-      );
+      expectUnconfiguredRepairSequence(plainText, fx.anchorPath);
     } finally {
       rmSync(fx.root, { recursive: true, force: true });
     }
@@ -259,7 +261,9 @@ describe("spec 3 check 1: macOS trust anchor, unconfigured refusal, and neutral 
         policyPath: fx.policyPath,
         stateRoot: fx.stateRoot,
       });
-      const exactPad = " ".repeat(64 * 1024 - validBase.length);
+      const exactPad = " ".repeat(
+        64 * 1024 - Buffer.byteLength(validBase, "utf8"),
+      );
       writeTrustAnchorFile(fx.anchorPath, `${validBase}${exactPad}`, 0o644);
       const exact64KiB = await runTrustAnchorFixtureCli(fx, [
         "check",
@@ -449,18 +453,20 @@ describe("spec 3 check 1: macOS trust anchor, unconfigured refusal, and neutral 
       expect(compile.exitedDueToTimeout).toBe(false);
       expect(compile.exitCode).toBe(0);
 
-      const help = Bun.spawnSync([binaryPath, "--help"], {
-        cwd: fx.root,
-        env: {},
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: 15_000,
-      });
-      expect(help.exitedDueToTimeout).toBe(false);
-      expect(help.exitCode).toBe(0);
-      expect(help.stdout.toString()).toContain("check");
-      expect(help.stdout.toString()).toContain("exec");
-      expect(help.stdout.toString()).toContain("pending");
+      for (const helpArgs of [[], ["--help"]]) {
+        const help = Bun.spawnSync([binaryPath, ...helpArgs], {
+          cwd: fx.root,
+          env: {},
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 15_000,
+        });
+        expect(help.exitedDueToTimeout).toBe(false);
+        expect(help.exitCode).toBe(0);
+        expect(help.stdout.toString()).toContain("check");
+        expect(help.stdout.toString()).toContain("exec");
+        expect(help.stdout.toString()).toContain("pending");
+      }
 
       if (!existsSync(releaseTrustAnchorPath().value)) {
         const check = Bun.spawnSync([binaryPath, "check", "--json"], {
@@ -472,10 +478,15 @@ describe("spec 3 check 1: macOS trust anchor, unconfigured refusal, and neutral 
         });
         expect(check.exitedDueToTimeout).toBe(false);
         expect(check.exitCode).toBe(3);
-        expect(check.stdout.toString()).toContain("credentials.unconfigured");
-        expect(check.stdout.toString()).toContain(
-          "DOMAIN_CREDENTIALS_POLICY_INVALID",
-        );
+        const checkOut = check.stdout.toString();
+        expect(checkOut).toContain("credentials.unconfigured");
+        expect(checkOut).toContain("DOMAIN_CREDENTIALS_POLICY_INVALID");
+        if (process.platform === "darwin") {
+          expectUnconfiguredRepairSequence(
+            checkOut,
+            releaseTrustAnchorPath().value,
+          );
+        }
       }
     } finally {
       rmSync(fx.root, { recursive: true, force: true });
