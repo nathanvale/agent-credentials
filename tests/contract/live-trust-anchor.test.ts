@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
+  constants,
   existsSync,
   linkSync,
   lstatSync,
-  mkdirSync,
   readFileSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -17,17 +18,19 @@ import { dirname, join } from "node:path";
 import { buildLaunchShim } from "../../src/builds/launch-shim.ts";
 import { requireAbsolutePath } from "../../src/shared/secret-references.ts";
 import {
+  assertRootOwnedCanaryFile,
   assertRootOwnedFileWithMode,
   assertValidUserOwnedDirectPolicyFixture,
   attemptRefusedRenameWithRollback,
   captureErrorCode,
-  compileLiveTrustAnchorBuildWithShim,
+  compileAndRunLiveCredentialsCheck,
   ensureDefaultNegativeControlCredentialPolicy,
   hasApfsUserReadAcl,
   isPathInsideUserConfig,
   isSameFileInode,
   isValidCredentialsCheckEnvelope,
   isValidLaunchShimScript,
+  isValidPolicyInvalidEnvelope,
   liveTrustAnchorPaths,
   readApfsAclListing,
   readLiveTrustAnchor,
@@ -43,10 +46,21 @@ function assertLiveMacosNonRoot(): void {
   expect(process.getuid?.()).not.toBe(0);
 }
 
+function withTempDir(prefix: string, run: (tempDir: string) => void): void {
+  const tempDir = testFolder(prefix);
+  try {
+    run(tempDir);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
 describe("live trust-anchor helper verification", () => {
+  const sampleHome = join("/", "Users", "example-owner");
+
   test("liveTrustAnchorPaths resolves expected macOS custody and legacy paths", () => {
-    const sampleHome = join("/", "Users", "example-owner");
     const etcRoot = join("/", "private", "etc", "agent-credentials");
+    const usrLocal = join("/", "usr", "local");
     expect(liveTrustAnchorPaths(sampleHome)).toEqual({
       trustAnchorPath: join(etcRoot, "trust-anchor.json"),
       defaultCanaryPath: join(etcRoot, "canary.txt"),
@@ -54,11 +68,9 @@ describe("live trust-anchor helper verification", () => {
         etcRoot,
         "nc-user-policy-anchor.json",
       ),
-      launchShimPath: join("/", "usr", "local", "bin", "credentials"),
+      launchShimPath: join(usrLocal, "bin", "credentials"),
       compiledBinaryPath: join(
-        "/",
-        "usr",
-        "local",
+        usrLocal,
         "libexec",
         "agent-credentials",
         "credentials-bin",
@@ -76,123 +88,119 @@ describe("live trust-anchor helper verification", () => {
   test("hasApfsUserReadAcl matches exact user allow-read entries across generated ls -lde outputs", () => {
     const header = "-r--------+ 1 root  wheel  512 Dec  9 00:00 policy.json";
     const usernames = ["owner", "dev-user", "agent_01"];
-    const validPermissions = [
-      "read",
-      "read,readattr",
-      "readattr,read,readextattr",
+    const validPerms = ["read", "read,readattr", "readattr,read,readextattr"];
+    const modifyRights = [
+      "write",
+      "append",
+      "delete",
+      "writeattr",
+      "writeextattr",
+      "writesecurity",
+      "chown",
     ];
-    for (const username of usernames) {
-      for (const [index, permissions] of validPermissions.entries()) {
-        const directOutput = `${header}\n ${String(index)}: user:${username} allow ${permissions}`;
-        expect(hasApfsUserReadAcl(directOutput, username)).toBe(true);
-        const inheritedOutput = `${header}\n ${String(index)}: user:${username} inherited allow ${permissions}`;
-        expect(hasApfsUserReadAcl(inheritedOutput, username)).toBe(true);
+    for (const user of usernames) {
+      for (const [index, perms] of validPerms.entries()) {
+        const direct = `${header}\n ${String(index)}: user:${user} allow ${perms}`;
+        const inherited = `${header}\n ${String(index)}: user:${user} inherited allow ${perms}`;
+        expect(hasApfsUserReadAcl(direct, user)).toBe(true);
+        expect(hasApfsUserReadAcl(inherited, user)).toBe(true);
       }
       const rejectedOutputs = [
         "-r--------  1 root  wheel  512 Dec  9 00:00 policy.json",
-        `${header}\n 0: user:${username} deny read`,
-        `${header}\n 0: group:${username} allow read`,
-        `${header}\n 0: user:${username}2 allow read`,
-        `${header}\n 0: user:${username} allow readattr,readsecurity`,
+        `${header}\n 0: user:${user} deny read`,
+        `${header}\n 0: group:${user} allow read`,
+        `${header}\n 0: user:${user}2 allow read`,
+        `${header}\n 0: user:${user} allow readattr,readsecurity`,
+        ...modifyRights.map(
+          (right) => `${header}\n 0: user:${user} allow read,${right}`,
+        ),
+        `${header}\n 0: user:${user} allow read\n 1: everyone allow write`,
+        `${header}\n 0: user:${user} allow read\n 1: group:everyone allow write`,
       ];
       for (const rejected of rejectedOutputs) {
-        expect(hasApfsUserReadAcl(rejected, username)).toBe(false);
+        expect(hasApfsUserReadAcl(rejected, user)).toBe(false);
       }
     }
     expect(hasApfsUserReadAcl(" 0: user: allow read", "")).toBe(false);
   });
 
-  test("isValidCredentialsCheckEnvelope accepts valid credentials.check JSON and rejects malformed or mismatched envelopes", () => {
-    const validEnvelope = JSON.stringify({
-      result: {
-        commandIdentity: "credentials.check",
-        causeCode: "SUCCESS_UNCHANGED",
-        data: {
-          scopes: [
-            { scope: "playground", adapter: "keychain", readiness: "ready" },
-          ],
-        },
-      },
+  test("isValidCredentialsCheckEnvelope and isValidPolicyInvalidEnvelope validate check envelopes and fail closed", () => {
+    const envelope = (id: string, cause: string, data: unknown): string =>
+      JSON.stringify({
+        result: { commandIdentity: id, causeCode: cause, data },
+      });
+    const checkSuccess = envelope("credentials.check", "SUCCESS_UNCHANGED", {
+      scopes: [
+        { scope: "playground", adapter: "keychain", readiness: "ready" },
+      ],
     });
-    expect(isValidCredentialsCheckEnvelope(validEnvelope)).toBe(true);
-
-    const invalidInputs = [
+    const policyInvalid = envelope(
+      "credentials.check",
+      "DOMAIN_CREDENTIALS_POLICY_INVALID",
+      null,
+    );
+    const unconfigured = envelope(
+      "credentials.unconfigured",
+      "DOMAIN_CREDENTIALS_POLICY_INVALID",
+      null,
+    );
+    expect(isValidCredentialsCheckEnvelope(checkSuccess)).toBe(true);
+    expect(isValidPolicyInvalidEnvelope(policyInvalid)).toBe(true);
+    const badCheck = [
       "",
       "{not-json",
       "null",
       "[]",
-      JSON.stringify({}),
-      JSON.stringify({
-        result: {
-          commandIdentity: "credentials.unconfigured",
-          causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-          data: null,
-        },
-      }),
-      JSON.stringify({
-        result: {
-          commandIdentity: "credentials.check",
-          causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-          data: { scopes: [] },
-        },
-      }),
-      JSON.stringify({
-        result: {
-          commandIdentity: "credentials.check",
-          causeCode: "SUCCESS_UNCHANGED",
-          data: { scopes: "not-an-array" },
-        },
-      }),
+      "{}",
+      unconfigured,
+      policyInvalid,
+      envelope("credentials.check", "SUCCESS_UNCHANGED", { scopes: "bad" }),
     ];
-    for (const invalid of invalidInputs) {
+    for (const invalid of badCheck) {
       expect(isValidCredentialsCheckEnvelope(invalid)).toBe(false);
+    }
+    const badPolicyInvalid = [
+      "",
+      '{"result":{"commandIdentity":"credentials.check","causeCode":"DOMAIN_CREDENTIALS_POLICY_INVALID"',
+      "null",
+      "{}",
+      unconfigured,
+      checkSuccess,
+    ];
+    for (const invalid of badPolicyInvalid) {
+      expect(isValidPolicyInvalidEnvelope(invalid)).toBe(false);
     }
   });
 
   test("isValidLaunchShimScript accepts exact buildLaunchShim output for expected binary and rejects wrong binary or tampered scripts", () => {
-    const paths = liveTrustAnchorPaths(join("/", "Users", "example-owner"));
-    const expectedBinary = requireAbsolutePath(
-      paths.compiledBinaryPath,
+    const paths = liveTrustAnchorPaths(sampleHome);
+    const binPath = paths.compiledBinaryPath;
+    const expectedBin = requireAbsolutePath(binPath, "binaryPath");
+    const wrongBin = requireAbsolutePath(
+      join(sampleHome, ".local", "bin", "credentials-bin"),
       "binaryPath",
     );
-    const wrongBinary = requireAbsolutePath(
-      join("/", "Users", "example-owner", ".local", "bin", "credentials-bin"),
-      "binaryPath",
+    const envPath = join("/", "usr", "bin", "env");
+    expect(isValidLaunchShimScript(buildLaunchShim(expectedBin), binPath)).toBe(
+      true,
     );
-    expect(
-      isValidLaunchShimScript(
-        buildLaunchShim(expectedBinary),
-        paths.compiledBinaryPath,
-      ),
-    ).toBe(true);
-    expect(
-      isValidLaunchShimScript(
-        buildLaunchShim(wrongBinary),
-        paths.compiledBinaryPath,
-      ),
-    ).toBe(false);
-    expect(
-      isValidLaunchShimScript(
-        `#!/bin/sh\nexec ${join("/", "usr", "bin", "env")} -i -- '${paths.compiledBinaryPath}' "$@"\n`,
-        paths.compiledBinaryPath,
-      ),
-    ).toBe(false);
-    expect(
-      isValidLaunchShimScript(
-        `#!/bin/zsh -f\nexec ${join("/", "usr", "bin", "env")} -- '${paths.compiledBinaryPath}' "$@"\n`,
-        paths.compiledBinaryPath,
-      ),
-    ).toBe(false);
+    for (const rejected of [
+      buildLaunchShim(wrongBin),
+      `#!/bin/sh\nexec ${envPath} -i -- '${binPath}' "$@"\n`,
+      `#!/bin/zsh -f\nexec ${envPath} -- '${binPath}' "$@"\n`,
+    ]) {
+      expect(isValidLaunchShimScript(rejected, binPath)).toBe(false);
+    }
   });
 
   test("isPathInsideUserConfig distinguishes descendant paths from sibling prefixes", () => {
-    const sampleHome = join("/", "Users", "example-owner");
-    expect(
-      isPathInsideUserConfig(
-        join(sampleHome, ".config", "agent-credentials", "policy.json"),
-        sampleHome,
-      ),
-    ).toBe(true);
+    const inside = join(
+      sampleHome,
+      ".config",
+      "agent-credentials",
+      "policy.json",
+    );
+    expect(isPathInsideUserConfig(inside, sampleHome)).toBe(true);
     const rejectedPaths = [
       join(sampleHome, ".config"),
       join(sampleHome, ".config-other", "policy.json"),
@@ -206,47 +214,32 @@ describe("live trust-anchor helper verification", () => {
 
   test("captureErrorCode returns error code on throw and undefined when no error is thrown", () => {
     expect(captureErrorCode(() => {})).toBeUndefined();
-    const tempDir = testFolder("live-trust-anchor-err-");
-    try {
+    withTempDir("live-trust-anchor-err-", (tempDir) => {
       const missingPath = join(tempDir, "does-not-exist");
       expect(captureErrorCode(() => unlinkSync(missingPath))).toBe("ENOENT");
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+    });
   });
 
   test("isSameFileInode matches equal dev and ino pairs including hardlinks and rejects mismatches", () => {
-    expect(isSameFileInode({ dev: 1, ino: 42 }, { dev: 1, ino: 42 })).toBe(
-      true,
-    );
-    expect(isSameFileInode({ dev: 1, ino: 42 }, { dev: 2, ino: 42 })).toBe(
-      false,
-    );
-    expect(isSameFileInode({ dev: 1, ino: 42 }, { dev: 1, ino: 43 })).toBe(
-      false,
-    );
-    const tempDir = testFolder("live-trust-anchor-ino-");
-    try {
+    const base = { dev: 1, ino: 42 };
+    expect(isSameFileInode(base, { dev: 1, ino: 42 })).toBe(true);
+    expect(isSameFileInode(base, { dev: 2, ino: 42 })).toBe(false);
+    expect(isSameFileInode(base, { dev: 1, ino: 43 })).toBe(false);
+    withTempDir("live-trust-anchor-ino-", (tempDir) => {
       const sourcePath = join(tempDir, "source.json");
       const hardlinkPath = join(tempDir, "hardlink.json");
       const separatePath = join(tempDir, "separate.json");
       writeFileSync(sourcePath, "a");
       writeFileSync(separatePath, "a");
       linkSync(sourcePath, hardlinkPath);
-      expect(
-        isSameFileInode(lstatSync(sourcePath), lstatSync(hardlinkPath)),
-      ).toBe(true);
-      expect(
-        isSameFileInode(lstatSync(sourcePath), lstatSync(separatePath)),
-      ).toBe(false);
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+      const srcStat = lstatSync(sourcePath);
+      expect(isSameFileInode(srcStat, lstatSync(hardlinkPath))).toBe(true);
+      expect(isSameFileInode(srcStat, lstatSync(separatePath))).toBe(false);
+    });
   });
 
   test("attemptRefusedRenameWithRollback restores file if rename unexpectedly succeeds and returns error code on failure", () => {
-    const tempDir = testFolder("live-trust-anchor-rb-");
-    try {
+    withTempDir("live-trust-anchor-rb-", (tempDir) => {
       const sourcePath = join(tempDir, "canary.txt");
       const targetPath = join(tempDir, "canary-rename-refused.txt");
       writeFileSync(sourcePath, "canary-content");
@@ -262,22 +255,61 @@ describe("live trust-anchor helper verification", () => {
           targetPath,
         ),
       ).toBe("ENOENT");
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+
+      const existingTarget = join(tempDir, "existing-target.txt");
+      writeFileSync(existingTarget, "do-not-overwrite");
+      expect(() =>
+        attemptRefusedRenameWithRollback(sourcePath, existingTarget),
+      ).toThrow("already exists");
+      expect(readFileSync(existingTarget, "utf8")).toBe("do-not-overwrite");
+    });
   });
 
-  test("assertValidUserOwnedDirectPolicyFixture accepts valid 0600 policy and refuses symlink, 0644 mode, and malformed JSON", () => {
-    const tempDir = testFolder("live-trust-anchor-pol-");
-    try {
-      const validPath = join(tempDir, "valid-policy.json");
-      writeFileSync(validPath, JSON.stringify({ scopes: {}, rules: [] }), {
-        mode: 0o600,
-      });
-      chmodSync(validPath, 0o600);
+  test("ensureDefaultNegativeControlCredentialPolicy creates missing default policy exclusively and skips existing files or dangling symlinks", () => {
+    withTempDir("live-trust-anchor-nc-create-", (tempDir) => {
+      const defaultPath = join(tempDir, "nested", "nc-live-policy.json");
+      expect(
+        ensureDefaultNegativeControlCredentialPolicy(defaultPath, defaultPath),
+      ).toBe(true);
+      expect(lstatSync(defaultPath).mode & 0o777).toBe(0o600);
+      expect(
+        ensureDefaultNegativeControlCredentialPolicy(defaultPath, defaultPath),
+      ).toBe(false);
+
+      const danglingTarget = join(tempDir, "missing-target.json");
+      const danglingLink = join(tempDir, "dangling-policy.json");
+      symlinkSync(danglingTarget, danglingLink);
+      expect(
+        ensureDefaultNegativeControlCredentialPolicy(
+          danglingLink,
+          danglingLink,
+        ),
+      ).toBe(false);
+      expect(existsSync(danglingTarget)).toBe(false);
+    });
+  });
+
+  test("assertValidUserOwnedDirectPolicyFixture accepts valid 0600 policy and refuses symlink, 0644 mode, malformed JSON, and digest mismatch", () => {
+    withTempDir("live-trust-anchor-pol-", (tempDir) => {
+      const writePolicy = (
+        name: string,
+        body: string,
+        mode: number,
+      ): string => {
+        const filePath = join(tempDir, name);
+        writeFileSync(filePath, body, { mode });
+        chmodSync(filePath, mode);
+        return filePath;
+      };
+      const validJson = JSON.stringify({ scopes: {}, rules: [] });
+      const validPath = writePolicy("valid-policy.json", validJson, 0o600);
+      const validDigest = createHash("sha256").update(validJson).digest("hex");
       expect(() =>
-        assertValidUserOwnedDirectPolicyFixture(validPath),
+        assertValidUserOwnedDirectPolicyFixture(validPath, validDigest),
       ).not.toThrow();
+      expect(() =>
+        assertValidUserOwnedDirectPolicyFixture(validPath, "0".repeat(64)),
+      ).toThrow("policySha256");
 
       const symlinkPath = join(tempDir, "symlink-policy.json");
       symlinkSync(validPath, symlinkPath);
@@ -285,24 +317,20 @@ describe("live trust-anchor helper verification", () => {
         assertValidUserOwnedDirectPolicyFixture(symlinkPath),
       ).toThrow("regular non-symlink file");
 
-      const looseModePath = join(tempDir, "loose-policy.json");
-      writeFileSync(looseModePath, JSON.stringify({ scopes: {}, rules: [] }), {
-        mode: 0o644,
-      });
-      chmodSync(looseModePath, 0o644);
+      const looseModePath = writePolicy("loose-policy.json", validJson, 0o644);
       expect(() =>
         assertValidUserOwnedDirectPolicyFixture(looseModePath),
       ).toThrow("mode 0600");
 
-      const malformedPath = join(tempDir, "malformed-policy.json");
-      writeFileSync(malformedPath, "{not-json", { mode: 0o600 });
-      chmodSync(malformedPath, 0o600);
+      const malformedPath = writePolicy(
+        "malformed-policy.json",
+        "{not-json",
+        0o600,
+      );
       expect(() =>
         assertValidUserOwnedDirectPolicyFixture(malformedPath),
       ).toThrow("policy-json-invalid");
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+    });
   });
 });
 
@@ -326,9 +354,14 @@ describe.skipIf(!isLiveTrustAnchor)(
       const lsOutput = readApfsAclListing(credentialPolicyPath);
       if (!hasApfsUserReadAcl(lsOutput, username)) {
         throw new Error(
-          `Missing APFS read ACL for user ${username} on ${credentialPolicyPath}. ls -lde output:\n${lsOutput}`,
+          `Expected read-only APFS ACL for user ${username} on ${credentialPolicyPath}. ls -lde output:\n${lsOutput}`,
         );
       }
+      expect(
+        captureErrorCode(() =>
+          accessSync(credentialPolicyPath, constants.W_OK),
+        ),
+      ).toBe("EACCES");
 
       const checked = runLiveCredentialsCheck(paths.launchShimPath);
       expect(checked.exitCode).toBe(0);
@@ -361,35 +394,19 @@ describe.skipIf(!isLiveTrustAnchor)(
       const canaryPath =
         process.env.AGENT_CREDENTIALS_LIVE_CANARY_PATH ??
         paths.defaultCanaryPath;
-      if (!existsSync(canaryPath)) {
-        throw new Error(
-          `Missing root-owned canary file at ${canaryPath}. Create it or set AGENT_CREDENTIALS_LIVE_CANARY_PATH before running AGENT_CREDENTIALS_LIVE=trust-anchor.`,
-        );
-      }
-      expect(dirname(canaryPath)).toBe(dirname(paths.trustAnchorPath));
-      expect(canaryPath).not.toBe(paths.trustAnchorPath);
-      expect(realpathSync.native(canaryPath)).not.toBe(
-        realpathSync.native(paths.trustAnchorPath),
+      assertRootOwnedCanaryFile(
+        canaryPath,
+        paths.trustAnchorPath,
+        credentialPolicyPath,
       );
-      expect(canaryPath).not.toBe(credentialPolicyPath);
-      expect(realpathSync.native(canaryPath)).not.toBe(
-        realpathSync.native(credentialPolicyPath),
-      );
-
-      const canaryStat = lstatSync(canaryPath);
-      const trustAnchorStat = lstatSync(paths.trustAnchorPath);
-      const credentialPolicyStat = lstatSync(credentialPolicyPath);
-      expect(isSameFileInode(canaryStat, trustAnchorStat)).toBe(false);
-      expect(isSameFileInode(canaryStat, credentialPolicyStat)).toBe(false);
-      expect(canaryStat.isFile()).toBe(true);
-      expect(canaryStat.isSymbolicLink()).toBe(false);
-      expect(canaryStat.uid).toBe(0);
-      expect(canaryStat.gid).toBe(0);
 
       const siblingTarget = join(
         dirname(canaryPath),
-        "canary-rename-refused.txt",
+        `canary-rename-refused-${String(process.pid)}.txt`,
       );
+      expect(siblingTarget).not.toBe(paths.trustAnchorPath);
+      expect(siblingTarget).not.toBe(credentialPolicyPath);
+      expect(captureErrorCode(() => lstatSync(siblingTarget))).toBe("ENOENT");
       const renameCode = attemptRefusedRenameWithRollback(
         canaryPath,
         siblingTarget,
@@ -402,20 +419,16 @@ describe.skipIf(!isLiveTrustAnchor)(
     test("AGENT_CREDENTIALS_LIVE=trust-anchor: non-root APFS hardlink to trust anchor does not break credentials check --json", () => {
       assertLiveMacosNonRoot();
       const paths = liveTrustAnchorPaths(homedir());
-      const tempDir = testFolder("live-trust-anchor-ln-");
-      try {
+      withTempDir("live-trust-anchor-ln-", (tempDir) => {
         const hardlinkPath = join(tempDir, "trust-anchor-hardlink.json");
         linkSync(paths.trustAnchorPath, hardlinkPath);
         expect(lstatSync(paths.trustAnchorPath).nlink).toBeGreaterThanOrEqual(
           2,
         );
-
         const checked = runLiveCredentialsCheck(paths.launchShimPath);
         expect(checked.exitCode).toBe(0);
         expect(isValidCredentialsCheckEnvelope(checked.stdout)).toBe(true);
-      } finally {
-        rmSync(tempDir, { recursive: true, force: true });
-      }
+      });
     }, 60_000);
 
     test("AGENT_CREDENTIALS_LIVE=trust-anchor: negative control compiled live build refuses user-owned ~/.config policy with DOMAIN_CREDENTIALS_POLICY_INVALID", () => {
@@ -451,29 +464,24 @@ describe.skipIf(!isLiveTrustAnchor)(
         expect(existsSync(negativeControlCredentialPolicyPath)).toBe(true);
         assertValidUserOwnedDirectPolicyFixture(
           negativeControlCredentialPolicyPath,
+          negativeControlTrustAnchor.policySha256?.value,
         );
 
-        const positiveDir = join(tempDir, "positive-control");
-        const negativeDir = join(tempDir, "negative-control");
-        mkdirSync(positiveDir, { mode: 0o700 });
-        mkdirSync(negativeDir, { mode: 0o700 });
-
-        const positiveShimPath = compileLiveTrustAnchorBuildWithShim(
-          positiveDir,
+        const positiveRan = compileAndRunLiveCredentialsCheck(
+          tempDir,
+          "positive-control",
           paths.trustAnchorPath,
         );
-        const positiveRan = runLiveCredentialsCheck(positiveShimPath);
         expect(positiveRan.exitCode).toBe(0);
         expect(isValidCredentialsCheckEnvelope(positiveRan.stdout)).toBe(true);
 
-        const negativeShimPath = compileLiveTrustAnchorBuildWithShim(
-          negativeDir,
+        const ran = compileAndRunLiveCredentialsCheck(
+          tempDir,
+          "negative-control",
           negativeControlTrustAnchorPath,
         );
-        const ran = runLiveCredentialsCheck(negativeShimPath);
         expect(ran.exitCode).toBe(3);
-        expect(ran.stdout).toContain("DOMAIN_CREDENTIALS_POLICY_INVALID");
-        expect(ran.stdout).not.toContain("credentials.unconfigured");
+        expect(isValidPolicyInvalidEnvelope(ran.stdout)).toBe(true);
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
         if (createdNegativeControlCredentialPolicy) {
