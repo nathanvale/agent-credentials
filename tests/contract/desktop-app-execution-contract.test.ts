@@ -13,14 +13,18 @@ import { runInProcess } from "agent-cli-kernel";
 import { testBuild } from "../../src/builds/test.ts";
 import {
   makeFixtureId,
-  makeFixtureOpReference,
   makeReleaseScopeSettings,
+  makeReleaseSecretReference,
   readOpRecords,
   releaseAdapterNames,
   writeOpDouble,
   writePolicyFile,
 } from "../support/credentials-fixtures.ts";
 import { createReleaseSuiteWorkspace } from "../support/desktop-app-fixtures.ts";
+import {
+  readSecurityRecords,
+  writeSecurityDouble,
+} from "../support/keychain-fixtures.ts";
 import {
   assertNoSurvivors,
   isProcessAlive,
@@ -61,6 +65,9 @@ describe.each(releaseAdapterNames)(
           stateRoot: ws.stateRoot,
           opPath: ws.opPath,
           opSha256: ws.opSha256,
+          securityPath: ws.securityPath,
+          keychainSecretValue: ws.secretValue,
+          keychainRecordFile: ws.keychainRecordFile,
         });
         expect(compiled.exitCode).toBe(0);
 
@@ -97,17 +104,30 @@ describe.each(releaseAdapterNames)(
         expect(existsSync(ws.markers.callerHook)).toBe(false);
         expect(existsSync(ws.markers.workingHook)).toBe(true);
 
-        const records = readOpRecords(ws.recordFile);
-        expect(records).toHaveLength(1);
-        if (adapterName === "desktop-app") {
-          expect(records[0]?.argv.slice(0, 3)).toEqual([
-            "read",
-            "--account",
-            ws.account,
-          ]);
-          expect(records[0]?.env.OP_SERVICE_ACCOUNT_TOKEN).toBeUndefined();
+        if (adapterName === "keychain") {
+          const kcLines = readFileSync(ws.keychainRecordFile, "utf8")
+            .trim()
+            .split("\n");
+          expect(kcLines).toHaveLength(1);
+          expect(JSON.parse(kcLines[0] ?? "{}")).toEqual({
+            service: ws.keychainService,
+            account: ws.keychainAccount,
+          });
         } else {
-          expect(records[0]?.env.OP_SERVICE_ACCOUNT_TOKEN).toBe(ws.tokenValue);
+          const records = readOpRecords(ws.recordFile);
+          expect(records).toHaveLength(1);
+          if (adapterName === "desktop-app") {
+            expect(records[0]?.argv.slice(0, 3)).toEqual([
+              "read",
+              "--account",
+              ws.account,
+            ]);
+            expect(records[0]?.env.OP_SERVICE_ACCOUNT_TOKEN).toBeUndefined();
+          } else {
+            expect(records[0]?.env.OP_SERVICE_ACCOUNT_TOKEN).toBe(
+              ws.tokenValue,
+            );
+          }
         }
       } finally {
         rmSync(ws.root, { recursive: true, force: true });
@@ -166,11 +186,17 @@ describe.each(releaseAdapterNames)(
           secretValue: leakySecret,
           failWithLeak: true,
         });
+        const leakySecurity = writeSecurityDouble(leakyRoot, {
+          recordFile: join(leakyRoot, "leaky-security.jsonl"),
+          mode: "unavailable",
+          leakSecretValue: leakySecret,
+        });
         const dummyChild = join(leakyRoot, "dummy-child.ts");
         writeFileSync(dummyChild, `#!${process.execPath}\nprocess.exit(0);\n`, {
           mode: 0o700,
         });
         chmodSync(dummyChild, 0o700);
+        const leakyKeychainService = "fixture.keychain.leaky.c7";
         const leakyPolicy = writePolicyFile(
           join(leakyRoot, "policy-dir"),
           "policy.json",
@@ -180,6 +206,7 @@ describe.each(releaseAdapterNames)(
                 vaultId: makeFixtureId("a"),
                 tokenPath: leakyWs.tokenPath,
                 account: "acct-leaky-c7",
+                service: leakyKeychainService,
               }),
             },
             rules: [
@@ -187,7 +214,13 @@ describe.each(releaseAdapterNames)(
                 label: "leaky-rule",
                 name: "Leaky op rule",
                 scope: "leaky-scope",
-                reference: makeFixtureOpReference("a", "b", "credential"),
+                reference: makeReleaseSecretReference(adapterName, {
+                  vaultChar: "a",
+                  itemChar: "b",
+                  field: "credential",
+                  service: leakyKeychainService,
+                  keychainAccount: "leaky-account",
+                }),
                 program: dummyChild,
                 args: [],
                 cwd: leakyWs.workingFolder,
@@ -200,6 +233,8 @@ describe.each(releaseAdapterNames)(
           stateRoot: leakyWs.stateRoot,
           opPath: leakyOp.path,
           opSha256: leakyOp.sha256,
+          securityPath: leakySecurity.path,
+          keychainErrorMessage: `keychain error with secret ${leakySecret}`,
           userHome: leakyWs.userHome,
           diagnosticsStateHome: leakyWs.diagnosticsStateHome,
         });
@@ -239,6 +274,8 @@ describe.each(releaseAdapterNames)(
             stateRoot: ws.stateRoot,
             opPath: ws.opDouble.path,
             opSha256: ws.opDouble.sha256,
+            securityPath: ws.securityDouble.path,
+            readKeychainSecret: ws.readKeychainSecret,
             userHome: ws.userHome,
             callerFolder: () => badCaller,
           });
@@ -266,6 +303,8 @@ describe.each(releaseAdapterNames)(
           });
         }
         expect(readOpRecords(ws.recordFile)).toEqual([]);
+        expect(readSecurityRecords(ws.securityRecordFile)).toEqual([]);
+        expect(ws.keychainCalls).toEqual([]);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
@@ -298,6 +337,10 @@ describe.each(releaseAdapterNames)(
           termMarkerFile,
           grandchildDetached: false,
         });
+        const groupKeychainService = `fixture.keychain.c9.${adapterName}`;
+        const groupSecurity = writeSecurityDouble(root, {
+          recordFile: join(root, "security-group.jsonl"),
+        });
         const groupPolicy = writePolicyFile(
           join(root, "group-policy"),
           "policy.json",
@@ -307,6 +350,7 @@ describe.each(releaseAdapterNames)(
                 vaultId: makeFixtureId("a"),
                 tokenPath,
                 account: `acct-c9-group-${adapterName}`,
+                service: groupKeychainService,
               }),
             },
             rules: [
@@ -314,7 +358,13 @@ describe.each(releaseAdapterNames)(
                 label: "group-timeout-rule",
                 name: "Group timeout rule",
                 scope: "group-scope",
-                reference: makeFixtureOpReference("a", "b", "credential"),
+                reference: makeReleaseSecretReference(adapterName, {
+                  vaultChar: "a",
+                  itemChar: "b",
+                  field: "credential",
+                  service: groupKeychainService,
+                  keychainAccount: "group-account",
+                }),
                 program: groupProgram,
                 args: [],
                 cwd: workingFolder,
@@ -328,6 +378,8 @@ describe.each(releaseAdapterNames)(
           stateRoot: join(root, "group-state"),
           opPath: opDouble.path,
           opSha256: opDouble.sha256,
+          securityPath: groupSecurity.path,
+          readKeychainSecret: () => Promise.resolve(`c9-secret-${adapterName}`),
           userHome,
           callerFolder: () => callerFolder,
         });

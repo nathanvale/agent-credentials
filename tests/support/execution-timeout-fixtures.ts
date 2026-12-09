@@ -10,8 +10,8 @@ import { basename, dirname, join } from "node:path";
 import { testBuild } from "../../src/builds/test.ts";
 import {
   makeFixtureId,
-  makeFixtureOpReference,
   makeReleaseScopeSettings,
+  makeReleaseSecretReference,
   type ReleaseAdapterName,
   writeExecutableWithSha256,
   writePolicyFile,
@@ -214,26 +214,32 @@ export function createStallOperationBuild(options: {
     fileName: "op-stall.ts",
     pidFile,
   });
+  const adapter = options.adapter ?? "service-account";
+  const keychainService = `fixture.keychain.stall.${options.name}`;
   const policyPath = writePolicyFile(
     join(subRoot, "policy-dir"),
     "policy.json",
     {
       scopes: {
-        "stall-scope": makeReleaseScopeSettings(
-          options.adapter ?? "service-account",
-          {
-            vaultId: makeFixtureId("a"),
-            tokenPath: options.tokenPath,
-            account: `acct-check9-${options.name}`,
-          },
-        ),
+        "stall-scope": makeReleaseScopeSettings(adapter, {
+          vaultId: makeFixtureId("a"),
+          tokenPath: options.tokenPath,
+          account: `acct-check9-${options.name}`,
+          service: keychainService,
+        }),
       },
       rules: [
         {
           label: "stall-rule",
           name: "Stall rule",
           scope: "stall-scope",
-          reference: makeFixtureOpReference("a", "b", "credential"),
+          reference: makeReleaseSecretReference(adapter, {
+            vaultChar: "a",
+            itemChar: "b",
+            field: "credential",
+            service: keychainService,
+            keychainAccount: "stall-account",
+          }),
           program: options.dummyChild,
           args: [],
           cwd: options.workingFolder,
@@ -246,6 +252,8 @@ export function createStallOperationBuild(options: {
     stateRoot: join(subRoot, "state"),
     opPath: opDouble.path,
     opSha256: opDouble.sha256,
+    securityPath: opDouble.path,
+    readKeychainSecret: () => new Promise<string | null>(() => {}),
     userHome: options.userHome,
     callerFolder: () => options.callerFolder,
   });

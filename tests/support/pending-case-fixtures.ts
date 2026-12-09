@@ -29,12 +29,13 @@ import {
 import {
   independentRuleDigestOracle,
   makeFixtureId,
-  makeFixtureOpReference,
   makeReleaseScopeSettings,
+  makeReleaseSecretReference,
   type ReleaseAdapterName,
   writeOpDouble,
   writePolicyFile,
 } from "./credentials-fixtures.ts";
+import { writeSecurityDouble } from "./keychain-fixtures.ts";
 import {
   isProcessAlive,
   killPidBestEffort,
@@ -128,6 +129,8 @@ export function createWaitingServiceAccountWorkspace(
   readonly recordFile: string;
   readonly opPath: string;
   readonly opSha256: string;
+  readonly securityPath: string;
+  readonly secretValue: string;
   readonly policyPath: string;
   readonly expectedDigest: string;
 } {
@@ -147,21 +150,26 @@ export function createWaitingServiceAccountWorkspace(
     recordFile,
     secretValue: options.secretValue,
   });
-  const reference = makeFixtureOpReference(
-    options.vaultChar,
-    options.itemChar,
-    "credential",
-  );
+  const securityDouble = writeSecurityDouble(root, {
+    recordFile: join(root, "security-record.jsonl"),
+  });
+  const adapter = options.adapter ?? "service-account";
+  const keychainService = `fixture.keychain.check8.${options.label}`;
+  const reference = makeReleaseSecretReference(adapter, {
+    vaultChar: options.vaultChar,
+    itemChar: options.itemChar,
+    field: "credential",
+    service: keychainService,
+    keychainAccount: `acct-${options.label}`,
+  });
   const policyPath = writePolicyFile(join(root, "policy-dir"), "policy.json", {
     scopes: {
-      "fixture-scope": makeReleaseScopeSettings(
-        options.adapter ?? "service-account",
-        {
-          vaultId: makeFixtureId(options.vaultChar),
-          tokenPath,
-          account: `acct-check8-${options.label}`,
-        },
-      ),
+      "fixture-scope": makeReleaseScopeSettings(adapter, {
+        vaultId: makeFixtureId(options.vaultChar),
+        tokenPath,
+        account: `acct-check8-${options.label}`,
+        service: keychainService,
+      }),
     },
     rules: [
       {
@@ -194,6 +202,8 @@ export function createWaitingServiceAccountWorkspace(
     recordFile,
     opPath: opDouble.path,
     opSha256: opDouble.sha256,
+    securityPath: securityDouble.path,
+    secretValue: options.secretValue,
     policyPath,
     expectedDigest,
   };

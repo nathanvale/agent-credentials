@@ -3,13 +3,14 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import {
   makeFixtureId,
-  makeFixtureOpReference,
   makeReleaseScopeSettings,
+  makeReleaseSecretReference,
   type ReleaseAdapterName,
   sha256Hex,
   writeOpDouble,
   writePolicyFile,
 } from "./credentials-fixtures.ts";
+import { writeSecurityDouble } from "./keychain-fixtures.ts";
 import { testFolder } from "./test-folder.ts";
 
 export const repoRoot = join(import.meta.dir, "../..");
@@ -33,6 +34,10 @@ type Check5Workspace = {
   readonly childPath: string;
   readonly opPath: string;
   readonly opSha256: string;
+  readonly securityPath: string;
+  readonly keychainService: string;
+  readonly keychainAccount: string;
+  readonly keychainRecordFile: string;
   readonly recordFile: string;
   readonly tokenValue: string;
   readonly account: string;
@@ -182,6 +187,12 @@ export function createCheck5Workspace(
   const secretValue = "check5-real-secret-value";
   const recordFile = join(root, "op-record.jsonl");
   const opDouble = writeOpDouble(root, { recordFile, secretValue });
+  const securityDouble = writeSecurityDouble(root, {
+    recordFile: join(root, "security-record.jsonl"),
+  });
+  const keychainRecordFile = join(root, "keychain-record.jsonl");
+  const keychainService = "fixture.keychain.check5";
+  const keychainAccount = "check5-account";
 
   const childPath = join(root, "hook-child.ts");
   writeHookChild(childPath, {
@@ -196,6 +207,7 @@ export function createCheck5Workspace(
     vaultId: makeFixtureId("a"),
     tokenPath,
     account,
+    service: keychainService,
   });
 
   const policyPath = writePolicyFile(policyFolder, "policy.json", {
@@ -205,7 +217,13 @@ export function createCheck5Workspace(
         label: "check5-rule",
         name: "Check 5 rule",
         scope: "fixture-scope",
-        reference: makeFixtureOpReference("a", "b", "credential"),
+        reference: makeReleaseSecretReference(adapter, {
+          vaultChar: "a",
+          itemChar: "b",
+          field: "credential",
+          service: keychainService,
+          keychainAccount,
+        }),
         program: childPath,
         args: [],
         cwd: workingFolder,
@@ -248,6 +266,10 @@ export function createCheck5Workspace(
     childPath,
     opPath: opDouble.path,
     opSha256: opDouble.sha256,
+    securityPath: securityDouble.path,
+    keychainService,
+    keychainAccount,
+    keychainRecordFile,
     recordFile,
     tokenValue,
     account,
@@ -270,6 +292,9 @@ export function compileTestBinary(options: {
   readonly stateRoot: string;
   readonly opPath: string;
   readonly opSha256: string;
+  readonly securityPath?: string;
+  readonly keychainSecretValue?: string;
+  readonly keychainRecordFile?: string;
   readonly allowAutoloadBunfig?: boolean;
   readonly allowAutoloadDotenv?: boolean;
 }): { readonly exitCode: number; readonly stderr: string } {
@@ -289,6 +314,26 @@ export function compileTestBinary(options: {
     `BUILD_OP_PATH=${JSON.stringify(options.opPath)}`,
     "--define",
     `BUILD_OP_SHA256=${JSON.stringify(options.opSha256)}`,
+  );
+  if (options.securityPath !== undefined) {
+    args.push(
+      "--define",
+      `BUILD_SECURITY_PATH=${JSON.stringify(options.securityPath)}`,
+    );
+  }
+  if (options.keychainSecretValue !== undefined) {
+    args.push(
+      "--define",
+      `BUILD_KEYCHAIN_SECRET_VALUE=${JSON.stringify(options.keychainSecretValue)}`,
+    );
+  }
+  if (options.keychainRecordFile !== undefined) {
+    args.push(
+      "--define",
+      `BUILD_KEYCHAIN_RECORD_FILE=${JSON.stringify(options.keychainRecordFile)}`,
+    );
+  }
+  args.push(
     options.entryFile ?? join(repoRoot, "src/builds/test.ts"),
     "--outfile",
     options.outfile,

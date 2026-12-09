@@ -33,6 +33,10 @@ import {
   readAdapterReportsMissingOnCheck,
   siblingReleaseAdapter,
 } from "../support/desktop-app-fixtures.ts";
+import {
+  assertSecurityCheckReferenceRecord,
+  readSecurityRecords,
+} from "../support/keychain-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
 
 describe("spec 2 check 5 and carried round-4: ReadOnceSecret and stall budget", () => {
@@ -45,12 +49,6 @@ describe("spec 2 check 5 and carried round-4: ReadOnceSecret and stall budget", 
     const parsedRef = readOnePasswordSecretReference(
       makeFixtureOpReference("a", "b", "credential"),
     );
-    expect(opPath).toBeDefined();
-    expect(userHome).toBeDefined();
-    expect(scope).toBeDefined();
-    expect(vaultId).toBeDefined();
-    expect(account).toBeDefined();
-    expect(parsedRef).toBeDefined();
     if (
       opPath === undefined ||
       userHome === undefined ||
@@ -58,8 +56,9 @@ describe("spec 2 check 5 and carried round-4: ReadOnceSecret and stall budget", 
       vaultId === undefined ||
       account === undefined ||
       parsedRef === undefined
-    )
-      return;
+    ) {
+      throw new Error("Fixture values failed to parse.");
+    }
 
     const secretValue = `desktop-read-once-${makeRandomFixtureAccount()}`;
     const requests: ProgramRequest[] = [];
@@ -151,6 +150,7 @@ describe.each(releaseAdapterNames)(
 
         for (const entry of deliveryCases) {
           rmSync(ws.recordFile, { force: true });
+          ws.keychainCalls.length = 0;
           const ran = await run([
             "exec",
             "--label",
@@ -167,21 +167,27 @@ describe.each(releaseAdapterNames)(
           });
           expect(JSON.stringify(ran)).not.toContain(ws.secretValue);
 
-          const records = readOpRecords(ws.recordFile);
-          expect(records).toHaveLength(1);
-          if (records[0] !== undefined) {
-            if (adapterName === "desktop-app") {
-              assertDesktopReadRecord(
-                records[0],
-                ws.account,
-                ws.opRef,
-                ws.userHome,
-              );
-            } else {
-              expect(records[0].argv).toEqual(["read", ws.opRef]);
-              expect(records[0].env.OP_SERVICE_ACCOUNT_TOKEN).toBe(
-                ws.tokenValue,
-              );
+          if (adapterName === "keychain") {
+            expect(ws.keychainCalls).toEqual([
+              { service: ws.keychainService, account: ws.keychainAccount },
+            ]);
+          } else {
+            const records = readOpRecords(ws.recordFile);
+            expect(records).toHaveLength(1);
+            if (records[0] !== undefined) {
+              if (adapterName === "desktop-app") {
+                assertDesktopReadRecord(
+                  records[0],
+                  ws.account,
+                  ws.opRef,
+                  ws.userHome,
+                );
+              } else {
+                expect(records[0].argv).toEqual(["read", ws.opRef]);
+                expect(records[0].env.OP_SERVICE_ACCOUNT_TOKEN).toBe(
+                  ws.tokenValue,
+                );
+              }
             }
           }
         }
@@ -318,6 +324,8 @@ describe.each(releaseAdapterNames)(
           expect(JSON.stringify(result)).toContain("obtain-approval");
         }
         expect(readOpRecords(ws.recordFile)).toEqual([]);
+        expect(readSecurityRecords(ws.securityRecordFile)).toEqual([]);
+        expect(ws.keychainCalls).toEqual([]);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
@@ -363,6 +371,7 @@ describe.each(releaseAdapterNames)(
         expect(existsSync(ws.stateRoot)).toBe(false);
 
         rmSync(ws.recordFile, { force: true });
+        rmSync(ws.securityRecordFile, { force: true });
         const presentLabel = await run([
           "check",
           "--label",
@@ -384,10 +393,24 @@ describe.each(releaseAdapterNames)(
           },
         });
         expect(JSON.stringify(presentLabel)).not.toContain(ws.secretValue);
-        const labelRecords = readOpRecords(ws.recordFile);
-        expect(labelRecords).toHaveLength(1);
-        if (labelRecords[0] !== undefined && adapterName === "desktop-app") {
-          assertDesktopCheckRecord(labelRecords[0], ws.userHome);
+        if (adapterName === "keychain") {
+          const securityRecords = readSecurityRecords(ws.securityRecordFile);
+          expect(securityRecords).toHaveLength(1);
+          if (securityRecords[0] !== undefined) {
+            assertSecurityCheckReferenceRecord(
+              securityRecords[0],
+              ws.keychainService,
+              ws.keychainAccount,
+              ws.userHome,
+            );
+          }
+          expect(ws.keychainCalls).toEqual([]);
+        } else {
+          const labelRecords = readOpRecords(ws.recordFile);
+          expect(labelRecords).toHaveLength(1);
+          if (labelRecords[0] !== undefined && adapterName === "desktop-app") {
+            assertDesktopCheckRecord(labelRecords[0], ws.userHome);
+          }
         }
 
         const missingWs = createReleaseSuiteWorkspace(
@@ -444,7 +467,12 @@ describe.each(releaseAdapterNames)(
         expect(JSON.stringify(absentExec)).toContain("provision-secret");
 
         rmSync(ws.recordFile, { force: true });
-        writeFileSync(ws.opDouble.path, "#!/bin/sh\necho tampered\n", {
+        rmSync(ws.securityRecordFile, { force: true });
+        const targetExecutable =
+          adapterName === "keychain"
+            ? ws.securityDouble.path
+            : ws.opDouble.path;
+        writeFileSync(targetExecutable, "#!/bin/sh\necho tampered\n", {
           mode: 0o700,
         });
         const tamperedCheck = await run([
@@ -461,6 +489,7 @@ describe.each(releaseAdapterNames)(
           },
         });
         expect(readOpRecords(ws.recordFile)).toEqual([]);
+        expect(readSecurityRecords(ws.securityRecordFile)).toEqual([]);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }

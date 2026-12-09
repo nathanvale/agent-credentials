@@ -13,7 +13,7 @@ The host-owned file declaring allowed **Secret scopes** and **Access rules** for
 _Avoid_: policy (unqualified, outside the policy file); allowlist; config (for the credential policy)
 
 **Secret scope**:
-A 1Password vault (with a **Token source** for the **Service-account adapter** or an `account` field for the **Desktop-app adapter**) or macOS Keychain service that is part of a **Credential policy** and mapped to one **Credential adapter**; see also **Secret reference**.
+A 1Password vault (with a **Token source** for the **Service-account adapter** or an `account` field for the **Desktop-app adapter**) or macOS Keychain service (with a `service` field for the **Keychain adapter**) that is part of a **Credential policy** and mapped to one **Credential adapter**; see also **Secret reference**.
 Here Secret scope means a policy-allowed container of secrets, not an OAuth permission or a state add-on coordination lock resource.
 _Avoid_: scope (unqualified, outside the policy file); vault (when a Keychain service is also meant); namespace
 
@@ -91,7 +91,7 @@ A kind of **Credential adapter** that reads 1Password secrets through the intera
 _Avoid_: desktop adapter, interactive adapter, Touch ID adapter
 
 **Keychain adapter**:
-A kind of **Credential adapter** that checks and reads read-only items from the macOS login Keychain.
+A kind of **Credential adapter** that checks and reads read-only items from the macOS login Keychain using the **Secret scope**'s `service` field (`KeychainService`, a non-flag, non-traversal Keychain service name) and `keychain://<service>/<account>` **Secret references**, checking **Readiness** with `/usr/bin/security find-generic-password` (reporting `missing` on check) and reading values with `Bun.secrets.get`.
 _Avoid_: Bun.secrets adapter, macOS adapter
 
 **In-memory test adapter**:

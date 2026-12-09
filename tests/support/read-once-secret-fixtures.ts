@@ -13,14 +13,16 @@ import { fileURLToPath } from "node:url";
 import { diagnosticsAddon } from "agent-cli-kernel/addons/diagnostics";
 import { credentialsCliName } from "../../src/shared/credential-causes.ts";
 import {
+  createWorkspaceDirs,
   makeFixtureId,
-  makeFixtureOpReference,
   makeReleaseScopeSettings,
+  makeReleaseSecretReference,
   type ReleaseAdapterName,
   sha256Hex,
   writeExecutableWithSha256,
   writePolicyFile,
 } from "./credentials-fixtures.ts";
+import { writeSecurityDouble } from "./keychain-fixtures.ts";
 
 type LeakHit = {
   readonly sink: string;
@@ -51,28 +53,15 @@ type SecretScanWorkspace = {
 };
 
 export function createSecretScanWorkspace(root: string): SecretScanWorkspace {
-  const userHome = join(root, "home");
-  const workingFolder = join(root, "work");
-  const callerFolder = join(root, "caller");
-  const stateRoot = join(root, "state");
+  const dirs = createWorkspaceDirs(root);
   const diagnosticsStateHome = join(root, "xdg-state");
-  mkdirSync(userHome, { recursive: true, mode: 0o700 });
-  mkdirSync(workingFolder, { recursive: true, mode: 0o700 });
-  mkdirSync(callerFolder, { recursive: true, mode: 0o700 });
   mkdirSync(diagnosticsStateHome, { recursive: true, mode: 0o700 });
   chmodSync(diagnosticsStateHome, 0o700);
   const tokenPath = join(root, "sa-token");
   writeFileSync(tokenPath, `ops_tok_${randomBytes(8).toString("hex")}\n`, {
     mode: 0o600,
   });
-  return {
-    userHome,
-    workingFolder,
-    callerFolder,
-    stateRoot,
-    diagnosticsStateHome,
-    tokenPath,
-  };
+  return { ...dirs, diagnosticsStateHome, tokenPath };
 }
 
 export function collectFilesRecursively(root: string): readonly string[] {
@@ -288,6 +277,9 @@ export function writeCliRunner(
     readonly opSha256: string;
     readonly userHome: string;
     readonly diagnosticsStateHome: string;
+    readonly securityPath?: string;
+    readonly keychainSecretValue?: string;
+    readonly keychainErrorMessage?: string;
     readonly plantedLeak?: {
       readonly stdout?: string;
       readonly stderr?: string;
@@ -297,12 +289,19 @@ export function writeCliRunner(
   const runnerPath = join(root, config.fileName ?? "run-credentials.ts");
   const kernelModule = fileURLToPath(import.meta.resolve("agent-cli-kernel"));
   const testBuildModule = join(process.cwd(), "src", "builds", "test.ts");
-  const plantedStdout = config.plantedLeak?.stdout ?? null;
-  const plantedStderr = config.plantedLeak?.stderr ?? null;
+  const extraLines = [
+    config.securityPath !== undefined
+      ? `securityPath: ${JSON.stringify(config.securityPath)},`
+      : "",
+    config.keychainErrorMessage !== undefined
+      ? `readKeychainSecret: () => Promise.reject(new Error(${JSON.stringify(config.keychainErrorMessage)})),`
+      : config.keychainSecretValue !== undefined
+        ? `readKeychainSecret: () => Promise.resolve(${JSON.stringify(config.keychainSecretValue)}),`
+        : "",
+  ].filter((line) => line.length > 0);
   const code = `import { writeSync } from "node:fs";
 import { runProcess } from ${JSON.stringify(kernelModule)};
 import { testBuild } from ${JSON.stringify(testBuildModule)};
-
 const built = testBuild({
   policyPath: ${JSON.stringify(config.policyPath)},
   stateRoot: ${JSON.stringify(config.stateRoot)},
@@ -310,13 +309,12 @@ const built = testBuild({
   opSha256: ${JSON.stringify(config.opSha256)},
   userHome: ${JSON.stringify(config.userHome)},
   environment: { XDG_STATE_HOME: ${JSON.stringify(config.diagnosticsStateHome)} },
+  ${extraLines.join("\n  ")}
 });
-
-const plantedStdout = ${JSON.stringify(plantedStdout)};
-const plantedStderr = ${JSON.stringify(plantedStderr)};
+const plantedStdout = ${JSON.stringify(config.plantedLeak?.stdout ?? null)};
+const plantedStderr = ${JSON.stringify(config.plantedLeak?.stderr ?? null)};
 if (plantedStdout !== null) writeSync(1, plantedStdout);
 if (plantedStderr !== null) writeSync(2, plantedStderr);
-
 await runProcess(built.contract, built.setup)(process.argv.slice(2));
 `;
   writeFileSync(runnerPath, code, { mode: 0o700 });
@@ -368,78 +366,80 @@ export function setupPrintingChildSuite(
     secretValue,
     failWithLeak: false,
   });
-  const specs: readonly {
-    readonly label: string;
-    readonly name: string;
-    readonly delivery:
-      | { readonly kind: "stdin" }
-      | { readonly kind: "env"; readonly variable: string };
-    readonly childExit: number;
-    readonly expectedExit: number;
-    readonly expectedCause: string;
-  }[] = [
-    {
-      label: "stdin-ok",
-      name: "Stdin printing child exit 0",
-      delivery: { kind: "stdin" },
-      childExit: 0,
-      expectedExit: 0,
-      expectedCause: "SUCCESS_COMPLETED",
-    },
-    {
-      label: "stdin-fail",
-      name: "Stdin printing child exit 7",
-      delivery: { kind: "stdin" },
-      childExit: 7,
-      expectedExit: 3,
-      expectedCause: "DOMAIN_CREDENTIALS_CHILD_FAILED",
-    },
-    {
-      label: "env-ok",
-      name: "Env printing child exit 0",
-      delivery: { kind: "env", variable: "APP_API_TOKEN" },
-      childExit: 0,
-      expectedExit: 0,
-      expectedCause: "SUCCESS_COMPLETED",
-    },
-    {
-      label: "env-fail",
-      name: "Env printing child exit 9",
-      delivery: { kind: "env", variable: "APP_API_TOKEN" },
-      childExit: 9,
-      expectedExit: 3,
-      expectedCause: "DOMAIN_CREDENTIALS_CHILD_FAILED",
-    },
-  ];
-  const opRef = makeFixtureOpReference("a", "b", "credential");
+  const specs = [
+    [
+      "stdin-ok",
+      "Stdin printing child exit 0",
+      { kind: "stdin" },
+      0,
+      0,
+      "SUCCESS_COMPLETED",
+    ],
+    [
+      "stdin-fail",
+      "Stdin printing child exit 7",
+      { kind: "stdin" },
+      7,
+      3,
+      "DOMAIN_CREDENTIALS_CHILD_FAILED",
+    ],
+    [
+      "env-ok",
+      "Env printing child exit 0",
+      { kind: "env", variable: "APP_API_TOKEN" },
+      0,
+      0,
+      "SUCCESS_COMPLETED",
+    ],
+    [
+      "env-fail",
+      "Env printing child exit 9",
+      { kind: "env", variable: "APP_API_TOKEN" },
+      9,
+      3,
+      "DOMAIN_CREDENTIALS_CHILD_FAILED",
+    ],
+  ] as const;
+  const keychainService = "fixture.keychain.check7";
+  const securityDouble = writeSecurityDouble(root, {
+    recordFile: join(root, "security-normal.jsonl"),
+  });
+  const opRef = makeReleaseSecretReference(adapter, {
+    vaultChar: "a",
+    itemChar: "b",
+    field: "credential",
+    service: keychainService,
+    keychainAccount: "check7-account",
+  });
   const cases: PrintingChildCase[] = [];
   const rules: Record<string, unknown>[] = [];
-  for (const spec of specs) {
-    const markerFile = join(root, `${spec.label}.marker`);
+  for (const [
+    label,
+    name,
+    delivery,
+    childExit,
+    expectedExit,
+    expectedCause,
+  ] of specs) {
+    const markerFile = join(root, `${label}.marker`);
     const program = writePrintingChild(root, {
-      fileName: `${spec.label}.ts`,
-      delivery: spec.delivery,
+      fileName: `${label}.ts`,
+      delivery,
       expectedSecretSha256,
       expectedArgs,
       markerFile,
-      exitCode: spec.childExit,
+      exitCode: childExit,
     });
-    cases.push({
-      label: spec.label,
-      program,
-      markerFile,
-      expectedExit: spec.expectedExit,
-      expectedCause: spec.expectedCause,
-    });
+    cases.push({ label, program, markerFile, expectedExit, expectedCause });
     rules.push({
-      label: spec.label,
-      name: spec.name,
+      label,
+      name,
       scope: "fixture-scope",
       reference: opRef,
       program,
       args: expectedArgs,
       cwd: ws.workingFolder,
-      delivery: spec.delivery,
+      delivery,
     });
   }
   const policyPath = writePolicyFile(join(root, "policy-dir"), "policy.json", {
@@ -448,6 +448,7 @@ export function setupPrintingChildSuite(
         vaultId: makeFixtureId("a"),
         tokenPath: ws.tokenPath,
         account: "acct-check7-fixture",
+        service: keychainService,
       }),
     },
     rules,
@@ -457,6 +458,8 @@ export function setupPrintingChildSuite(
     stateRoot: ws.stateRoot,
     opPath: opDouble.path,
     opSha256: opDouble.sha256,
+    securityPath: securityDouble.path,
+    keychainSecretValue: secretValue,
     userHome: ws.userHome,
     diagnosticsStateHome: ws.diagnosticsStateHome,
   });

@@ -7,6 +7,7 @@ import type {
 import {
   type AbsolutePath,
   readAbsolutePath,
+  readKeychainService,
   readOnePasswordAccount,
   readOnePasswordId,
   readSecretScope,
@@ -15,6 +16,7 @@ import {
 
 const serviceAccountScopeKeys = new Set(["adapter", "vaultId", "tokenSource"]);
 const desktopAppScopeKeys = new Set(["adapter", "vaultId", "account"]);
+const keychainScopeKeys = new Set(["adapter", "service"]);
 const inMemoryScopeKeys = new Set(["adapter"]);
 const keychainTokenSourceKeys = new Set(["kind", "service", "account"]);
 const hostFileTokenSourceKeys = new Set(["kind", "path"]);
@@ -41,6 +43,7 @@ function readAdapterName(value: unknown): CredentialAdapterName | undefined {
   if (
     value === "service-account" ||
     value === "desktop-app" ||
+    value === "keychain" ||
     value === "in-memory-test"
   )
     return value;
@@ -87,6 +90,16 @@ function readDesktopAppScopeSettings(
   return Object.freeze({ scope, adapter: "desktop-app", vaultId, account });
 }
 
+function readKeychainScopeSettings(
+  scope: SecretScope,
+  settingsFields: ReadonlyMap<string, unknown>,
+): SecretScopeSettings | undefined {
+  if (!checkRecordKeys(settingsFields, keychainScopeKeys)) return undefined;
+  const service = readKeychainService(settingsFields.get("service"));
+  if (service === undefined) return undefined;
+  return Object.freeze({ scope, adapter: "keychain", service });
+}
+
 function readServiceAccountScopeSettings(
   scope: SecretScope,
   settingsFields: ReadonlyMap<string, unknown>,
@@ -126,6 +139,8 @@ function readScopeSettings(
         : undefined;
     case "desktop-app":
       return readDesktopAppScopeSettings(scope, settingsFields);
+    case "keychain":
+      return readKeychainScopeSettings(scope, settingsFields);
     case "service-account":
       return readServiceAccountScopeSettings(
         scope,

@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { buildDesktopAppAdapter } from "../adapters/desktop-app-adapter.ts";
+import { buildKeychainAdapter } from "../adapters/keychain-adapter.ts";
 import { buildCodesignVerifier } from "../adapters/one-password-cli.ts";
 import { buildServiceAccountAdapter } from "../adapters/service-account-adapter.ts";
 import { type CredentialsCli, credentialsCli } from "../commands.ts";
@@ -18,6 +19,7 @@ export function releaseBuildPaths(userHome: AbsolutePath): {
   readonly policyPath: AbsolutePath;
   readonly stateRoot: AbsolutePath;
   readonly opPath: AbsolutePath;
+  readonly securityPath: AbsolutePath;
 } {
   return {
     policyPath: requireAbsolutePath(
@@ -44,6 +46,10 @@ export function releaseBuildPaths(userHome: AbsolutePath): {
       join("/", "opt", "homebrew", "bin", "op"),
       "opPath",
     ),
+    securityPath: requireAbsolutePath(
+      join("/", "usr", "bin", "security"),
+      "securityPath",
+    ),
   };
 }
 
@@ -61,9 +67,14 @@ export function releaseBuild(host: HostSeam = buildHostSeam()): CredentialsCli {
     opVerifier,
     userHome: host.userHome,
   });
+  const keychain = buildKeychainAdapter({
+    securityPath: paths.securityPath,
+    userHome: host.userHome,
+  });
   const adapters = new Map<CredentialAdapterName, CredentialAdapter>([
     [serviceAccount.name, serviceAccount],
     [desktopApp.name, desktopApp],
+    [keychain.name, keychain],
   ]);
 
   return credentialsCli({
