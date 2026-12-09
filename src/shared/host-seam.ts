@@ -23,8 +23,9 @@ export type BuildSettings = {
   readonly stateRoot: AbsolutePath;
   readonly adapters: AdapterRegistry;
   readonly host: HostSeam;
-  readonly policyMode?: "root-chain" | "direct-live-fixture";
+  readonly policyMode?: "root-chain" | "direct-live-fixture" | "linux-broker";
   readonly expectedPolicyDigest?: PolicyDigest;
+  readonly runnerUser?: { readonly uid: number; readonly gid: number };
 };
 
 export function buildChildEnvironment(

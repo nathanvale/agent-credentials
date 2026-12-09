@@ -3,6 +3,7 @@ import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { buildServiceAccountAdapter } from "../../src/adapters/service-account-adapter.ts";
+import { buildLaunchShim } from "../../src/builds/launch-shim.ts";
 import { testBuild } from "../../src/builds/test.ts";
 import { matchAccessRule } from "../../src/policy/credential-policy.ts";
 import { requireAbsolutePath } from "../../src/shared/secret-references.ts";
@@ -15,6 +16,7 @@ import {
 
 const envBinary = join("/", "usr", "bin", "env");
 const zshBinary = join("/", "bin", "zsh");
+const dashBinary = join("/", "usr", "bin", "dash");
 
 describe("spec check 5 planted faults (1-8; fault 9 in caller-folder-tripwire)", () => {
   test("planted fault 1: binary without --no-compile-autoload-bunfig runs planted bunfig.toml preload", () => {
@@ -405,4 +407,75 @@ await runProcess(contract, setup)(process.argv.slice(2));
       rmSync(ws.root, { recursive: true, force: true });
     }
   });
+
+  test("spec 4 check 5: buildLaunchShim emits #!/bin/zsh -f on darwin and #!/usr/bin/dash on linux", () => {
+    const bin = requireAbsolutePath(
+      join("/", "usr", "local", "bin", "credentials-bin"),
+      "binaryPath",
+    );
+    expect(buildLaunchShim(bin, "darwin")).toBe(
+      `#!/bin/zsh -f\nexec ${envBinary} -i -- '${bin.value}' "$@"\n`,
+    );
+    expect(buildLaunchShim(bin, "linux")).toBe(
+      `#!${dashBinary}\nexec ${envBinary} -i -- '${bin.value}' "$@"\n`,
+    );
+  });
+
+  test.skipIf(!existsSync(dashBinary))(
+    "spec 4 check 5: Linux #!/usr/bin/dash launch shim blocks SHELLOPTS, PS4, ENV, and BASH_ENV with empty process.env",
+    () => {
+      const ws = createCheck5Workspace("ac36-dash-shim-");
+      try {
+        const envMarker = join(ws.root, "env-marker");
+        const bashEnvMarker = join(ws.root, "bash-env-marker");
+        const envScript = join(ws.root, "env-hook.sh");
+        const bashEnvScript = join(ws.root, "bash-env-hook.sh");
+        writeFileSync(envScript, `touch '${envMarker}'\n`, { mode: 0o700 });
+        writeFileSync(bashEnvScript, `touch '${bashEnvMarker}'\n`, {
+          mode: 0o700,
+        });
+
+        const probeScript = join(ws.root, "env-probe.sh");
+        const probeOut = join(ws.root, "env-probe-out.txt");
+        writeFileSync(
+          probeScript,
+          `#!${dashBinary}\n${envBinary} > '${probeOut}'\n`,
+          { mode: 0o700 },
+        );
+        chmodSync(probeScript, 0o700);
+
+        const shimPath = join(ws.root, "credentials-dash-shim");
+        writeFileSync(
+          shimPath,
+          buildLaunchShim(
+            requireAbsolutePath(probeScript, "probeScript"),
+            "linux",
+          ),
+          { mode: 0o700 },
+        );
+        chmodSync(shimPath, 0o700);
+
+        const ran = Bun.spawnSync([shimPath], {
+          cwd: ws.callerFolder,
+          env: {
+            ...ws.plantedEnv,
+            ENV: envScript,
+            BASH_ENV: bashEnvScript,
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 15_000,
+          killSignal: "SIGKILL",
+        });
+        expect(ran.exitedDueToTimeout).toBe(false);
+        expect(ran.exitCode).toBe(0);
+        expect(existsSync(ws.markers.ps4)).toBe(false);
+        expect(existsSync(envMarker)).toBe(false);
+        expect(existsSync(bashEnvMarker)).toBe(false);
+        expect(existsSync(probeOut)).toBe(true);
+      } finally {
+        rmSync(ws.root, { recursive: true, force: true });
+      }
+    },
+  );
 });

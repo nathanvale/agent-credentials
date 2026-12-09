@@ -232,9 +232,22 @@ export function testTrustAnchorBuild(
   );
   const anchorRead = readTrustAnchor(anchorPath, host);
   if (!anchorRead.ok) {
-    return { ok: false, reason: anchorRead.reason, anchorPath };
+    return {
+      ok: false,
+      reason: anchorRead.reason,
+      anchorPath,
+      platform: host.platform,
+    };
   }
   const { anchor } = anchorRead;
+  if (anchor.kind !== "local-macos") {
+    return {
+      ok: false,
+      reason: "unsupported-platform",
+      anchorPath,
+      platform: host.platform,
+    };
+  }
   return {
     ok: true,
     cli: testBuild({

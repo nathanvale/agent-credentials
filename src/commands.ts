@@ -44,7 +44,10 @@ export function credentialsCli(
         settings.policyMode === "direct-live-fixture"
           ? { policyMode: "direct-live-fixture" }
           : {
-              policyMode: "root-chain",
+              policyMode:
+                settings.policyMode === "linux-broker"
+                  ? "linux-broker"
+                  : "root-chain",
               ...(settings.expectedPolicyDigest === undefined
                 ? {}
                 : { expectedDigest: settings.expectedPolicyDigest }),

@@ -6,10 +6,12 @@ import type {
 } from "../shared/credential-adapter.ts";
 import {
   type AbsolutePath,
+  checkRecordKeys,
   readAbsolutePath,
   readKeychainService,
   readOnePasswordAccount,
   readOnePasswordId,
+  readRecordMap,
   readSecretScope,
   type SecretScope,
 } from "../shared/secret-references.ts";
@@ -20,24 +22,6 @@ const keychainScopeKeys = new Set(["adapter", "service"]);
 const inMemoryScopeKeys = new Set(["adapter"]);
 const keychainTokenSourceKeys = new Set(["kind", "service", "account"]);
 const hostFileTokenSourceKeys = new Set(["kind", "path"]);
-
-export function checkRecordKeys(
-  fields: ReadonlyMap<string, unknown>,
-  allowed: ReadonlySet<string>,
-): boolean {
-  for (const key of fields.keys()) {
-    if (!allowed.has(key)) return false;
-  }
-  return true;
-}
-
-export function readRecordMap(
-  value: unknown,
-): ReadonlyMap<string, unknown> | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    return undefined;
-  return new Map(Object.entries(value));
-}
 
 function readAdapterName(value: unknown): CredentialAdapterName | undefined {
   if (

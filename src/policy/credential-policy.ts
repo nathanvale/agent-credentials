@@ -6,7 +6,7 @@ import {
   openSync,
   realpathSync,
 } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type {
   AdapterRegistry,
   SecretScopeSettings,
@@ -21,8 +21,10 @@ import type {
 import type { HostSeam } from "../shared/host-seam.ts";
 import {
   type AbsolutePath,
+  checkRecordKeys,
   type PolicyDigest,
   readAbsolutePath,
+  readRecordMap,
   readRuleDigest,
   readRuleMilliseconds,
   readSafeEnvVarName,
@@ -35,13 +37,9 @@ import {
   readHostFile,
   readTokenSecretFile,
 } from "../shared/token-secret-file.ts";
-import { readRootOwnedFile } from "./root-chain.ts";
+import { readRootOwnedFile, validateRootChain } from "./root-chain.ts";
 import { checkCallerFolderTripwirePath, ruleDigest } from "./rules.ts";
-import {
-  checkRecordKeys,
-  readRecordMap,
-  readSecretScopes,
-} from "./secret-scopes.ts";
+import { readSecretScopes } from "./secret-scopes.ts";
 
 const rootKeys = new Set(["scopes", "rules"]);
 const stdinDeliveryKeys = new Set(["kind"]);
@@ -72,7 +70,7 @@ export type CredentialPolicyReadSettings =
       readonly expectedDigest?: never;
     }
   | {
-      readonly policyMode?: "root-chain";
+      readonly policyMode?: "root-chain" | "linux-broker";
       readonly expectedDigest?: PolicyDigest;
     };
 
@@ -136,17 +134,42 @@ function validateTokenFileCustody(
   );
 }
 
+function isInsideTemporaryFolder(pathValue: string, chainTop: string): boolean {
+  const tmpFolder = join("/", "tmp");
+  if (chainTop !== "/") {
+    const scopedTmp = join(chainTop, "tmp");
+    if (pathValue === scopedTmp || pathValue.startsWith(`${scopedTmp}/`))
+      return true;
+    if (pathValue === chainTop || pathValue.startsWith(`${chainTop}/`))
+      return false;
+  }
+  if (pathValue === tmpFolder || pathValue.startsWith(`${tmpFolder}/`))
+    return true;
+  const resolvedTmp = resolveNativeRealpath(tmpFolder);
+  if (
+    resolvedTmp !== undefined &&
+    (pathValue === resolvedTmp || pathValue.startsWith(`${resolvedTmp}/`))
+  )
+    return true;
+  return false;
+}
+
 function validateProgramCustody(
   program: AbsolutePath,
   host: PolicyHostOwnership,
+  policyMode: CredentialPolicyReadSettings["policyMode"],
 ): boolean {
   try {
     const stat = lstatSync(program.value);
     if (!stat.isFile() || stat.isSymbolicLink()) return false;
     const ownerUid = host.ownerUidForPath(program.value, stat.uid);
-    if (ownerUid !== host.uid && ownerUid !== 0) return false;
     if ((stat.mode & 0o022) !== 0) return false;
     if (!checkFilePath(program.value)) return false;
+    if (policyMode === "linux-broker") {
+      if (ownerUid !== 0) return false;
+      return validateRootChain(program, host);
+    }
+    if (ownerUid !== host.uid && ownerUid !== 0) return false;
     const parentStat = lstatSync(dirname(program.value));
     if (!parentStat.isDirectory() || (parentStat.mode & 0o022) !== 0)
       return false;
@@ -159,13 +182,20 @@ function validateProgramCustody(
 function validateWorkingFolderCustody(
   workingFolder: AbsolutePath,
   host: PolicyHostOwnership,
+  policyMode: CredentialPolicyReadSettings["policyMode"],
 ): boolean {
   try {
     const stat = lstatSync(workingFolder.value);
     if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
     const ownerUid = host.ownerUidForPath(workingFolder.value, stat.uid);
-    if (ownerUid !== host.uid || (stat.mode & 0o022) !== 0) return false;
-    return checkFilePath(workingFolder.value);
+    if ((stat.mode & 0o022) !== 0) return false;
+    if (!checkFilePath(workingFolder.value)) return false;
+    if (policyMode === "linux-broker") {
+      if (isInsideTemporaryFolder(workingFolder.value, host.chainTop.value))
+        return false;
+      return ownerUid === 0 || ownerUid === host.uid;
+    }
+    return ownerUid === host.uid;
   } catch {
     return false;
   }
@@ -205,6 +235,7 @@ function readSingleRule(
   scopes: ReadonlyMap<string, SecretScopeSettings>,
   adapters: AdapterRegistry,
   host: PolicyHostOwnership,
+  policyMode: CredentialPolicyReadSettings["policyMode"],
 ): AccessRule | undefined {
   const fields = readRecordMap(rawRule);
   if (fields === undefined || !checkRecordKeys(fields, ruleKeys))
@@ -233,8 +264,8 @@ function readSingleRule(
     return undefined;
 
   if (
-    !validateProgramCustody(program, host) ||
-    !validateWorkingFolderCustody(workingFolder, host)
+    !validateProgramCustody(program, host, policyMode) ||
+    !validateWorkingFolderCustody(workingFolder, host, policyMode)
   )
     return undefined;
 
@@ -330,7 +361,13 @@ export function readCredentialPolicy(
   const rules: AccessRule[] = [];
   const seenLabels = new Set<string>();
   for (const rawRule of rawRules) {
-    const rule = readSingleRule(rawRule, scopes, adapters, host);
+    const rule = readSingleRule(
+      rawRule,
+      scopes,
+      adapters,
+      host,
+      settings?.policyMode,
+    );
     if (rule === undefined || seenLabels.has(rule.label.value))
       return { ok: false, reason: "policy-rule-invalid" };
     seenLabels.add(rule.label.value);

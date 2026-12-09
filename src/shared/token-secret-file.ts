@@ -7,7 +7,7 @@ import {
   readSync,
   realpathSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { HostSeam } from "./host-seam.ts";
 import type { AbsolutePath } from "./secret-references.ts";
 
@@ -49,6 +49,43 @@ export function checkGitFolder(folderPath: string): boolean {
 export function checkFilePath(pathValue: string): boolean {
   try {
     return realpathSync.native(pathValue) === pathValue;
+  } catch {
+    return false;
+  }
+}
+
+const brokerSocketMaxPathBytes = 99;
+
+export function checkBrokerSocketPath(
+  socketPath: AbsolutePath,
+  allowedParentModes?: ReadonlySet<number>,
+): boolean {
+  if (Buffer.byteLength(socketPath.value, "utf8") > brokerSocketMaxPathBytes)
+    return false;
+  const parent = dirname(socketPath.value);
+  const name = basename(socketPath.value);
+  if (
+    name.length === 0 ||
+    name === "." ||
+    name === ".." ||
+    join(parent, name) !== socketPath.value
+  )
+    return false;
+  try {
+    const parentStat = lstatSync(parent);
+    if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) return false;
+    if (!checkFilePath(parent)) return false;
+    if (
+      allowedParentModes !== undefined &&
+      !allowedParentModes.has(parentStat.mode & 0o777)
+    )
+      return false;
+    const existing = lstatSync(socketPath.value, { throwIfNoEntry: false });
+    if (existing !== undefined) {
+      if (existing.isSymbolicLink() || !existing.isSocket()) return false;
+      if (!checkFilePath(socketPath.value)) return false;
+    }
+    return true;
   } catch {
     return false;
   }

@@ -337,9 +337,9 @@ export function assertRootOwnedFileWithMode(
 }
 
 type LiveTrustAnchor = Extract<
-  ReturnType<typeof readTrustAnchor>,
-  { readonly ok: true }
->["anchor"];
+  Extract<ReturnType<typeof readTrustAnchor>, { readonly ok: true }>["anchor"],
+  { readonly kind: "local-macos" }
+>;
 
 export function readLiveTrustAnchor(trustAnchorPath: string): LiveTrustAnchor {
   if (!existsSync(trustAnchorPath)) {
@@ -352,9 +352,9 @@ export function readLiveTrustAnchor(trustAnchorPath: string): LiveTrustAnchor {
     requireAbsolutePath(trustAnchorPath, "trustAnchorPath"),
     host,
   );
-  if (!trustAnchorRead.ok) {
+  if (!trustAnchorRead.ok || trustAnchorRead.anchor.kind !== "local-macos") {
     throw new Error(
-      `Invalid or unreadable trust anchor at ${trustAnchorPath} (${trustAnchorRead.reason}).`,
+      `Invalid or unreadable trust anchor at ${trustAnchorPath} (${trustAnchorRead.ok ? trustAnchorRead.anchor.kind : trustAnchorRead.reason}).`,
     );
   }
   return trustAnchorRead.anchor;
