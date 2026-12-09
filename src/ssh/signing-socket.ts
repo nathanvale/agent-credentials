@@ -313,8 +313,9 @@ export async function startSshSigningSocket(
   }
 
   const root = options.socketRoot ?? tmpdir();
+  const currentUid = options.currentUid ?? process.getuid?.() ?? userInfo().uid;
   sweepStaleSocketFolders(root, {
-    currentUid: options.currentUid ?? userInfo().uid,
+    currentUid,
     nowMs: (options.nowMs ?? Date.now)(),
     staleAgeMs: options.staleAgeMs ?? staleAgeMilliseconds,
     ...(options.isProcessAlive === undefined

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { randomBytes, verify } from "node:crypto";
 import {
   existsSync,
@@ -6,6 +6,8 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  utimesSync,
+  writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
@@ -302,6 +304,41 @@ describe("credentials ssh signing socket and argv hardening", () => {
     expect(
       readSshHostKey(`ssh-ed25519 ${corrupted.toString("base64")}`),
     ).toBeUndefined();
+  });
+
+  test("startSshSigningSocket reads its default currentUid from process.getuid, so the Stale socket sweep keeps a folder another UID owns", async () => {
+    const client = generateEd25519Pair();
+    const host = generateEd25519Pair();
+    const stale = makeTrackedFolder("ac-ssh-");
+    const root = dirname(stale);
+    const plantedPid = 4_242;
+    writeFileSync(
+      join(stale, "p"),
+      `agent-credentials-ssh:${String(plantedPid)}\n`,
+      { mode: 0o600 },
+    );
+    const twoHoursAgo = (Date.now() - 7_200_000) / 1_000;
+    utimesSync(stale, twoHoursAgo, twoHoursAgo);
+    const options = {
+      privateKey: client.privateKey,
+      publicKeyBlob: client.publicKeyBlob,
+      ...requireSshEndpoint("127.0.0.1", 2222, "agent"),
+      hostKey: host.hostKey,
+      socketRoot: root,
+      staleAgeMs: 3_600_000,
+      isProcessAlive: (pid: number) => pid !== plantedPid,
+    };
+    const ownUid = process.getuid?.() ?? 0;
+    const processUid = spyOn(process, "getuid").mockReturnValue(ownUid + 1);
+    try {
+      await (await startSshSigningSocket(options)).close();
+    } finally {
+      processUid.mockRestore();
+    }
+    expect(existsSync(stale)).toBe(true);
+
+    await (await startSshSigningSocket(options)).close();
+    expect(existsSync(stale)).toBe(false);
   });
 
   test("startSshSigningSocket rejects pre-aborted signal and newline socketRoot without leaking folders", async () => {

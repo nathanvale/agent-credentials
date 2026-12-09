@@ -363,7 +363,7 @@ describe("spec 5 check 1: SSH access rule policy, check --label, and --json scan
     expect(anchored.readCount()).toBe(0);
   });
 
-  test("the broker request route renders JSON for credentials ssh only when --json precedes --", async () => {
+  test("the broker request route refuses credentials ssh on stderr only, as JSON only when --json precedes --, and keeps other refusals on stdout", async () => {
     const fixture = makeFixture();
     const after = await runBrokerRequest(fixture.cli, [
       "ssh",
@@ -374,8 +374,9 @@ describe("spec 5 check 1: SSH access rule policy, check --label, and --json scan
       "--json",
     ]);
     expect(after.exitCode).toBe(3);
-    expect(after.stdout).toContain("No SSH access rule approves this label.");
-    expect(isJsonEnvelope(after.stdout)).toBe(false);
+    expect(after.stdout).toBe("");
+    expect(after.stderr).toContain("No SSH access rule approves this label.");
+    expect(isJsonEnvelope(after.stderr)).toBe(false);
 
     const before = await runBrokerRequest(fixture.cli, [
       "ssh",
@@ -386,9 +387,19 @@ describe("spec 5 check 1: SSH access rule policy, check --label, and --json scan
       "mini-check",
     ]);
     expect(before.exitCode).toBe(3);
-    expect(isJsonEnvelope(before.stdout)).toBe(true);
-    expect(before.stdout).toContain("DOMAIN_CREDENTIALS_UNAPPROVED");
+    expect(before.stdout).toBe("");
+    expect(isJsonEnvelope(before.stderr)).toBe(true);
+    expect(before.stderr).toContain("DOMAIN_CREDENTIALS_UNAPPROVED");
     expect(fixture.readCount()).toBe(0);
+
+    const check = await runBrokerRequest(fixture.cli, [
+      "check",
+      "--label",
+      "absent-label",
+    ]);
+    expect(check.exitCode).not.toBe(0);
+    expect(check.stdout).not.toBe("");
+    expect(check.stderr).toBe("");
   });
 
   test("a compiled-style start with a non-empty environment refuses credentials ssh on stderr only, as JSON only when --json precedes --", () => {
