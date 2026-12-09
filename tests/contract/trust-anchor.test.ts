@@ -22,6 +22,7 @@ import {
   collectTsFiles,
   createTrustAnchorFixture,
   expectUnconfiguredRefusal,
+  expectUnconfiguredRepairJson,
   expectUnconfiguredRepairSequence,
   generateInvalidTrustAnchorModes,
   generateInvalidTrustAnchorShapes,
@@ -482,7 +483,7 @@ describe("spec 3 check 1: macOS trust anchor, unconfigured refusal, and neutral 
         expect(checkOut).toContain("credentials.unconfigured");
         expect(checkOut).toContain("DOMAIN_CREDENTIALS_POLICY_INVALID");
         if (process.platform === "darwin") {
-          expectUnconfiguredRepairSequence(
+          expectUnconfiguredRepairJson(
             checkOut,
             releaseTrustAnchorPath().value,
           );

@@ -96,6 +96,20 @@ export function expectUnconfiguredRepairSequence(
   expect(chownIndex).toBeLessThan(chmodIndex);
 }
 
+export function expectUnconfiguredRepairJson(
+  jsonText: string,
+  anchorPath: string,
+): void {
+  const parsed: unknown = JSON.parse(jsonText);
+  const message =
+    typeof parsed === "object" &&
+    parsed !== null &&
+    typeof Reflect.get(parsed, "message") === "string"
+      ? String(Reflect.get(parsed, "message"))
+      : "";
+  expectUnconfiguredRepairSequence(message, anchorPath);
+}
+
 export function makeCombinedRootOwnership(
   chainTop: string,
   targetPaths: readonly string[],

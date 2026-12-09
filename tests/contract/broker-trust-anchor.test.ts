@@ -210,10 +210,10 @@ describe("spec 4 check 1: Linux broker-client trust anchor, unconfigured refusal
       100,
     );
 
-    const symlinkParent = join(fx.chainTop, "run-link");
+    const symlinkParent = join(fx.chainTop, "l");
     symlinkSync(fx.runDir, symlinkParent);
 
-    const badModeDir = join(fx.chainTop, "run-bad-mode");
+    const badModeDir = join(fx.chainTop, "m");
     mkdirSync(badModeDir, { mode: 0o775 });
     chmodSync(badModeDir, 0o775);
 
@@ -221,8 +221,8 @@ describe("spec 4 check 1: Linux broker-client trust anchor, unconfigured refusal
       { kind: "broker-client" },
       { kind: "broker-client", socketPath: "relative.sock" },
       { kind: "broker-client", socketPath: longSocketPath },
-      { kind: "broker-client", socketPath: join(symlinkParent, "b.sock") },
-      { kind: "broker-client", socketPath: join(badModeDir, "b.sock") },
+      { kind: "broker-client", socketPath: join(symlinkParent, "s") },
+      { kind: "broker-client", socketPath: join(badModeDir, "s") },
       { kind: "broker-client", socketPath: fx.socketPath, timeoutMs: 999 },
       { kind: "broker-client", socketPath: fx.socketPath, timeoutMs: 660_001 },
       { kind: "broker-client", socketPath: fx.socketPath, timeoutMs: 1_500.5 },
@@ -256,14 +256,14 @@ describe("spec 4 check 1: Linux broker-client trust anchor, unconfigured refusal
     });
     expect(readTrustAnchor(anchorPath, fx.host).ok).toBe(true);
 
-    const writableAncestor = join(fx.chainTop, "writable-anc");
-    const nestedRunDir = join(writableAncestor, "run");
+    const writableAncestor = join(fx.chainTop, "a");
+    const nestedRunDir = join(writableAncestor, "r");
     mkdirSync(nestedRunDir, { recursive: true, mode: 0o755 });
     chmodSync(nestedRunDir, 0o755);
     chmodSync(writableAncestor, 0o777);
     writeTrustAnchorFile(fx.trustAnchorPath, {
       kind: "broker-client",
-      socketPath: join(nestedRunDir, "b.sock"),
+      socketPath: join(nestedRunDir, "s"),
     });
     expect(readTrustAnchor(anchorPath, fx.host)).toEqual({
       ok: false,

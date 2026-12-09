@@ -128,12 +128,12 @@ export function createBrokerTestFixture(
   prefix: string,
   options?: BrokerFixtureOptions,
 ): BrokerTestFixture {
-  const root = testFolder(prefix);
-  const chainTop = join(root, "ct");
-  const etcDir = join(chainTop, "etc");
-  const runDir = join(chainTop, "run");
-  const workDir = join(chainTop, "work");
-  const binDir = join(chainTop, "bin");
+  const root = testFolder("b-");
+  const chainTop = join(root, "c");
+  const etcDir = join(chainTop, "e");
+  const runDir = join(chainTop, "r");
+  const workDir = join(chainTop, "w");
+  const binDir = join(chainTop, "b");
   const stateRoot = options?.stateRootOverride ?? join(root, "st");
   const userHome = join(root, "hm");
 
@@ -203,7 +203,7 @@ export function createBrokerTestFixture(
   });
   writeModeFile(policyPath, policyText, 0o440);
 
-  const socketPath = join(runDir, "b.sock");
+  const socketPath = join(runDir, "s");
   const ids = resolveBrokerIds(options);
 
   const manifestPath = join(etcDir, "broker-manifest.json");
