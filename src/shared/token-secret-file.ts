@@ -31,10 +31,15 @@ function isErrorCode(error: unknown, code: string): boolean {
 export function checkGitFolder(folderPath: string): boolean {
   let current = folderPath;
   for (;;) {
-    if (
-      lstatSync(join(current, ".git"), { throwIfNoEntry: false }) !== undefined
-    )
+    try {
+      if (
+        lstatSync(join(current, ".git"), { throwIfNoEntry: false }) !==
+        undefined
+      )
+        return true;
+    } catch {
       return true;
+    }
     const parent = dirname(current);
     if (parent === current) return false;
     current = parent;

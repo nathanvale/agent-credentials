@@ -18,7 +18,7 @@ import type {
   SecretDelivery,
   TripwireCheck,
 } from "../shared/credential-policy.ts";
-import type { BuildSettings, HostSeam } from "../shared/host-seam.ts";
+import type { HostSeam } from "../shared/host-seam.ts";
 import {
   type AbsolutePath,
   type PolicyDigest,
@@ -66,10 +66,15 @@ type PolicyHostOwnership = Pick<
   "uid" | "ownerUidForPath" | "chainTop"
 >;
 
-type CredentialPolicyReadOptions = {
-  readonly policyMode?: BuildSettings["policyMode"];
-  readonly expectedDigest?: PolicyDigest;
-};
+export type CredentialPolicyReadSettings =
+  | {
+      readonly policyMode: "direct-live-fixture";
+      readonly expectedDigest?: never;
+    }
+  | {
+      readonly policyMode?: "root-chain";
+      readonly expectedDigest?: PolicyDigest;
+    };
 
 function validateDirectLivePolicyFolder(
   policyFolder: string,
@@ -277,9 +282,10 @@ function readSingleRule(
 function readPolicyText(
   policyPath: AbsolutePath,
   host: PolicyHostOwnership,
-  options?: CredentialPolicyReadOptions,
+  settings?: CredentialPolicyReadSettings,
 ): string | undefined {
-  if (options?.policyMode === "direct-live-fixture") {
+  if (settings?.policyMode === "direct-live-fixture") {
+    if (Reflect.get(settings, "expectedDigest") !== undefined) return undefined;
     return readDirectLiveFixturePolicyText(policyPath, host);
   }
   const opened = readRootOwnedFile({
@@ -287,9 +293,9 @@ function readPolicyText(
     host,
     allowedModes: rootChainPolicyModes,
     maxBytes: policyMaxBytes,
-    ...(options?.expectedDigest === undefined
+    ...(settings?.expectedDigest === undefined
       ? {}
-      : { expectedDigest: options.expectedDigest }),
+      : { expectedDigest: settings.expectedDigest }),
   });
   return opened.ok ? opened.text : undefined;
 }
@@ -298,9 +304,9 @@ export function readCredentialPolicy(
   policyPath: AbsolutePath,
   adapters: AdapterRegistry,
   host: PolicyHostOwnership,
-  options?: CredentialPolicyReadOptions,
+  settings?: CredentialPolicyReadSettings,
 ): CredentialPolicyRead {
-  const text = readPolicyText(policyPath, host, options);
+  const text = readPolicyText(policyPath, host, settings);
   if (text === undefined) return { ok: false, reason: "policy-unreadable" };
 
   let parsedJson: unknown;

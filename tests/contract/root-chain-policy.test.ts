@@ -11,13 +11,22 @@ import {
 import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { buildInMemoryTestAdapter } from "../../src/adapters/in-memory-test-adapter.ts";
-import { readCredentialPolicy } from "../../src/policy/credential-policy.ts";
+import {
+  type CredentialPolicyReadSettings,
+  readCredentialPolicy,
+} from "../../src/policy/credential-policy.ts";
 import { validateRootChain } from "../../src/policy/root-chain.ts";
 import { buildHostSeam } from "../../src/shared/host-seam.ts";
 import {
+  type PolicyDigest,
   readPolicyDigest,
   requireAbsolutePath,
 } from "../../src/shared/secret-references.ts";
+import {
+  checkGitFolder,
+  readTokenSecretFile,
+} from "../../src/shared/token-secret-file.ts";
+import { testFolder } from "../support/test-folder.ts";
 import {
   buildRootChainFixtureCli,
   createRootChainFixture,
@@ -319,6 +328,121 @@ describe("root chain policy custody contracts (spec 3 check 2)", () => {
     } finally {
       chmodSync(fx.parentDir, 0o755);
       chmodSync(fx.policyPath, 0o600);
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  });
+
+  test("checkGitFolder fails closed and readTokenSecretFile returns file-invalid on unreadable ancestor or ENAMETOOLONG", () => {
+    const root = testFolder("ac26-git-fail-closed-");
+    const lockedDir = join(root, "locked");
+    const tokenPath = join(lockedDir, "token");
+    mkdirSync(lockedDir, { recursive: true, mode: 0o700 });
+    writeFileSync(tokenPath, "ops_valid_token\n", { mode: 0o600 });
+    chmodSync(tokenPath, 0o600);
+    const absToken = requireAbsolutePath(tokenPath, "tokenPath");
+    const baseHost = buildHostSeam();
+    const userOwnedHost = {
+      uid: baseHost.uid,
+      ownerUidForPath: (_path: string, _statUid: number): number =>
+        baseHost.uid,
+    };
+    try {
+      expect(checkGitFolder(lockedDir)).toBe(false);
+      expect(
+        readTokenSecretFile({ filePath: absToken, host: userOwnedHost }),
+      ).toEqual({ ok: true, token: "ops_valid_token" });
+
+      chmodSync(lockedDir, 0o000);
+      expect(checkGitFolder(lockedDir)).toBe(true);
+      expect(
+        readTokenSecretFile({ filePath: absToken, host: userOwnedHost }),
+      ).toEqual({ ok: false, reason: "file-invalid" });
+
+      const tooLongPath = join(root, "a".repeat(300));
+      expect(checkGitFolder(tooLongPath)).toBe(true);
+    } finally {
+      chmodSync(lockedDir, 0o700);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses expectedDigest with direct-live-fixture policyMode while keeping unpinned direct-live-fixture and pinned root-chain working", () => {
+    const fx = createRootChainFixture("ac26-direct-digest-");
+    const directDir = join(fx.root, "direct-live");
+    mkdirSync(directDir, { recursive: true, mode: 0o700 });
+    chmodSync(directDir, 0o700);
+    const directPolicyPath = join(directDir, "policy.json");
+    const policyBytes = readFileSync(fx.policyPath);
+    writeFileSync(directPolicyPath, policyBytes, { mode: 0o600 });
+    chmodSync(directPolicyPath, 0o600);
+
+    try {
+      const matchingHex = createHash("sha256")
+        .update(policyBytes)
+        .digest("hex");
+      const digest = readPolicyDigest(matchingHex);
+      expect(digest).toBeDefined();
+      if (digest === undefined) return;
+
+      const baseHost = buildHostSeam();
+      const rootHost = {
+        ...baseHost,
+        userHome: requireAbsolutePath(fx.userHome, "userHome"),
+        chainTop: requireAbsolutePath(fx.chainTop, "chainTop"),
+        ownerUidForPath: fx.ownerUidForPath,
+      };
+      const directHost = {
+        ...baseHost,
+        userHome: requireAbsolutePath(fx.userHome, "userHome"),
+        chainTop: requireAbsolutePath(fx.chainTop, "chainTop"),
+        ownerUidForPath: (_path: string, _statUid: number): number =>
+          baseHost.uid,
+      };
+      const adapter = buildInMemoryTestAdapter(new Map());
+      const adapters = new Map([[adapter.name, adapter]]);
+      const absDirectPath = requireAbsolutePath(
+        directPolicyPath,
+        "directPolicyPath",
+      );
+      const absRootPath = requireAbsolutePath(fx.policyPath, "policyPath");
+
+      expect(
+        readCredentialPolicy(absDirectPath, adapters, directHost, {
+          policyMode: "direct-live-fixture",
+        }).ok,
+      ).toBe(true);
+      expect(
+        readCredentialPolicy(absRootPath, adapters, rootHost, {
+          policyMode: "root-chain",
+          expectedDigest: digest,
+        }).ok,
+      ).toBe(true);
+
+      type DirectLiveSettingAcceptsDigest = {
+        readonly policyMode: "direct-live-fixture";
+        readonly expectedDigest: PolicyDigest;
+      } extends CredentialPolicyReadSettings
+        ? true
+        : false;
+      const directLiveAcceptsDigest: DirectLiveSettingAcceptsDigest = false;
+      expect(directLiveAcceptsDigest).toBe(false);
+
+      const mixedSettings: CredentialPolicyReadSettings = {
+        policyMode: "direct-live-fixture",
+      };
+      Object.defineProperty(mixedSettings, "expectedDigest", {
+        value: digest,
+        enumerable: true,
+      });
+      expect(
+        readCredentialPolicy(
+          absDirectPath,
+          adapters,
+          directHost,
+          mixedSettings,
+        ),
+      ).toEqual({ ok: false, reason: "policy-unreadable" });
+    } finally {
       rmSync(fx.root, { recursive: true, force: true });
     }
   });

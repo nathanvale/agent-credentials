@@ -20,4 +20,4 @@ In Spec 1, the Release build read a user-owned Credential policy under a hardcod
 
 - Same-UID agents on macOS cannot edit, rename, or roll back a root-owned Trust anchor or Credential policy, and cannot DoS `credentials` via APFS hardlinks.
 - Hosted CI on Linux verifies every Root chain guard deterministically by setting `host.chainTop` to a temporary test folder and injecting `host.ownerUidForPath`, without requiring `sudo`.
-- Real macOS APFS ACLs, kernel `EACCES` on `/private/etc`, and APFS hardlink non-DoS are verified by the attended macOS live harness.
+- Real macOS APFS ACLs, kernel `EACCES` on `/private/etc`, and APFS hardlink non-DoS are planned verification for Spec 3 Ticket 3 (`#28`) via the attended macOS live harness.
