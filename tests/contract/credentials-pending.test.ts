@@ -382,6 +382,7 @@ describe("credentials pending, journal, discovery, and design contract", () => {
               commandIdentity: "credentials.exec",
               runId: "run-corrupt-1",
               effects: ["program.exec"],
+              notNeeded: [],
             },
           ],
         }),
