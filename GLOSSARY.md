@@ -82,11 +82,16 @@ A kind of **Credential adapter** that reads 1Password secrets headlessly using a
 _Avoid_: service account backend, op service adapter
 
 **Service-account token**:
-The 1Password service-account credential that authorizes the **Service-account adapter** on a machine, sourced from the macOS login Keychain or a local token file; see also **Playground token**.
+The 1Password service-account credential that authorizes the **Service-account adapter** on a machine, sourced from the macOS login Keychain or a local token file; see also **Playground token**; see also **Service-account rate limit**.
 _Avoid_: secret zero, bootstrap secret, bootstrap token
 
+**Service-account rate limit**:
+The external 1Password request ceiling and remaining window capacity checked before live **Playground** runs; see also **Service-account token** and **Playground**.
+Here Service-account rate limit means the external 1Password request ceiling checked by live **Playground** tests, not an internal `credentials` throttle.
+_Avoid_: rate limit (unqualified), quota, budget
+
 **Playground**:
-A 1Password vault where one repository's agents and tests create, read and delete throwaway items; see also **Playground service account** and **Secret scope**.
+A 1Password vault where one repository's agents and tests create, read and delete throwaway items; see also **Playground service account** and **Secret scope**; see also **Service-account rate limit**.
 Here Playground means a vault holding no real secret, one per repository; local agent or CI sandboxes are not Playgrounds.
 _Avoid_: Agent Playground (the former shared vault); sandbox, test vault
 
