@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import {
+  type Stats,
   closeSync,
   constants,
   fstatSync,
@@ -6,6 +8,7 @@ import {
   openSync,
   readdirSync,
   readSync,
+  renameSync,
   rmSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -61,19 +64,85 @@ function readMarkerOwnerPid(folderPath: string): number | undefined {
   }
 }
 
-function removeStaleSocketFolder(
+type StaleCandidate = {
+  readonly stat: Stats;
+  readonly ownerPid: number;
+};
+
+function isOwnedFolder(stat: Stats, settings: StaleSweepSettings): boolean {
+  return (
+    !stat.isSymbolicLink() &&
+    stat.isDirectory() &&
+    stat.uid === settings.currentUid
+  );
+}
+
+function isAlive(pid: number, settings: StaleSweepSettings): boolean {
+  return (settings.isProcessAlive ?? checkProcessAlive)(pid);
+}
+
+function findStaleCandidate(
   folderPath: string,
   settings: StaleSweepSettings,
+): StaleCandidate | undefined {
+  const stat = lstatSync(folderPath);
+  if (!isOwnedFolder(stat, settings)) return undefined;
+  if (settings.nowMs - stat.mtimeMs <= settings.staleAgeMs) return undefined;
+  const ownerPid = readMarkerOwnerPid(folderPath);
+  if (ownerPid === undefined || isAlive(ownerPid, settings)) return undefined;
+  return { stat, ownerPid };
+}
+
+function isQuarantinedCandidate(
+  quarantinePath: string,
+  candidate: StaleCandidate,
+  settings: StaleSweepSettings,
+): boolean {
+  try {
+    const moved = lstatSync(quarantinePath);
+    if (!isOwnedFolder(moved, settings)) return false;
+    if (moved.dev !== candidate.stat.dev || moved.ino !== candidate.stat.ino) {
+      return false;
+    }
+    const movedOwnerPid = readMarkerOwnerPid(quarantinePath);
+    return (
+      movedOwnerPid === candidate.ownerPid && !isAlive(movedOwnerPid, settings)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function restoreQuarantinedFolder(
+  quarantinePath: string,
+  folderPath: string,
 ): void {
   try {
-    const stat = lstatSync(folderPath);
-    if (stat.isSymbolicLink() || !stat.isDirectory()) return;
-    if (stat.uid !== settings.currentUid) return;
-    if (settings.nowMs - stat.mtimeMs <= settings.staleAgeMs) return;
-    const ownerPid = readMarkerOwnerPid(folderPath);
-    if (ownerPid === undefined) return;
-    if ((settings.isProcessAlive ?? checkProcessAlive)(ownerPid)) return;
-    rmSync(folderPath, { recursive: true, force: true });
+    renameSync(quarantinePath, folderPath);
+  } catch {
+    return;
+  }
+}
+
+function removeStaleSocketFolder(
+  root: string,
+  name: string,
+  settings: StaleSweepSettings,
+): void {
+  const folderPath = join(root, name);
+  try {
+    const candidate = findStaleCandidate(folderPath, settings);
+    if (candidate === undefined) return;
+    const quarantinePath = join(
+      root,
+      `.sweep-${String(process.pid)}-${randomUUID()}`,
+    );
+    renameSync(folderPath, quarantinePath);
+    if (!isQuarantinedCandidate(quarantinePath, candidate, settings)) {
+      restoreQuarantinedFolder(quarantinePath, folderPath);
+      return;
+    }
+    rmSync(quarantinePath, { recursive: true, force: true });
   } catch {
     return;
   }
@@ -91,7 +160,7 @@ export function sweepStaleSocketFolders(
   }
   for (const name of names) {
     if (sweptFolderNames.some((start) => name.startsWith(start))) {
-      removeStaleSocketFolder(join(root, name), settings);
+      removeStaleSocketFolder(root, name, settings);
     }
   }
 }

@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -296,6 +297,25 @@ describe("signing socket idle eviction, stale sweep, and shutdown", () => {
       isProcessAlive: neverAlive,
     });
     expect(existsSync(live)).toBe(false);
+  });
+
+  test("a live folder swapped in at a swept path before the quarantine rename keeps its files, and no .sweep- folder is left behind", () => {
+    const root = makeTrackedFolder("ssh-sweep-swap-");
+    const stale = plantSocketFolder(root, "ac-ssh-swapped", 7_200_000);
+    const liveMarker = `agent-credentials-ssh:${String(process.pid)}\n`;
+    sweepStaleSocketFolders(root, {
+      currentUid: process.getuid?.() ?? 0,
+      nowMs: Date.now(),
+      staleAgeMs: 3_600_000,
+      isProcessAlive: () => {
+        renameSync(stale, join(root, "moved-aside"));
+        plantSocketFolder(root, "ac-ssh-swapped", 7_200_000, liveMarker);
+        return false;
+      },
+    });
+    expect(readdirSync(root).sort()).toEqual(["ac-ssh-swapped", "moved-aside"]);
+    expect(readdirSync(stale).sort()).toEqual(["kh", "p"]);
+    expect(readFileSync(join(stale, "p"), "utf8")).toBe(liveMarker);
   });
 
   test("a live signing socket whose folder looks older than the stale age survives a concurrent start, stays connectable, and goes only once its marker process is dead", async () => {
