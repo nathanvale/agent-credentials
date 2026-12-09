@@ -159,6 +159,7 @@ function stubUnresolvedHistory(
       observed: {},
       closure: null,
       closureDamaged: false,
+      scopeTargetMissing: false,
     },
   };
 }
