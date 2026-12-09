@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { boundary, type ProgramRequest } from "agent-cli-kernel";
 import { programsAddon } from "agent-cli-kernel/addons/programs";
@@ -149,6 +155,7 @@ async function runPassthroughCli(options: {
   readonly stateRoot: string;
   readonly args: readonly string[];
   readonly stdin?: Uint8Array;
+  readonly env?: Readonly<Record<string, string>>;
 }): Promise<SubprocessRunResult> {
   const child = Bun.spawn(
     [process.execPath, kernelPinCliPath, ...options.args],
@@ -158,6 +165,7 @@ async function runPassthroughCli(options: {
       stderr: "pipe",
       env: {
         ...process.env,
+        ...options.env,
         PIN_PASSTHROUGH_STATE_ROOT: options.stateRoot,
       },
     },
@@ -201,6 +209,24 @@ function readPidRecord(filePath: string): {
   return { pid, pgid };
 }
 
+function cleanupPidFile(filePath: string): void {
+  let record: { readonly pid: number; readonly pgid: number };
+  try {
+    record = readPidRecord(filePath);
+  } catch {
+    return;
+  }
+  try {
+    process.kill(-record.pgid, "SIGKILL");
+  } catch {
+    try {
+      process.kill(record.pid, "SIGKILL");
+    } catch (error) {
+      if (ownProperty(error, "code") !== "ESRCH") throw error;
+    }
+  }
+}
+
 function readProgramDetailsSignals(filePath: string): {
   readonly timedOut: boolean;
   readonly signal: unknown;
@@ -238,84 +264,103 @@ function currentPgid() {
 }
 `;
 
+async function withTestFolder(
+  prefix: string,
+  work: (folder: string) => Promise<void>,
+): Promise<void> {
+  const folder = testFolder(prefix);
+  try {
+    await work(folder);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+function scriptRunArgs(
+  script: string,
+  extra: readonly string[] = [],
+): readonly string[] {
+  return [
+    "run",
+    "--program",
+    process.execPath,
+    ...extra,
+    "--arg",
+    "-e",
+    "--arg",
+    script,
+  ];
+}
+
 describe("installed kernel pin raw passthrough and stdio inherit", () => {
   test("preserves > 64 KiB binary stdin/stdout fidelity with zero trailing bytes", async () => {
-    const folder = testFolder("kernel-pin-binary-");
-    try {
+    await withTestFolder("kernel-pin-binary-", async (folder) => {
       const payload = new Uint8Array(131_072);
       for (let index = 0; index < payload.byteLength; index += 1) {
         payload[index] = index % 256;
       }
       const result = await runPassthroughCli({
         stateRoot: join(folder, "state"),
-        args: [
-          "run",
-          "--program",
-          process.execPath,
-          "--arg",
-          "-e",
-          "--arg",
+        args: scriptRunArgs(
           "await Bun.write(Bun.stdout, await Bun.stdin.bytes())",
-        ],
+        ),
         stdin: payload,
       });
       expect(result.exitCode).toBe(0);
       expect(result.stderr.byteLength).toBe(0);
       expect(result.stdout.byteLength).toBe(payload.byteLength);
       expect(Buffer.compare(result.stdout, payload)).toBe(0);
-    } finally {
-      rmSync(folder, { recursive: true, force: true });
-    }
+    });
   });
 
   test("emits zero stdout and stderr bytes when child writes nothing and exits 0", async () => {
-    const folder = testFolder("kernel-pin-empty-");
-    try {
+    await withTestFolder("kernel-pin-empty-", async (folder) => {
       const result = await runPassthroughCli({
         stateRoot: join(folder, "state"),
-        args: [
-          "run",
-          "--program",
-          process.execPath,
-          "--arg",
-          "-e",
-          "--arg",
-          "process.exit(0)",
-        ],
+        args: scriptRunArgs("process.exit(0)"),
       });
       expect(result.exitCode).toBe(0);
       expect(result.stdout.byteLength).toBe(0);
       expect(result.stderr.byteLength).toBe(0);
-    } finally {
-      rmSync(folder, { recursive: true, force: true });
-    }
+    });
   });
 
   test("passes through exact non-zero child exit code with zero stdout bytes", async () => {
-    const folder = testFolder("kernel-pin-exit-code-");
-    try {
+    await withTestFolder("kernel-pin-exit-code-", async (folder) => {
       const result = await runPassthroughCli({
         stateRoot: join(folder, "state"),
-        args: [
-          "run",
-          "--program",
-          process.execPath,
-          "--arg",
-          "-e",
-          "--arg",
-          "process.exit(7)",
-        ],
+        args: scriptRunArgs("process.exit(7)"),
       });
       expect(result.exitCode).toBe(7);
       expect(result.stdout.byteLength).toBe(0);
-    } finally {
-      rmSync(folder, { recursive: true, force: true });
-    }
+      expect(result.stderr.byteLength).toBe(0);
+    });
+  });
+
+  test("preserves workingFolder and environment under stdio inherit", async () => {
+    await withTestFolder("kernel-pin-env-", async (folder) => {
+      const workingFolder = join(folder, "work");
+      mkdirSync(workingFolder);
+      const result = await runPassthroughCli({
+        stateRoot: join(folder, "state"),
+        env: { PIN_PARENT_ONLY: "leak-check" },
+        args: scriptRunArgs(
+          'import { realpathSync } from "node:fs"; console.log(JSON.stringify({ cwd: realpathSync(process.cwd()), envValue: process.env.PIN_TEST_ENV ?? null, leaked: Object.hasOwn(process.env, "PIN_PARENT_ONLY") }));',
+          ["--working-folder", workingFolder, "--env-value", "pin-token-42"],
+        ),
+      });
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr.byteLength).toBe(0);
+      expect(JSON.parse(new TextDecoder().decode(result.stdout))).toEqual({
+        cwd: realpathSync(workingFolder),
+        envValue: "pin-token-42",
+        leaked: false,
+      });
+    });
   });
 
   test("writes domain and usage refusals to stderr only with zero stdout bytes", async () => {
-    const folder = testFolder("kernel-pin-refusal-");
-    try {
+    await withTestFolder("kernel-pin-refusal-", async (folder) => {
       const domainRefusal = await runPassthroughCli({
         stateRoot: join(folder, "state-domain"),
         args: ["run", "--program", process.execPath, "--refuse"],
@@ -330,19 +375,19 @@ describe("installed kernel pin raw passthrough and stdio inherit", () => {
         stateRoot: join(folder, "state-usage"),
         args: ["run"],
       });
-      expect(usageRefusal.exitCode).not.toBe(0);
+      expect(usageRefusal.exitCode).toBe(2);
       expect(usageRefusal.stdout.byteLength).toBe(0);
-      expect(usageRefusal.stderr.byteLength).toBeGreaterThan(0);
-    } finally {
-      rmSync(folder, { recursive: true, force: true });
-    }
+      expect(new TextDecoder().decode(usageRefusal.stderr)).toContain(
+        "USAGE_INVALID_INVOCATION",
+      );
+    });
   });
 
   test("tears down detached process group including SIGTERM-ignoring child and grandchild", async () => {
     const folder = testFolder("kernel-pin-pgroup-");
+    const childPidFile = join(folder, "child.json");
+    const grandchildPidFile = join(folder, "grandchild.json");
     try {
-      const childPidFile = join(folder, "child.json");
-      const grandchildPidFile = join(folder, "grandchild.json");
       const detailsFile = join(folder, "details.json");
       const grandchildScript = join(folder, "grandchild.ts");
       const childScript = join(folder, "child.ts");
@@ -381,7 +426,7 @@ setInterval(() => {}, 60_000);
           "--arg",
           childScript,
           "--timeout-ms",
-          "500",
+          "1500",
           "--shutdown-ms",
           "300",
           "--details-file",
@@ -407,6 +452,8 @@ setInterval(() => {}, 60_000);
       expect(details.groupEmpty).toBe(true);
       expect(details.attemptSignals).toEqual(["SIGTERM", "SIGKILL"]);
     } finally {
+      cleanupPidFile(childPidFile);
+      cleanupPidFile(grandchildPidFile);
       rmSync(folder, { recursive: true, force: true });
     }
   });

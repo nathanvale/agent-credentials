@@ -175,6 +175,34 @@ function buildContract(stateRoot: string) {
             pattern: null,
           },
         },
+        {
+          name: "--working-folder",
+          aliases: [],
+          summary: "Working folder passed to the child program.",
+          required: false,
+          repeatable: false,
+          value: {
+            kind: "string",
+            minLength: 1,
+            maxLength: 4096,
+            choices: null,
+            pattern: null,
+          },
+        },
+        {
+          name: "--env-value",
+          aliases: [],
+          summary: "Fixed PIN_TEST_ENV value passed to the child program.",
+          required: false,
+          repeatable: false,
+          value: {
+            kind: "string",
+            minLength: 1,
+            maxLength: 4096,
+            choices: null,
+            pattern: null,
+          },
+        },
       ],
     },
     stations: [
@@ -235,6 +263,15 @@ function buildContract(stateRoot: string) {
       const timeoutMilliseconds = integerOption(input["--timeout-ms"], 5_000);
       const shutdownMilliseconds = integerOption(input["--shutdown-ms"], 1_000);
       const detailsFile = stringOption(input["--details-file"]);
+      const workingFolder = stringOption(input["--working-folder"]);
+      const envValue = stringOption(input["--env-value"]);
+      const environment =
+        envValue === undefined
+          ? undefined
+          : {
+              PIN_TEST_ENV: envValue,
+              PATH: process.env.PATH ?? "",
+            };
 
       const outcome = await state.transaction(
         context.state,
@@ -255,6 +292,10 @@ function buildContract(stateRoot: string) {
                 outputLimitBytes: 4_096,
                 shutdownMilliseconds,
                 stdio: "inherit",
+                ...(workingFolder === undefined
+                  ? {}
+                  : { workingFolder: boundary.path(workingFolder) }),
+                ...(environment === undefined ? {} : { environment }),
               }),
             (result) => {
               if (detailsFile !== undefined) {
