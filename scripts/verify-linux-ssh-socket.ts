@@ -12,7 +12,7 @@ import { readSshKey } from "../src/ssh/ssh-key.ts";
 import { buildSshCommandArgv } from "../src/ssh/ssh-run.ts";
 
 const usage =
-  "Usage: verify-linux-ssh-socket.ts serve <stateFolder> <socketRoot> <privateKeyFile> <hostKeyFile> <port> <user> <socketGid> | connect <socketPath>";
+  "Usage: verify-linux-ssh-socket.ts serve <stateFolder> <socketRoot> <privateKeyFile> <hostKeyFile> <port> <user> <socketGid> | connect <socketPath> | leak-needles <privateKeyFile>";
 
 function fail(cause: string): never {
   throw new Error(
@@ -127,6 +127,37 @@ export function connectProbe(socketPath: string): Promise<string> {
   });
 }
 
+export function readLeakNeedles(pem: string): {
+  readonly seedHex: string;
+  readonly keyLine: string;
+} {
+  const parsedKey = readSshKey(pem);
+  if (!parsedKey.ok) {
+    fail(`The client private key could not be parsed (${parsedKey.reason}).`);
+  }
+  const seed = Buffer.from(
+    parsedKey.privateKey.export({ format: "jwk" }).d ?? "",
+    "base64url",
+  );
+  const bodyLines = pem
+    .split(/\r?\n/u)
+    .filter((line) => line.length > 0 && !line.startsWith("-----"));
+  const seedOffset = Buffer.from(bodyLines.join(""), "base64").indexOf(seed);
+  if (seed.length !== 32 || seedOffset < 0) {
+    fail("The client private key file does not hold a 32-byte Ed25519 seed.");
+  }
+  const seedMiddleCharacter = Math.floor(((seedOffset + 16) * 4) / 3);
+  let lineEnd = 0;
+  const keyLine = bodyLines.find((line) => {
+    lineEnd += line.length;
+    return seedMiddleCharacter < lineEnd;
+  });
+  if (keyLine === undefined || keyLine.length < 40) {
+    fail("The client private key file has no line that holds seed bytes.");
+  }
+  return { seedHex: seed.toString("hex"), keyLine };
+}
+
 if (import.meta.main) {
   const [mode, ...rest] = process.argv.slice(2);
   switch (mode) {
@@ -136,6 +167,13 @@ if (import.meta.main) {
     case "connect":
       process.stdout.write(`${await connectProbe(rest[0] ?? fail(usage))}\n`);
       break;
+    case "leak-needles": {
+      const needles = readLeakNeedles(
+        readFileSync(rest[0] ?? fail(usage), "utf8"),
+      );
+      process.stdout.write(`${needles.seedHex}\n${needles.keyLine}\n`);
+      break;
+    }
     default:
       fail(usage);
   }

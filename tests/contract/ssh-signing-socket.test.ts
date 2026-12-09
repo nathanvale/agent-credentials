@@ -439,7 +439,7 @@ describe("credentials ssh signing socket and argv hardening", () => {
     }
   });
 
-  test("group options give a setgid 2710 folder, 0660 socket, and 0640 known_hosts owned by the socket group, and defaults stay 0700, 0600, 0600", async () => {
+  test("group options give a setgid 2710 folder, 0660 socket, and 0640 known_hosts owned by the socket group even when currentUid is another UID, the owner stays the process UID, and defaults stay 0700, 0600, 0600", async () => {
     const goodHost = generateEd25519Pair();
     const client = generateEd25519Pair();
     const endpoint = requireSshEndpoint("127.0.0.1", 2222, "agent");
@@ -464,8 +464,12 @@ describe("credentials ssh signing socket and argv hardening", () => {
       socketMode: 0o660,
       knownHostsMode: 0o640,
       socketGid,
+      currentUid: (process.getuid?.() ?? 0) + 1,
     });
     try {
+      expect(statSync(grouped.socketPath.value).uid).toBe(
+        process.getuid?.() ?? 0,
+      );
       expect(modesOf(grouped)).toEqual([
         { mode: "2710", gid: socketGid },
         { mode: "660", gid: socketGid },

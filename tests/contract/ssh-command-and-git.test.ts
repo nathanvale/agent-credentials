@@ -2,12 +2,14 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { git } from "../support/git-fixture.ts";
+import { minimalPath } from "../support/live-playground-fixtures.ts";
 import {
   commitFixtureFile,
   makeBareRepository,
   makeBinaryBytes,
   makeSshStreamScenario,
-  minimalPath,
+  matchesSentBytes,
+  readPrivateKeySeedTail,
   secretReference,
   sha256Of,
   sshdPath,
@@ -83,7 +85,7 @@ describe("spec 5 check 4: credentials ssh streaming and --git", () => {
   );
 
   test.if(existsSync(sshdPath))(
-    "more than 64 KiB of binary stdin returns byte-identical stdout with SHA-256 parity and 0 trailing bytes",
+    "more than 64 KiB of binary stdin returns byte-identical stdout with length and SHA-256 parity, a planted trailing newline byte fails the same comparison, and no private key seed bytes appear",
     async () => {
       const scenario = await startScenario("ssh-stream-bytes-");
       const sent = makeBinaryBytes(96 * 1024 + 3);
@@ -100,18 +102,31 @@ describe("spec 5 check 4: credentials ssh streaming and --git", () => {
         sshArgv("echo-bytes"),
         sent,
       );
+      const planted = await scenario.run(
+        "echo-bytes-then-newline",
+        sshArgv("echo-bytes-then-newline"),
+        sent,
+      );
 
       expect(echoed.exitCode).toBe(0);
       expect(echoed.stderr).toBe("");
       expect(echoed.stdout.length).toBe(sent.length);
-      expect(sha256Of(echoed.stdout)).toBe(sha256Of(sent));
+      expect(matchesSentBytes(echoed.stdout, sent)).toBe(true);
       expect(echoed.stdout.equals(sent)).toBe(true);
-      expect(
-        sha256Of(Buffer.concat([echoed.stdout, Buffer.from([0x0a])])),
-      ).not.toBe(sha256Of(sent));
-      expect(echoed.stdout.includes(scenario.privateKeyPem.slice(28, 60))).toBe(
-        false,
-      );
+
+      expect(planted.exitCode).toBe(0);
+      expect(planted.stdout.length).toBe(sent.length + 1);
+      expect(planted.stdout.subarray(0, sent.length).equals(sent)).toBe(true);
+      expect(planted.stdout.at(-1)).toBe(0x0a);
+      expect(sha256Of(planted.stdout)).not.toBe(sha256Of(sent));
+      expect(matchesSentBytes(planted.stdout, sent)).toBe(false);
+
+      const seedTail = readPrivateKeySeedTail(scenario.privateKeyPem);
+      expect(scenario.privateKeyPem).toContain(seedTail);
+      for (const ran of [echoed, planted]) {
+        expect(ran.stdout.includes(seedTail)).toBe(false);
+        expect(ran.stderr).not.toContain(seedTail);
+      }
     },
     30_000,
   );
@@ -159,9 +174,7 @@ describe("spec 5 check 4: credentials ssh streaming and --git", () => {
       const gitEnv = {
         PATH: minimalPath,
         HOME: cloneParent,
-        ...(process.env.TMPDIR === undefined
-          ? {}
-          : { TMPDIR: process.env.TMPDIR }),
+        TMPDIR: scenario.socketRoot,
         GIT_CONFIG_GLOBAL: nullDevice,
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_TERMINAL_PROMPT: "0",

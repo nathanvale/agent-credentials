@@ -38,7 +38,7 @@ const gitProtocolVariable = "GIT_PROTOCOL";
 const gitProtocolPattern = /^version=[12]$/;
 const portPattern = /^[1-9][0-9]{0,4}$/;
 const remoteCommandPattern =
-  /^git-(upload-pack|receive-pack|upload-archive) '([A-Za-z0-9._/~:-]+)'$/;
+  /^git-(upload-pack|receive-pack|upload-archive) '((?:~\/)?[A-Za-z0-9._/:][A-Za-z0-9._/:-]*)'$/;
 
 const repairSuffix =
   "Repair: set GIT_SSH_VARIANT=ssh and let git pass only [-G] [-o SendEnv=GIT_PROTOCOL] [-4|-6] [-p <port>] [user@]host and one git-upload-pack, git-receive-pack, or git-upload-archive command matching the SSH access rule.";

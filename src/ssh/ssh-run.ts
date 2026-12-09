@@ -43,7 +43,7 @@ import {
 } from "./ssh-refusal.ts";
 
 const sshOutputLimitBytes = 4_096;
-const sshShutdownMilliseconds = 300;
+const sshShutdownMilliseconds = 250;
 const probeProgramPath = join("/", "usr", "bin", "true");
 
 type StateAddonInstance = ReturnType<typeof stateAddon>;

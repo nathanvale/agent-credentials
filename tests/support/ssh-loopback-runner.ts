@@ -25,6 +25,7 @@ type SshFixtureRun = {
   };
   readonly argv: readonly string[];
   readonly readCountPath?: string;
+  readonly environment?: Readonly<Record<string, string>>;
 };
 
 export function writeSshFixtureRun(options: SshFixtureRun): {
@@ -52,6 +53,7 @@ export function writeSshFixtureRun(options: SshFixtureRun): {
     ],
     env: {
       ...process.env,
+      ...options.environment,
       SSH_LOOPBACK_TEST_SECRETS: JSON.stringify(secrets),
     },
   };

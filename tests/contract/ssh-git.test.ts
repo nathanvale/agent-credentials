@@ -206,6 +206,13 @@ describe("spec 5 check 4: --git grammar", () => {
     ["empty path", ["127.0.0.1", "git-upload-pack ''"]],
     ["parent path segment", ["127.0.0.1", "git-upload-pack '/srv/../etc'"]],
     ["leading parent segment", ["127.0.0.1", "git-upload-pack '../repo'"]],
+    ["option-shaped path", ["127.0.0.1", "git-upload-pack '--help'"]],
+    ["single dash path", ["127.0.0.1", "git-upload-pack '-'"]],
+    ["other user home path", ["127.0.0.1", "git-upload-pack '~root/.ssh'"]],
+    ["bare home path", ["127.0.0.1", "git-upload-pack '~/'"]],
+    ["bare tilde path", ["127.0.0.1", "git-upload-pack '~'"]],
+    ["tilde inside the path", ["127.0.0.1", "git-upload-pack 'srv/~root'"]],
+    ["dash after home prefix", ["127.0.0.1", "git-upload-pack '~/-x'"]],
     ["non-git command", ["127.0.0.1", "sh -c id"]],
     ["other git verb", ["127.0.0.1", "git-shell 'repo'"]],
   ])("refuses %s with Repair guidance", (_name, tokens) => {
@@ -257,6 +264,13 @@ describe("spec 5 check 4: credentials ssh --git negative controls", () => {
       ["agent@127.0.0.1", "git-upload-pack '/srv/../etc'"],
     ],
     ["non-git command", ["agent@127.0.0.1", "sh -c id"]],
+    ["option-shaped path", ["agent@127.0.0.1", "git-upload-pack '--help'"]],
+    ["single dash path", ["agent@127.0.0.1", "git-upload-pack '-'"]],
+    [
+      "other user home path",
+      ["agent@127.0.0.1", "git-upload-pack '~root/.ssh'"],
+    ],
+    ["bare home path", ["agent@127.0.0.1", "git-upload-pack '~/'"]],
   ])(
     "%s is refused with DOMAIN_CREDENTIALS_UNAPPROVED before any secret read",
     async (_name, gitArgs) => {

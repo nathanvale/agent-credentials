@@ -4,9 +4,10 @@
 ensure_group() { getent group "$1" >/dev/null 2>&1 || groupadd -g "$2" "$1"; }
 
 start_sshd() {
-  local name="$1" port="$2" dir="${WORK_TMP}/pub/${1}" w=0
-  install -d -m 0755 "$dir"
+  local name="$1" port="$2" dir="${WORK_TMP}/sshd/${1}" w=0
+  install -d -m 0700 "$dir"
   ssh-keygen -q -t ed25519 -N "" -f "${dir}/host_ed25519"
+  install -m 0644 "${dir}/host_ed25519.pub" "${WORK_TMP}/pub/${name}_host_ed25519.pub"
   printf '%s\n' "Port ${port}" "ListenAddress 127.0.0.1" "HostKey ${dir}/host_ed25519" \
     "AuthorizedKeysFile ${WORK_TMP}/pub/authorized_keys" "PidFile ${dir}/sshd.pid" "StrictModes no" \
     "PasswordAuthentication no" "KbdInteractiveAuthentication no" "PubkeyAuthentication yes" "UsePAM no" \
@@ -60,6 +61,7 @@ setup_container() {
   [ -d "${WORK_TMP}/repo/node_modules/agent-cli-kernel" ] || (cd "${WORK_TMP}/repo" && bun install --frozen-lockfile)
   chmod -R a+rX "${WORK_TMP}/repo"
   install -d -m 0755 "${WORK_TMP}/pub" /run/sshd
+  install -d -m 0700 "${WORK_TMP}/sshd"
   install -m 0755 "$(readlink -f "$(command -v bun)")" "${WORK_TMP}/pub/bun"
   BUN_BIN="${WORK_TMP}/pub/bun"
   install -d -m 0700 -o cred-broker -g cred-broker "${WORK_TMP}/broker" "${WORK_TMP}/broker/home"
@@ -68,7 +70,9 @@ setup_container() {
   ssh-keygen -q -t ed25519 -N "" -f "${WORK_TMP}/broker/client_ed25519"
   chown cred-broker:cred-broker "${WORK_TMP}/broker/client_ed25519" "${WORK_TMP}/broker/client_ed25519.pub"
   chmod 0400 "${WORK_TMP}/broker/client_ed25519"
-  KEY_FRAGMENT="$(sed -n '2p' "${WORK_TMP}/broker/client_ed25519")"
+  { read -r KEY_SEED_HEX && read -r KEY_LINE; } < <(cd "${WORK_TMP}/repo" && env -i HOME=/nonexistent PATH="$SAFE_PATH" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
+    "$BUN_BIN" "$HELPER" leak-needles "${WORK_TMP}/broker/client_ed25519" 2>"${WORK_TMP}/leak-needles.err") || true
+  [ "${#KEY_SEED_HEX}" -eq 64 ] && [ "${#KEY_LINE}" -ge 40 ] || die "Leak scan needles could not be read from the client key" "Check leak-needles.err and the leak-needles mode of ${HELPER}."
   printf '#!/usr/bin/dash\nprintf "GATE_OK\\n"\n' > "${WORK_TMP}/pub/gate.sh"
   chmod 0755 "${WORK_TMP}/pub/gate.sh"
   printf 'restrict,command="%s" %s\n' "${WORK_TMP}/pub/gate.sh" "$(cut -d' ' -f1,2 "${WORK_TMP}/broker/client_ed25519.pub")" > "${WORK_TMP}/pub/authorized_keys"
@@ -81,6 +85,6 @@ setup_container() {
 
   start_sshd good "$GOOD_PORT"
   start_sshd rogue "$ROGUE_PORT"
-  printf '[127.0.0.1]:%s %s\n' "$ROGUE_PORT" "$(cut -d' ' -f1,2 "${WORK_TMP}/pub/rogue/host_ed25519.pub")" > "${WORK_TMP}/pub/rogue_known_hosts"
+  printf '[127.0.0.1]:%s %s\n' "$ROGUE_PORT" "$(cut -d' ' -f1,2 "${WORK_TMP}/pub/rogue_host_ed25519.pub")" > "${WORK_TMP}/pub/rogue_known_hosts"
   chmod 0644 "${WORK_TMP}/pub/rogue_known_hosts"
 }

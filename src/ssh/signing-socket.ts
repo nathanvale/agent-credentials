@@ -36,6 +36,7 @@ const staleAgeMilliseconds = 7_200_000;
 const unixSocketHeaderBytes = 2;
 const unixSocketSunLenLimit = 100;
 const defaultSshPort = 22;
+const keepCurrentOwner = -1;
 
 type SigningSocketLifecycle = "starting" | "listening" | "closing" | "closed";
 
@@ -311,10 +312,11 @@ function validateSigningSocketPaths(
 function grantSocketGroup(
   targetPath: string,
   mode: number,
-  currentUid: number,
   socketGid: number | undefined,
 ): void {
-  if (socketGid !== undefined) chownSync(targetPath, currentUid, socketGid);
+  if (socketGid !== undefined) {
+    chownSync(targetPath, keepCurrentOwner, socketGid);
+  }
   chmodSync(targetPath, mode);
 }
 
@@ -383,7 +385,6 @@ export async function startSshSigningSocket(
     grantSocketGroup(
       directory,
       options.socketDirMode ?? 0o700,
-      currentUid,
       options.socketGid,
     );
     ({ socketPath, knownHostsPath } = validateSigningSocketPaths(
@@ -403,14 +404,12 @@ export async function startSshSigningSocket(
     grantSocketGroup(
       knownHostsPath.value,
       options.knownHostsMode ?? 0o600,
-      currentUid,
       options.socketGid,
     );
     await listenServer(server, socketPath.value);
     grantSocketGroup(
       socketPath.value,
       options.socketMode ?? 0o600,
-      currentUid,
       options.socketGid,
     );
     if (options.signal?.aborted) {

@@ -19,7 +19,9 @@ GOOD_PORT="22201"
 ROGUE_PORT="22202"
 SAFE_PATH="/usr/bin:/bin"
 BUN_BIN=""
-KEY_FRAGMENT=""
+KEY_LINE=""
+KEY_SEED_HEX=""
+ARMOUR_NEEDLE="BEGIN OPENSSH ""PRIVATE KEY"
 HELPER="scripts/verify-linux-ssh-socket.ts"
 SETUP="${SCRIPT_DIR}/verify-linux-ssh-socket-setup.sh"
 
@@ -107,7 +109,7 @@ start_socket() {
   (cd "${WORK_TMP}/repo" && exec setpriv --reuid="$BROKER_ID" --regid="$BROKER_ID" --init-groups -- \
     env -i HOME="${WORK_TMP}/broker/home" PATH="$SAFE_PATH" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
     "$BUN_BIN" "$HELPER" serve "$state" "$SOCKET_ROOT" "${WORK_TMP}/broker/client_ed25519" \
-    "${WORK_TMP}/pub/good/host_ed25519.pub" "$GOOD_PORT" cred-runner "$RUNNER_ID") >"${WORK_TMP}/socket-${name}.log" 2>&1 &
+    "${WORK_TMP}/pub/good_host_ed25519.pub" "$GOOD_PORT" cred-runner "$RUNNER_ID") >"${WORK_TMP}/socket-${name}.log" 2>&1 &
   SOCKET_PID="$!"
   BACKGROUND_PIDS+=("$SOCKET_PID")
   wait_file "${state}/socket"
@@ -127,6 +129,25 @@ runner_ssh() {
 }
 
 connect_probe() { (cd "${WORK_TMP}/repo" && "$@" env -i HOME=/nonexistent PATH="$SAFE_PATH" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 "$BUN_BIN" "$HELPER" connect "$PROBE_SOCKET"); }
+
+leak_found() {
+  local needle
+  for needle in "$ARMOUR_NEEDLE" "$KEY_LINE" "$KEY_SEED_HEX"; do
+    [ -n "$needle" ] || die "A leak scan needle is empty" "Check the leak-needles step in ${SETUP}."
+    if grep -rqF -- "$needle" "${WORK_TMP}"/*.log "${WORK_TMP}"/*.out "${WORK_TMP}"/*.err "${WORK_TMP}/pub"; then return 0; fi
+  done
+  return 1
+}
+
+check_leak_scanner() {
+  local probe="${WORK_TMP}/leak-probe.out" planted
+  for planted in "$ARMOUR_NEEDLE" "$KEY_LINE" "$KEY_SEED_HEX"; do
+    (umask 077; printf 'planted %s\n' "$planted" > "$probe")
+    if grep -qF -- "$planted" "$probe" && leak_found; then rm -f "$probe"; continue; fi
+    rm -f "$probe"
+    die "Leak scanner self-check failed" "The scanner must catch a planted probe that holds each needle."
+  done
+}
 
 run_in_container() {
   set -E
@@ -218,7 +239,9 @@ run_in_container() {
   [ ! -e "$sock_dir" ] && [ -z "$(ls -A "$SOCKET_ROOT")" ] || die "Socket root is not empty" "close() must remove every socket folder."
 
   log "Scanning outputs and logs for private key bytes"
-  ! grep -rqF -- "$KEY_FRAGMENT" "${WORK_TMP}"/*.log "${WORK_TMP}"/*.out "${WORK_TMP}"/*.err "${WORK_TMP}/pub" || die "Private key bytes leaked" "Inspect the outputs in ${WORK_TMP}."
+  check_leak_scanner
+  ! leak_found || die "Private key bytes leaked" "Inspect the outputs in ${WORK_TMP}."
+  log "leakScannerSelfCheck=passed leakedNeedles=0"
 
   log "All three-UID Linux Signing socket checks and negative controls passed."
 }

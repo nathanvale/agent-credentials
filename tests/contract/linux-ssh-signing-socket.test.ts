@@ -10,8 +10,13 @@ import {
 } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { connectProbe } from "../../scripts/verify-linux-ssh-socket.ts";
+import {
+  connectProbe,
+  readLeakNeedles,
+} from "../../scripts/verify-linux-ssh-socket.ts";
+import { readSshKey } from "../../src/ssh/ssh-key.ts";
 import { waitForFile } from "../support/live-playground-fixtures.ts";
+import { readPrivateKeySeedTail } from "../support/ssh-git-fixtures.ts";
 import { generateEd25519Pair } from "../support/ssh-loopback-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
 
@@ -134,6 +139,84 @@ describe("spec 5 check 5: Linux three-UID Signing socket harness", () => {
       "startSshSigningSocket",
     ]) {
       expect(helper).toContain(required);
+    }
+  });
+
+  test("the leak scan needles hold real private key bytes: sshd private host keys stay outside the scanned public folder, and the scanner proves itself on a planted probe", () => {
+    const harness = readFileSync(harnessPath, "utf8");
+    const setup = readFileSync(setupPath, "utf8");
+
+    for (const required of [
+      'dir="${WORK_TMP}/sshd/${1}"',
+      'install -d -m 0700 "${WORK_TMP}/sshd"',
+      "leak-needles",
+      "KEY_SEED_HEX",
+      "KEY_LINE",
+    ]) {
+      expect(setup).toContain(required);
+    }
+    for (const required of [
+      'ARMOUR_NEEDLE="BEGIN OPENSSH ""PRIVATE KEY"',
+      'for needle in "$ARMOUR_NEEDLE" "$KEY_LINE" "$KEY_SEED_HEX"',
+      "Leak scanner self-check failed",
+      'rm -f "$probe"',
+      '"${WORK_TMP}/pub"',
+    ]) {
+      expect(harness).toContain(required);
+    }
+    for (const refused of ["KEY_FRAGMENT", "sed -n '2p'", "pub/${1}"]) {
+      expect(`${harness}\n${setup}`).not.toContain(refused);
+    }
+    expect(`${harness}\n${setup}`).not.toMatch(/pub\/(good|rogue)\//u);
+  });
+
+  test("leak-needles gives the 32-byte seed in hex and the key file line that holds it, never the fixed header line every OpenSSH key shares", () => {
+    const root = testFolder("linux-ssh-needles-");
+    try {
+      const readKey = (name: string) => {
+        const keyFile = join(root, name);
+        const made = spawnSync(
+          join("/", "usr", "bin", "ssh-keygen"),
+          ["-q", "-t", "ed25519", "-N", "", "-f", keyFile],
+          { encoding: "utf8" },
+        );
+        expect(made.status).toBe(0);
+        const pem = readFileSync(keyFile, "utf8");
+        const parsed = readSshKey(pem);
+        if (!parsed.ok) throw new Error(parsed.reason);
+        const seed = Buffer.from(
+          parsed.privateKey.export({ format: "jwk" }).d ?? "",
+          "base64url",
+        );
+        return { keyFile, pem, lines: pem.split("\n"), seed };
+      };
+      const first = readKey("first");
+      const second = readKey("second");
+      const needles = readLeakNeedles(first.pem);
+
+      expect(first.lines[1]).toBe(second.lines[1]);
+      expect(first.seed.length).toBe(32);
+      expect(needles.seedHex).toBe(first.seed.toString("hex"));
+      expect(first.lines.slice(2)).toContain(needles.keyLine);
+      expect(second.lines).not.toContain(needles.keyLine);
+      expect(readLeakNeedles(second.pem).seedHex).not.toBe(needles.seedHex);
+
+      const pkcs8 = generateEd25519Pair().privateKeyPem;
+      expect(pkcs8.split("\n")).toContain(readLeakNeedles(pkcs8).keyLine);
+      expect(pkcs8).toContain(readPrivateKeySeedTail(pkcs8));
+      expect(readLeakNeedles(pkcs8).keyLine).toContain(
+        readPrivateKeySeedTail(pkcs8),
+      );
+
+      const printed = spawnSync(
+        process.execPath,
+        [helperPath, "leak-needles", first.keyFile],
+        { cwd: repositoryRoot, encoding: "utf8" },
+      );
+      expect(printed.stdout).toBe(`${needles.seedHex}\n${needles.keyLine}\n`);
+      expect(printed.stderr).toBe("");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

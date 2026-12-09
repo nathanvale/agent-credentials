@@ -19,9 +19,6 @@ import { runSshFixtureProcess } from "./ssh-loopback-runner.ts";
 export const sshdPath = join("/", "usr", "sbin", "sshd");
 const sshKeygenPath = join("/", "usr", "bin", "ssh-keygen");
 const shPath = join("/", "bin", "sh");
-export const minimalPath = [join("/", "usr", "bin"), join("/", "bin")].join(
-  ":",
-);
 export const secretReference = "memory://test-vault/ssh-key";
 export const sshLabel = "mini-ssh";
 
@@ -35,6 +32,7 @@ function writeStreamGateScript(rootDir: string): string {
       '  empty) printf "" ;;',
       '  exit-7) printf "FAIL_7\\n"; printf "ERR_7\\n" >&2; exit 7 ;;',
       "  echo-bytes) exec cat ;;",
+      '  echo-bytes-then-newline) cat; printf "\\n" ;;',
       `  git-upload-pack\\ *) exec ${shPath} -c "$SSH_ORIGINAL_COMMAND" ;;`,
       '  *) printf "GATE_OK %s\\n" "$SSH_ORIGINAL_COMMAND" ;;',
       "esac",
@@ -62,6 +60,29 @@ export function sha256Of(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+export function matchesSentBytes(
+  received: Uint8Array,
+  sent: Uint8Array,
+): boolean {
+  return (
+    received.length === sent.length && sha256Of(received) === sha256Of(sent)
+  );
+}
+
+export function readPrivateKeySeedTail(privateKeyPem: string): string {
+  const body = privateKeyPem
+    .split("\n")
+    .filter((line) => line.length > 0 && !line.startsWith("-----"))
+    .join("");
+  const seedTail = body.slice(-24);
+  if (seedTail.length !== 24) {
+    throw new Error(
+      "Private key PEM body is shorter than 24 base64 characters.",
+    );
+  }
+  return seedTail;
+}
+
 function listSigningSocketFolders(socketRoot: string): string[] {
   return readdirSync(socketRoot).filter((entry) => entry.startsWith("ac-ssh-"));
 }
@@ -85,6 +106,7 @@ type SshStreamScenario = {
   readonly rootDir: string;
   readonly workDir: string;
   readonly callerDir: string;
+  readonly socketRoot: string;
   readonly leftoverSocketFolders: () => string[];
   readonly user: string;
   readonly port: number;
@@ -171,11 +193,13 @@ export async function makeSshStreamScenario(
     },
     argv,
     readCountPath: join(rootDir, `${name}-reads`),
+    environment: { TMPDIR: socketRoot },
   });
   return {
     rootDir,
     workDir,
     callerDir,
+    socketRoot,
     leftoverSocketFolders: () =>
       listSigningSocketFolders(socketRoot).filter(
         (entry) => !knownSocketFolders.has(entry),
