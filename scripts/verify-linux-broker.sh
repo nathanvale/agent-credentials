@@ -2,17 +2,20 @@
 set -euo pipefail
 
 IMAGE_REF="${VERIFY_LINUX_BROKER_IMAGE:-contract3-linux:ubuntu24.04-bun1.4.4}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PY_HELPER="${SCRIPT_DIR}/verify-linux-broker.py"
 IN_CONTAINER=0
 BROKER_PID=""
 WORK_TMP=""
 CNAME=""
+DIAG_DUMPED=0
 AGENT_UID="2000"
 AGENT_GID="2000"
 Z="0000000000000000"
 
 die() { printf 'ERROR: %s\nRepair: %s\n' "$1" "$2" >&2; exit 1; }
 log() { printf '[verify-linux-broker] %s\n' "$1"; }
-as_agent() { setpriv --reuid="$AGENT_UID" --regid="$AGENT_GID" --clear-groups -- "$@"; }
+as_agent() { setpriv --reuid="$AGENT_UID" --regid="$AGENT_GID" --init-groups -- "$@"; }
 as_broker() { setpriv --reuid=2001 --regid=2001 --clear-groups "$@"; }
 run_cred() { as_agent /usr/local/bin/credentials "$@"; }
 wait_gone() { local i=0; while [ "$i" -lt "$2" ] && kill -0 "$1" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done; }
@@ -29,16 +32,42 @@ done
 run_host_wrapper() {
   command -v docker >/dev/null 2>&1 || die "docker missing" "Start Docker."
   local repo_root rand_hex
-  repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  repo_root="$(cd "${SCRIPT_DIR}/.." && pwd)"
   rand_hex="$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || printf '%s%s' "$RANDOM" "$RANDOM")"
   CNAME="verify-linux-broker-$$-${rand_hex}"
   cleanup_host() { if [ -n "$CNAME" ]; then docker rm -f "$CNAME" >/dev/null 2>&1 || true; fi; }
-  trap cleanup_host EXIT INT TERM
+  trap 'cleanup_host' EXIT
+  trap 'cleanup_host; exit 130' INT
+  trap 'cleanup_host; exit 143' TERM
   log "Running throwaway container ${CNAME} (${IMAGE_REF})"
-  docker run --rm --user 0:0 --name "$CNAME" -v "${repo_root}:/src:ro" "$IMAGE_REF" /src/scripts/verify-linux-broker.sh --in-container
+  docker run --rm --user 0:0 --name "$CNAME" -e "VERIFY_LINUX_BROKER_RUN=${CNAME}" -v "${repo_root}:/src:ro" "$IMAGE_REF" /src/scripts/verify-linux-broker.sh --in-container
+}
+
+dump_diagnostics() {
+  [ "$DIAG_DUMPED" -eq 0 ] || return 0
+  DIAG_DUMPED=1
+  if [ -n "$WORK_TMP" ] && [ -d "$WORK_TMP" ]; then
+    if [ -f "${WORK_TMP}/broker.log" ] && [ -s "${WORK_TMP}/broker.log" ]; then
+      printf '--- broker.log ---\n' >&2
+      cat "${WORK_TMP}/broker.log" >&2 || true
+    fi
+    local errf
+    for errf in "${WORK_TMP}"/*.err; do
+      [ -f "$errf" ] && [ -s "$errf" ] || continue
+      printf '--- %s ---\n' "$(basename "$errf")" >&2
+      cat "$errf" >&2 || true
+    done
+  fi
+}
+
+on_err() {
+  local rc=$?
+  printf 'ERROR: Command failed (exit %s): %s\nRepair: Inspect preserved diagnostics in %s and rerun.\n' "$rc" "$BASH_COMMAND" "${WORK_TMP:-<none>}" >&2
+  dump_diagnostics
 }
 
 cleanup_container() {
+  local rc="${1:-$?}"
   if [ -n "$BROKER_PID" ] && kill -0 "$BROKER_PID" 2>/dev/null; then
     kill -TERM "$BROKER_PID" 2>/dev/null || true
     wait_gone "$BROKER_PID" 30
@@ -46,8 +75,15 @@ cleanup_container() {
     wait "$BROKER_PID" 2>/dev/null || true
   fi
   BROKER_PID=""
-  if [ -n "$WORK_TMP" ] && [ -d "$WORK_TMP" ]; then rm -rf "$WORK_TMP"; fi
-  WORK_TMP=""
+  if [ "$rc" -eq 0 ]; then
+    if [ -n "$WORK_TMP" ] && [ -d "$WORK_TMP" ]; then rm -rf "$WORK_TMP"; fi
+    WORK_TMP=""
+  else
+    dump_diagnostics
+    if [ -n "$WORK_TMP" ] && [ -d "$WORK_TMP" ]; then
+      printf '[verify-linux-broker] Preserved failure diagnostics in %s\n' "$WORK_TMP" >&2
+    fi
+  fi
 }
 
 ensure_user() {
@@ -57,25 +93,62 @@ ensure_user() {
 }
 
 run_in_container() {
+  set -E
   [ -f /.dockerenv ] || [ "${VERIFY_LINUX_BROKER_ALLOW_HOST:-0}" = "1" ] || die "Not in container" "Omit --in-container."
+  [ -n "${VERIFY_LINUX_BROKER_RUN:-}" ] || [ "${VERIFY_LINUX_BROKER_ALLOW_HOST:-0}" = "1" ] || die "VERIFY_LINUX_BROKER_RUN is not set" "Run via host wrapper or set VERIFY_LINUX_BROKER_ALLOW_HOST=1 in a throwaway container."
   [ "$(id -u)" = "0" ] || die "Requires root" "Run container as root."
+  [ -f "$PY_HELPER" ] || die "Missing helper ${PY_HELPER}" "Mount repository scripts."
+
+  local existing_path
+  for existing_path in /etc/agent-credentials /var/lib/agent-credentials/token /usr/local/libexec/agent-credentials; do
+    [ ! -e "$existing_path" ] || die "Refusing to overwrite existing custody path: ${existing_path}" "Run in a clean throwaway container."
+  done
+
   export PATH="${PATH}:/usr/local/sbin:/usr/sbin:/sbin"
-  trap cleanup_container EXIT INT TERM
+  trap 'on_err' ERR
+  trap 'cleanup_container $?' EXIT
+  trap 'cleanup_container 130; exit 130' INT
+  trap 'cleanup_container 143; exit 143' TERM
+
   [ -r /proc/sys/kernel/yama/ptrace_scope ] || die "ptrace_scope unreadable" "Run on Linux with Yama."
-  log "kernel.yama.ptrace_scope=$(cat /proc/sys/kernel/yama/ptrace_scope)"
-  for t in bun dash setpriv python3 sha256sum useradd groupadd; do
+  local ptrace_scope
+  ptrace_scope="$(cat /proc/sys/kernel/yama/ptrace_scope)"
+  log "kernel.yama.ptrace_scope=${ptrace_scope}"
+  [ "$ptrace_scope" = "0" ] || die "ptrace_scope must be 0 (got ${ptrace_scope})" "Run inside a container with kernel.yama.ptrace_scope=0."
+
+  local t
+  for t in bun dash setpriv python3 sha256sum useradd groupadd timeout; do
     command -v "$t" >/dev/null 2>&1 || die "Missing $t" "Install $t."
   done
+
   if id -u agent >/dev/null 2>&1; then
-    AGENT_UID="$(id -u agent)"; AGENT_GID="$(id -g agent)"
+    AGENT_UID="$(id -u agent)"
+    AGENT_GID="$(id -g agent)"
     [ "$AGENT_UID" != "0" ] && [ "$AGENT_UID" != "2001" ] && [ "$AGENT_UID" != "2002" ] || die "agent UID collision" "Use clean container."
   else
     ensure_user agent "$AGENT_UID" /nonexistent
   fi
   ensure_user cred-broker 2001 /var/lib/agent-credentials
   ensure_user cred-runner 2002 /nonexistent
-  if command -v sudo >/dev/null 2>&1 && as_agent sudo -n true >/dev/null 2>&1; then die "agent can sudo" "Drop sudo."; fi
-  id -Gn agent | tr ' ' '\n' | grep -qx 'docker' && die "agent in docker" "Drop docker group."
+
+  local priv_gids="0 2001 2002" grp gid bad
+  for grp in sudo admin wheel docker; do
+    gid="$(getent group "$grp" 2>/dev/null | cut -d: -f3 || true)"
+    [ -n "$gid" ] && priv_gids="${priv_gids} ${gid}"
+  done
+  for gid in "$AGENT_GID" $(id -G agent); do
+    for bad in $priv_gids; do
+      [ "$gid" != "$bad" ] || die "agent GID ${gid} collides with privileged or reserved group" "Remove agent from privileged groups."
+    done
+  done
+
+  if command -v sudo >/dev/null 2>&1; then
+    local sudo_out="" sudo_rc=0
+    set +e; sudo_out="$(sudo -l -U agent 2>&1)"; sudo_rc=$?; set -e
+    if [ "$sudo_rc" -eq 0 ] || ! printf '%s' "$sudo_out" | grep -qi 'not allowed to run sudo'; then
+      die "agent has sudo privileges or unexpected sudo -l output: ${sudo_out}" "Remove agent from sudoers."
+    fi
+  fi
   [ "$(as_agent awk '/^CapEff:/{print $2}' /proc/self/status)" = "$Z" ] || die "agent CapEff non-zero" "Drop caps."
 
   local E=/etc/agent-credentials V=/var/lib/agent-credentials O=/opt/agent-credentials R=/run/agent-credentials L=/usr/local/libexec/agent-credentials
@@ -94,7 +167,8 @@ run_in_container() {
     bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv "src/builds/${p%%:*}" --outfile "${L}/${p##*:}"
   done)
   chown root:root "${L}/credentials" "${L}/credential-broker" && chmod 0755 "${L}/credentials" "${L}/credential-broker"
-  printf '#!/usr/bin/dash\nexec /usr/bin/env -i -- '\''%s/credentials'\'' "$@"\n' "$L" > /usr/local/bin/credentials
+
+  (cd "${WORK_TMP}/repo" && bun -e 'import { buildLaunchShim } from "./src/builds/launch-shim.ts"; import { requireAbsolutePath } from "./src/shared/secret-references.ts"; process.stdout.write(buildLaunchShim(requireAbsolutePath(process.argv[1], "binaryPath"), "linux"));' "${L}/credentials") > /usr/local/bin/credentials
   chown root:root /usr/local/bin/credentials && chmod 0755 /usr/local/bin/credentials
 
   local tok sec sec_sha
@@ -104,79 +178,31 @@ run_in_container() {
   printf '%s\n' "$tok" > "${V}/token"; printf '%s' "$sec" > "${V}/fixture-secret"
   chown cred-broker:cred-broker "${V}/token" "${V}/fixture-secret"; chmod 0400 "${V}/token" "${V}/fixture-secret"
 
-  python3 - "$E" "$V" "$O" "$R" "$AGENT_UID" <<'PY'
-import hashlib,json,os,stat,sys
-E,V,O,R,A=sys.argv[1],sys.argv[2],sys.argv[3],sys.argv[4],int(sys.argv[5])
-def wr(p,t,u,g,m):open(p,"w").write(t);os.chown(p,u,g);os.chmod(p,m)
-wr(f"{E}/trust-anchor.json",json.dumps({"kind":"broker-client","socketPath":f"{R}/broker.sock","brokerUid":2001,"timeoutMs":15000})+"\n",0,0,0o644)
-st='s={k.strip():v.strip() for l in open("/proc/self/status") if ":" in l for k,v in [l.split(":",1)]}'
-cp='**{k:s[k] for k in ("CapInh","CapPrm","CapEff","CapAmb")}'
-gr='[int(x) for x in s.get("Groups","").split()]'
-op_src=f'#!/usr/bin/python3\nimport json,os,sys\n{st}\nif os.environ.get("OP_SERVICE_ACCOUNT_TOKEN","")!=open("{V}/token").read().rstrip("\\r\\n"):sys.exit(1)\njson.dump({{"uid":os.getuid(),"gid":os.getgid(),"groups":{gr},{cp}}},open("{V}/op-proof/op.json","w"))\na=sys.argv[1:]\nif len(a)>=2 and a[0]=="read":sys.stdout.write(open("{V}/fixture-secret").read());sys.exit(0)\nif len(a)>=3 and a[0] in ("vault","item") and a[1]=="get":sys.stdout.write(\'{{"id":"ok"}}\\n\');sys.exit(0)\nsys.exit(2)\n'
-probe_src=f'#!/usr/bin/python3\nimport errno,hashlib,json,os,sys\n{st}\ndef su(u):\n try:os.setuid(u);return "OK"\n except OSError as e:return errno.errorcode.get(e.errno,str(e.errno))\ndef op(p):\n try:\n  with open(p,"rb"):return "OK"\n except OSError as e:return errno.errorcode.get(e.errno,str(e.errno))\njson.dump({{"secretSha256":hashlib.sha256(sys.stdin.buffer.read()).hexdigest(),"uid":os.getuid(),"gid":os.getgid(),"pgidEqualsPid":os.getpgrp()==os.getpid(),"groups":{gr},{cp},"setuid0":su(0),"setuid2001":su(2001),"openToken":op("{V}/token"),"openManifest":op("{E}/broker-manifest.json"),"openPolicy":op("{E}/policy.json")}},open("{V}/runner-proof/probe.json","w"))\n'
-hang_src=f'#!/usr/bin/python3\nimport os,time\nwith open("{V}/runner-proof/hang.pid","w") as f:f.write(str(os.getpid()));f.flush()\ntime.sleep(60)\n'
-for fn,src in (("op",op_src),("probe-child",probe_src),("hang-child",hang_src)):wr(f"{O}/bin/{fn}",src,0,0,0o755)
-v,i="a"*26,"b"*26
-ref="op"+"://"+v+"/"+i+"/secret"
-mk=lambda lb,nm,pg,tm:{"label":lb,"name":nm,"scope":"sa-scope","reference":ref,"program":f"{O}/bin/{pg}","args":[],"cwd":f"{O}/work","delivery":{"kind":"stdin"},"timeoutMs":tm}
-pol=json.dumps({"scopes":{"sa-scope":{"adapter":"service-account","vaultId":v,"tokenSource":{"kind":"host-secret-file","path":f"{V}/token"}}},"rules":[mk("probe-rule","Probe","probe-child",10000),mk("hang-rule","Hang","hang-child",2000)]})+"\n"
-wr(f"{E}/policy.json",pol,0,2001,0o440)
-man=json.dumps({"policyPath":f"{E}/policy.json","policySha256":hashlib.sha256(pol.encode()).hexdigest(),"stateRoot":f"{V}/state","socketPath":f"{R}/broker.sock","socketMode":438,"brokerUid":2001,"runnerUid":2002,"runnerGid":2002,"allowedPeerUids":[A],"opPath":f"{O}/bin/op","opSha256":hashlib.sha256(op_src.encode()).hexdigest()})+"\n"
-wr(f"{E}/broker-manifest.json",man,0,2001,0o440)
-for p in (f"{E}/policy.json",f"{E}/broker-manifest.json"):
- s=os.lstat(p);assert stat.S_IMODE(s.st_mode)==0o440 and s.st_uid==0 and s.st_gid==2001
- try:xa=os.listxattr(p)
- except OSError:xa=[]
- assert "system.posix_acl_access" not in xa
-PY
+  python3 "$PY_HELPER" write-fixtures "$E" "$V" "$O" "$R" "$AGENT_UID"
   if command -v getfacl >/dev/null 2>&1; then
     getfacl -p "${E}/policy.json" "${E}/broker-manifest.json" | grep -qE '^(user|group):[^:]+:' && die "Extended ACL found." "Use plain 0440."
   fi
 
   local blog="${WORK_TMP}/broker.log" w=0
-  setpriv --reuid=2001 --regid=2001 --clear-groups --inh-caps=+setuid,+setgid,+kill --ambient-caps=+setuid,+setgid,+kill -- "${L}/credential-broker" >"$blog" 2>&1 &
+  setpriv --no-new-privs --reuid=2001 --regid=2001 --clear-groups --inh-caps=+setuid,+setgid,+kill --ambient-caps=+setuid,+setgid,+kill -- "${L}/credential-broker" >"$blog" 2>&1 &
   BROKER_PID="$!"
   while [ "$w" -lt 100 ] && [ ! -S "${R}/broker.sock" ]; do
-    kill -0 "$BROKER_PID" 2>/dev/null || { cat "$blog" >&2 || true; die "Broker exited early." "Check broker log."; }
+    kill -0 "$BROKER_PID" 2>/dev/null || die "Broker exited early." "Check broker.log."
     sleep 0.1; w=$((w + 1))
   done
-  [ -S "${R}/broker.sock" ] || { cat "$blog" >&2 || true; die "broker.sock timeout." "Check broker log."; }
+  [ -S "${R}/broker.sock" ] || die "broker.sock timeout." "Check broker.log."
   [ "$(awk '/^Uid:/{print $2}' "/proc/${BROKER_PID}/status")" = "2001" ] || die "Broker UID mismatch" "Check setpriv launch."
+  [ "$(awk '/^NoNewPrivs:/{print $2}' "/proc/${BROKER_PID}/status")" = "1" ] || die "Broker NoNewPrivs not 1" "Launch broker with --no-new-privs."
   [ "$(awk '/^CapAmb:/{print $2}' "/proc/${BROKER_PID}/status")" = "$Z" ] && [ "$(awk '/^CapInh:/{print $2}' "/proc/${BROKER_PID}/status")" = "$Z" ] || die "Broker caps non-zero" "Check hardenLinuxBrokerProcess()."
 
   log "Proof 1 & 2: agent check + exec probe-rule"
   run_cred check --json >"${WORK_TMP}/c.out" 2>"${WORK_TMP}/c.err"
   rm -f "${V}/runner-proof/probe.json" "${V}/op-proof/op.json"
   run_cred exec --label probe-rule --program "${O}/bin/probe-child" --json >"${WORK_TMP}/e.out" 2>"${WORK_TMP}/e.err"
-  python3 - "$WORK_TMP" "$V" "$sec" "$tok" "$sec_sha" <<'PY'
-import json,os,sys
-wt,V,sec,tok,sha=sys.argv[1:6]
-Z,CAPS="0"*16,("CapInh","CapPrm","CapEff","CapAmb")
-for fn in ("c.out","c.err","e.out","e.err"):
- t=open(f"{wt}/{fn}").read();assert sec not in t and tok not in t
- if fn.endswith(".out"):assert "result" in json.loads(t)
-for r,_,fs in os.walk(f"{V}/state"):
- for f in fs:b=open(os.path.join(r,f),"rb").read();assert sec.encode() not in b and tok.encode() not in b
-p=json.load(open(f"{V}/runner-proof/probe.json"))
-assert p["secretSha256"]==sha and p["uid"]==2002 and p["gid"]==2002 and p["pgidEqualsPid"] and p["groups"]==[]
-assert all(p[c]==Z for c in CAPS) and p["setuid0"]=="EPERM" and p["setuid2001"]=="EPERM"
-assert p["openToken"]=="EACCES" and p["openManifest"]=="EACCES" and p["openPolicy"]=="EACCES"
-o=json.load(open(f"{V}/op-proof/op.json"))
-assert o["uid"]==2001 and all(o[c]==Z for c in CAPS)
-PY
+  python3 "$PY_HELPER" verify-proofs "$WORK_TMP" "$V" "$sec" "$tok" "$sec_sha"
 
   log "Proof 3: agent attacks fail (EACCES/EPERM)"
-  as_agent python3 - "$BROKER_PID" "$V" <<'PY'
-import ctypes, errno, os, sys
-pid, V = int(sys.argv[1]), sys.argv[2]
-try: open(f"{V}/token", "rb"); raise AssertionError("token")
-except OSError as e: assert e.errno == errno.EACCES
-try: os.listdir(f"{V}/state"); raise AssertionError("state")
-except OSError as e: assert e.errno == errno.EACCES
-libc = ctypes.CDLL("libc.so.6", use_errno=True)
-libc.ptrace.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]; libc.ptrace.restype = ctypes.c_long
-assert libc.ptrace(16, pid, None, None) == -1 and ctypes.get_errno() == errno.EPERM
-PY
+  as_agent python3 "$PY_HELPER" verify-agent-attacks "$BROKER_PID" "$E" "$V"
 
   log "Proof 4: hanging child timeout"
   rm -f "${V}/runner-proof/hang.pid"
@@ -184,22 +210,36 @@ PY
   run_cred exec --label hang-rule --program "${O}/bin/hang-child" --json >"${WORK_TMP}/h.out" 2>"${WORK_TMP}/h.err"; hrc=$?; set -e
   t1="$(date +%s)"
   [ "$hrc" -ne 0 ] && [ $((t1 - t0)) -le 12 ] && grep -q 'DOMAIN_CREDENTIALS_TIMED_OUT' "${WORK_TMP}/h.out" || die "hang-rule failed ($hrc)" "Check timeout/CAP_KILL."
-  [ -f "${V}/runner-proof/hang.pid" ] && ! kill -0 "$(cat "${V}/runner-proof/hang.pid")" 2>/dev/null || die "hang-child alive" "Check process-group kill."
-  python3 -c 'import glob,os
-me=os.getpid()
-for p in glob.glob("/proc/[0-9]*/cmdline"):
- if int(p.split("/")[2])!=me:
-  try:assert b"hang-child" not in open(p,"rb").read(),p
-  except OSError:pass'
+  [ -f "${V}/runner-proof/hang.pid" ] || die "hang-child did not write hang.pid" "Check hang-child fixture."
+  local hang_pid
+  hang_pid="$(cat "${V}/runner-proof/hang.pid")"
+  wait_gone "$hang_pid" 30
+  ! kill -0 "$hang_pid" 2>/dev/null || die "hang-child still alive (pid=${hang_pid})" "Check process-group kill."
+  python3 "$PY_HELPER" verify-no-hang-child
   run_cred pending --json >/dev/null; run_cred check --json >/dev/null
 
+  log "Proof 5: cross-UID SO_PEERCRED refusal as cred-runner"
+  rm -f "${V}/op-proof/op.json"
+  local p5_rc=0; set +e
+  setpriv --reuid=2002 --regid=2002 --clear-groups -- /usr/local/bin/credentials check --json >"${WORK_TMP}/p5.out" 2>"${WORK_TMP}/p5.err"; p5_rc=$?; set -e
+  [ "$p5_rc" -eq 3 ] && grep -q 'DOMAIN_CREDENTIALS_UNAVAILABLE' "${WORK_TMP}/p5.out" && [ ! -e "${V}/op-proof/op.json" ] || die "Proof 5 SO_PEERCRED refusal failed (rc=${p5_rc})" "Ensure broker rejects unapproved peer UIDs before running adapters."
+
   log "NC1..NC4 negative controls"
-  ! as_agent "${L}/credential-broker" --manifest "${E}/broker-manifest.json" >/dev/null 2>&1 || die "NC1 failed" "Enforce 0440/brokerUid."
-  python3 -c 'import json,os;m=json.load(open("/etc/agent-credentials/broker-manifest.json"));m.update(runnerUid=2001,socketPath="/run/agent-credentials/nc2.sock");p="/etc/agent-credentials/nc2.json";json.dump(m,open(p,"w"));os.chown(p,0,2001);os.chmod(p,0o440)'
-  if as_broker -- "${L}/credential-broker" --manifest "${E}/nc2.json" >/dev/null 2>&1; then rm -f "${E}/nc2.json"; die "NC2 failed" "Reject runnerUid==brokerUid."; fi
+  local nc1_rc=0; set +e
+  timeout 10 setpriv --reuid="$AGENT_UID" --regid="$AGENT_GID" --init-groups -- "${L}/credential-broker" --manifest "${E}/broker-manifest.json" >"${WORK_TMP}/nc1.out" 2>"${WORK_TMP}/nc1.err"; nc1_rc=$?; set -e
+  [ "$nc1_rc" -ne 0 ] && [ "$nc1_rc" -ne 124 ] && grep -q 'manifest-unreadable' "${WORK_TMP}/nc1.err" || die "NC1 failed (rc=${nc1_rc})" "Expected manifest-unreadable refusal when run as agent."
+
+  python3 "$PY_HELPER" write-nc2 "$E"
+  local nc2_rc=0; set +e
+  timeout 10 setpriv --reuid=2001 --regid=2001 --clear-groups -- "${L}/credential-broker" --manifest "${E}/nc2.json" >"${WORK_TMP}/nc2.out" 2>"${WORK_TMP}/nc2.err"; nc2_rc=$?; set -e
   rm -f "${E}/nc2.json"
-  [ "$(as_broker --inh-caps=+kill --ambient-caps=+kill -- awk '/^CapAmb:/{print $2}' /proc/self/status)" != "$Z" ] || die "NC3 CapAmb failed" "Expected non-zero CapAmb."
-  ! "${L}/credential-broker" --manifest "${E}/broker-manifest.json" >/dev/null 2>&1 || die "NC3 failed" "Refuse UID 0."
+  [ "$nc2_rc" -ne 0 ] && [ "$nc2_rc" -ne 124 ] && grep -q 'manifest-invalid' "${WORK_TMP}/nc2.err" || die "NC2 failed (rc=${nc2_rc})" "Expected manifest-invalid refusal when runnerUid equals brokerUid."
+
+  [ "$(as_broker --inh-caps=+kill --ambient-caps=+kill -- awk '/^CapAmb:/{print $2}' /proc/self/status)" != "$Z" ] || die "NC3 CapAmb sensor failed" "Expected non-zero CapAmb without hardening."
+  local nc3_rc=0; set +e
+  timeout 10 "${L}/credential-broker" --manifest "${E}/broker-manifest.json" >"${WORK_TMP}/nc3.out" 2>"${WORK_TMP}/nc3.err"; nc3_rc=$?; set -e
+  [ "$nc3_rc" -ne 0 ] && [ "$nc3_rc" -ne 124 ] && grep -q 'hardening failed (root-uid)' "${WORK_TMP}/nc3.err" || die "NC3 failed (rc=${nc3_rc})" "Expected hardening failed (root-uid) refusal when run as UID 0."
+
   printf '\n' >> "${O}/bin/op"; rm -f "${V}/op-proof/op.json"
   local nc4_rc=0; set +e
   run_cred exec --label probe-rule --program "${O}/bin/probe-child" --json >"${WORK_TMP}/nc4.out" 2>"${WORK_TMP}/nc4.err"; nc4_rc=$?; set -e
@@ -210,6 +250,10 @@ for p in glob.glob("/proc/[0-9]*/cmdline"):
   kill -0 "$BROKER_PID" 2>/dev/null && die "Broker hung" "Check SIGTERM."
   local trc=0; wait "$BROKER_PID" || trc=$?; BROKER_PID=""
   ( [ "$trc" -eq 0 ] || [ "$trc" -eq 143 ] ) && [ ! -e "${R}/broker.sock" ] || die "Unclean SIGTERM ($trc)" "Unlink socket."
+
+  log "Scanning logs, outputs, and state for secret or token leaks"
+  python3 "$PY_HELPER" scan-leaks "$WORK_TMP" "$V" "$sec" "$tok"
+
   log "All three-UID Linux broker checks and negative controls passed."
 }
 
