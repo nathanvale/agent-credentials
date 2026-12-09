@@ -32,7 +32,11 @@ import {
   buildCliContract,
   buildTrustAnchorRefusalContract,
   checkCliCommand,
+  checkJsonOption,
+  checkSshCommand,
+  formatInProcessOutput,
   runBuildProcess,
+  runSshCommandRefusal,
   type TrustAnchorBuildResult,
 } from "./launch-shim.ts";
 
@@ -128,30 +132,6 @@ export function releaseBuild(
   return buildTrustAnchorReleaseCli(releaseTrustAnchorPath(), host);
 }
 
-function renderInProcessOutput(
-  ran: Awaited<ReturnType<ReturnType<typeof runInProcess>>>,
-  jsonMode: boolean,
-): { readonly exitCode: number; readonly stdout: string } {
-  if (ran.kind !== "envelope") {
-    return { exitCode: 1, stdout: "" };
-  }
-  if (jsonMode) {
-    return {
-      exitCode: ran.exitCode,
-      stdout: `${JSON.stringify(ran.envelope)}\n`,
-    };
-  }
-  const repair = ran.envelope.result.repairAction;
-  const includeRepair =
-    repair !== null &&
-    repair !== "none" &&
-    !ran.envelope.message.includes(repair);
-  const text = includeRepair
-    ? `${ran.envelope.message}\nRepair: ${repair}\n`
-    : `${ran.envelope.message}\n`;
-  return { exitCode: ran.exitCode, stdout: text };
-}
-
 async function runContractWithCapture(
   contract: Parameters<typeof runProcess>[0],
   setup: Parameters<typeof runProcess>[1],
@@ -163,11 +143,40 @@ async function runContractWithCapture(
     return typeof process.exitCode === "number" ? process.exitCode : 0;
   }
   const ran = await runInProcess(contract, setup)(argv);
-  const rendered = renderInProcessOutput(ran, argv.includes("--json"));
-  if (rendered.stdout.length > 0) {
-    options.writeStdout(rendered.stdout);
+  const rendered = formatInProcessOutput(ran, checkJsonOption(argv));
+  const refusedSshRoute = checkSshCommand(argv) && rendered.exitCode !== 0;
+  const write = refusedSshRoute ? options.writeStderr : options.writeStdout;
+  if (rendered.text.length > 0) {
+    (write ?? writeStandardError)(rendered.text);
   }
   return rendered.exitCode;
+}
+
+function writeStandardError(text: string): void {
+  writeSync(2, text);
+}
+
+async function runRefusalContract(
+  contract: Parameters<typeof runProcess>[0],
+  refusalArgv: readonly string[],
+  argv: readonly string[],
+  options?: ReleaseBuildSettings,
+): Promise<number> {
+  if (!checkSshCommand(argv)) {
+    return await runContractWithCapture(
+      contract,
+      undefined,
+      refusalArgv,
+      options,
+    );
+  }
+  const exitCode = await runSshCommandRefusal(
+    contract,
+    refusalArgv,
+    options?.writeStderr ?? writeStandardError,
+  );
+  if (options?.writeStdout === undefined) process.exitCode = exitCode;
+  return exitCode;
 }
 
 async function runBrokerClientAnchor(
@@ -191,13 +200,13 @@ async function runBrokerClientAnchor(
     ...(options?.signal === undefined ? {} : { signal: options.signal }),
   });
   if (!called.ok) {
-    const refusalArgv = argv.includes("--json")
+    const refusalArgv = checkJsonOption(argv)
       ? ["unavailable", "--json"]
       : ["unavailable"];
-    return await runContractWithCapture(
+    return await runRefusalContract(
       buildBrokerSocketRefusalContract(called.message),
-      undefined,
       refusalArgv,
+      argv,
       options,
     );
   }
@@ -206,11 +215,7 @@ async function runBrokerClientAnchor(
     ((text: string) => {
       writeSync(1, text);
     });
-  const writeStderr =
-    options?.writeStderr ??
-    ((text: string) => {
-      writeSync(2, text);
-    });
+  const writeStderr = options?.writeStderr ?? writeStandardError;
   if (called.result.stdout.length > 0) writeStdout(called.result.stdout);
   if (called.result.stderr.length > 0) writeStderr(called.result.stderr);
   if (options?.writeStdout === undefined) {
@@ -241,17 +246,17 @@ export async function runReleaseCli(
       : releaseTrustAnchorPath());
   const anchorRead = readTrustAnchor(anchorPath, host);
   if (!anchorRead.ok) {
-    const refusalArgv = argv.includes("--json")
+    const refusalArgv = checkJsonOption(argv)
       ? ["unconfigured", "--json"]
       : ["unconfigured"];
-    return await runContractWithCapture(
+    return await runRefusalContract(
       buildTrustAnchorRefusalContract(
         anchorRead.reason,
         anchorPath,
         host.platform,
       ),
-      undefined,
       refusalArgv,
+      argv,
       options,
     );
   }

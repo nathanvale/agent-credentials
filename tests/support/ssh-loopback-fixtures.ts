@@ -48,7 +48,7 @@ export function generateEd25519Pair(): GeneratedSshKeyPair {
   };
 }
 
-function encodeSshString(value: Uint8Array | string): Buffer {
+export function encodeSshString(value: Uint8Array | string): Buffer {
   const bytes = typeof value === "string" ? Buffer.from(value, "utf8") : value;
   const result = Buffer.alloc(4 + bytes.length);
   result.writeUInt32BE(bytes.length, 0);
@@ -82,38 +82,47 @@ export function buildSessionBindFrame(
   return frameAgentPayload(payload);
 }
 
+type UserauthOverrides = {
+  readonly flags?: number;
+  readonly hostboundServerKeyBlob?: Uint8Array;
+  readonly messageType?: number;
+  readonly service?: string;
+  readonly method?: string;
+  readonly hasSignature?: number;
+  readonly algorithm?: string;
+  readonly userauthKeyBlob?: Uint8Array;
+  readonly requestKeyBlob?: Uint8Array;
+  readonly trailing?: Uint8Array;
+};
+
 export function buildUserauthSignFrame(
   clientPublicKeyBlob: Uint8Array,
   sessionId: Uint8Array,
   user: string,
-  options?: {
-    readonly flags?: number;
-    readonly hostboundServerKeyBlob?: Uint8Array;
-  },
+  options: UserauthOverrides = {},
 ): Buffer {
-  const method =
-    options?.hostboundServerKeyBlob === undefined
+  const hostbound = options.hostboundServerKeyBlob;
+  const defaultMethod =
+    hostbound === undefined
       ? "publickey"
       : "publickey-hostbound-v00@openssh.com";
-  const userauthParts: Buffer[] = [
+  const userauthData = Buffer.concat([
     encodeSshString(sessionId),
-    Buffer.from([50]),
+    Buffer.from([options.messageType ?? 50]),
     encodeSshString(user),
-    encodeSshString("ssh-connection"),
-    encodeSshString(method),
-    Buffer.from([1]),
-    encodeSshString("ssh-ed25519"),
-    encodeSshString(clientPublicKeyBlob),
-  ];
-  if (options?.hostboundServerKeyBlob !== undefined) {
-    userauthParts.push(encodeSshString(options.hostboundServerKeyBlob));
-  }
-  const userauthData = Buffer.concat(userauthParts);
+    encodeSshString(options.service ?? "ssh-connection"),
+    encodeSshString(options.method ?? defaultMethod),
+    Buffer.from([options.hasSignature ?? 1]),
+    encodeSshString(options.algorithm ?? "ssh-ed25519"),
+    encodeSshString(options.userauthKeyBlob ?? clientPublicKeyBlob),
+    hostbound === undefined ? Buffer.alloc(0) : encodeSshString(hostbound),
+    options.trailing ?? Buffer.alloc(0),
+  ]);
   const flags = Buffer.alloc(4);
-  flags.writeUInt32BE(options?.flags ?? 0, 0);
+  flags.writeUInt32BE(options.flags ?? 0, 0);
   const payload = Buffer.concat([
     Buffer.from([13]),
-    encodeSshString(clientPublicKeyBlob),
+    encodeSshString(options.requestKeyBlob ?? clientPublicKeyBlob),
     encodeSshString(userauthData),
     flags,
   ]);

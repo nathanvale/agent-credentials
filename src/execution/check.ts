@@ -21,10 +21,12 @@ import type {
   CredentialPolicy,
   CredentialPolicySeam,
 } from "../shared/credential-policy.ts";
-import type { BuildSettings } from "../shared/host-seam.ts";
+import { type BuildSettings, checkLaunchTarget } from "../shared/host-seam.ts";
 import {
   readSecretLabel,
   type SecretLabel,
+  type SecretReference,
+  type SecretScope,
 } from "../shared/secret-references.ts";
 
 const unchangedCause = "SUCCESS_UNCHANGED" satisfies keyof typeof commonCauses;
@@ -94,24 +96,57 @@ type LabelCheckOutcome =
       readonly message: string;
     };
 
+type LabelTarget = {
+  readonly label: SecretLabel;
+  readonly scope: SecretScope;
+  readonly reference: SecretReference;
+  readonly launchable: boolean;
+};
+
+function matchLabelTarget(
+  policy: CredentialPolicy,
+  label: SecretLabel,
+): LabelTarget | undefined {
+  const rule = policy.rules.find((entry) => entry.label.value === label.value);
+  if (rule !== undefined) {
+    return {
+      label: rule.label,
+      scope: rule.scope,
+      reference: rule.reference,
+      launchable: true,
+    };
+  }
+  const sshRule = policy.sshRules.find(
+    (entry) => entry.label.value === label.value,
+  );
+  if (sshRule === undefined) return undefined;
+  return {
+    label: sshRule.label,
+    scope: sshRule.scope,
+    reference: sshRule.reference,
+    launchable: checkLaunchTarget(
+      sshRule.sshPath.value,
+      sshRule.workingFolder.value,
+    ),
+  };
+}
+
 async function checkSingleLabel(input: {
   readonly label: SecretLabel;
   readonly policy: CredentialPolicy;
   readonly settings: BuildSettings;
   readonly programs: ProgramsCapability;
 }): Promise<LabelCheckOutcome> {
-  const rule = input.policy.rules.find(
-    (entry) => entry.label.value === input.label.value,
-  );
-  if (rule === undefined) {
+  const target = matchLabelTarget(input.policy, input.label);
+  if (target === undefined) {
     return {
       ok: false,
       causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
-      message: "No access rule approves this secret label.",
+      message: "No access rule or SSH access rule approves this secret label.",
     };
   }
   const scopeSettings: SecretScopeSettings | undefined =
-    input.policy.scopes.get(rule.scope.value);
+    input.policy.scopes.get(target.scope.value);
   const adapter: CredentialAdapter | undefined =
     scopeSettings === undefined
       ? undefined
@@ -123,32 +158,26 @@ async function checkSingleLabel(input: {
       message: "The access rule's credential adapter is not registered.",
     };
   }
+  const report = (
+    readiness: LabelReadinessData["readiness"],
+  ): LabelCheckOutcome => ({
+    ok: true,
+    data: {
+      label: target.label.value,
+      scope: target.scope.value,
+      adapter: adapter.name,
+      readiness,
+    },
+  });
+  if (!target.launchable) return report("unavailable");
   const verified = await adapter.verify(input.programs);
-  if (!verified.ok) {
-    return {
-      ok: true,
-      data: {
-        label: rule.label.value,
-        scope: rule.scope.value,
-        adapter: adapter.name,
-        readiness: "unavailable",
-      },
-    };
-  }
+  if (!verified.ok) return report("unavailable");
   const checked = await adapter.checkReference(
-    rule.reference,
+    target.reference,
     scopeSettings,
     input.programs,
   );
-  return {
-    ok: true,
-    data: {
-      label: rule.label.value,
-      scope: rule.scope.value,
-      adapter: adapter.name,
-      readiness: checked.kind,
-    },
-  };
+  return report(checked.kind);
 }
 
 export function buildCheckCommand(
@@ -211,7 +240,7 @@ export function buildCheckCommand(
         commandIdentity: checkCommandName,
         causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
         trigger:
-          "The requested secret label is malformed or not approved by any access rule.",
+          "The requested secret label is malformed or not approved by any access rule or SSH access rule.",
         guidance: {
           next: {
             kind: "instruction",
@@ -219,7 +248,7 @@ export function buildCheckCommand(
           },
         },
         repairAction:
-          "obtain-approval: ask the host owner to add an access rule for this secret label.",
+          "obtain-approval: ask the host owner to add an access rule or SSH access rule for this secret label.",
         independentObservable: `${checkCommandName}:unapproved`,
       }),
     ],

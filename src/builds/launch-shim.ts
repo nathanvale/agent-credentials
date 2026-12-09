@@ -1,9 +1,11 @@
+import { writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   command,
   contractFor,
   emptyInput,
   type RunSetup,
+  runInProcess,
   runProcess,
   station,
   stationDefaults,
@@ -75,6 +77,59 @@ export function buildLaunchShim(
       throw new Error(`Unsupported launch shim platform: ${String(unhandled)}`);
     }
   }
+}
+
+export function checkJsonOption(argv: readonly string[]): boolean {
+  for (const token of argv) {
+    if (token === "--") return false;
+    if (token === "--json") return true;
+  }
+  return false;
+}
+
+export function checkSshCommand(argv: readonly string[]): boolean {
+  for (const token of argv) {
+    if (token === "--") return false;
+    if (!token.startsWith("-")) return token === "ssh";
+  }
+  return false;
+}
+
+export function formatInProcessOutput(
+  ran: Awaited<ReturnType<ReturnType<typeof runInProcess>>>,
+  jsonMode: boolean,
+): { readonly exitCode: number; readonly text: string } {
+  if (ran.kind !== "envelope") {
+    return { exitCode: 1, text: "" };
+  }
+  if (jsonMode) {
+    return {
+      exitCode: ran.exitCode,
+      text: `${JSON.stringify(ran.envelope)}\n`,
+    };
+  }
+  const repair = ran.envelope.result.repairAction;
+  const includeRepair =
+    repair !== null &&
+    repair !== "none" &&
+    !ran.envelope.message.includes(repair);
+  const text = includeRepair
+    ? `${ran.envelope.message}\nRepair: ${repair}\n`
+    : `${ran.envelope.message}\n`;
+  return { exitCode: ran.exitCode, text };
+}
+
+export async function runSshCommandRefusal(
+  contract: Parameters<typeof runInProcess>[0],
+  refusalArgv: readonly string[],
+  writeStderr: (text: string) => void = (text) => {
+    writeSync(2, text);
+  },
+): Promise<number> {
+  const ran = await runInProcess(contract)(refusalArgv);
+  const rendered = formatInProcessOutput(ran, checkJsonOption(refusalArgv));
+  if (rendered.text.length > 0) writeStderr(rendered.text);
+  return rendered.exitCode;
 }
 
 export function checkCliCommand(argv: readonly string[]): boolean {
@@ -342,7 +397,7 @@ export function buildTrustAnchorRun(
         built.platform ?? host.platform,
       ),
       setup: undefined,
-      argv: argv.includes("--json")
+      argv: checkJsonOption(argv)
         ? ["unconfigured", "--json"]
         : ["unconfigured"],
     };
@@ -367,10 +422,18 @@ export async function runBuildProcess(
   run: (argv: readonly string[]) => Promise<void>,
 ): Promise<void> {
   if (Object.keys(process.env).length > 0) {
-    const argv = process.argv.includes("--json")
+    const argv = process.argv.slice(2);
+    const refusalArgv = checkJsonOption(argv)
       ? ["unavailable", "--json"]
       : ["unavailable"];
-    await runProcess(nonEmptyEnvironmentRefusalContract())(argv);
+    if (checkSshCommand(argv)) {
+      process.exitCode = await runSshCommandRefusal(
+        nonEmptyEnvironmentRefusalContract(),
+        refusalArgv,
+      );
+      return;
+    }
+    await runProcess(nonEmptyEnvironmentRefusalContract())(refusalArgv);
     return;
   }
   await run(process.argv.slice(2));

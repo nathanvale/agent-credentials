@@ -273,6 +273,7 @@ async function prepareSshSigningSocket(
       port: prepared.rule.port,
       user: prepared.rule.user,
       hostKey: prepared.rule.hostKey,
+      boundTimeoutMs: prepared.rule.timeoutMs.value,
       signal,
     });
     return { ok: true, signingSocket };
