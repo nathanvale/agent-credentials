@@ -43,6 +43,17 @@ function writeAtomic(target: string, content: string): void {
   renameSync(staged, target);
 }
 
+export function readNonNegativeInteger(
+  raw: string | undefined,
+  name: string,
+): number {
+  const value = Number.parseInt(raw ?? "", 10);
+  if (!Number.isSafeInteger(value) || value < 0 || String(value) !== raw) {
+    fail(`The ${name} argument is not a non-negative integer.`);
+  }
+  return value;
+}
+
 function readPositiveInteger(raw: string | undefined, name: string): number {
   const value = Number.parseInt(raw ?? "", 10);
   if (!Number.isSafeInteger(value) || value <= 0 || String(value) !== raw) {
@@ -71,7 +82,7 @@ async function serve(args: readonly string[]): Promise<void> {
   const host = readSshHost("127.0.0.1");
   const port = readSshHostService(readPositiveInteger(args[4], "port"));
   const user = readSshUser(args[5] ?? "");
-  const socketGid = readPositiveInteger(args[6], "socketGid");
+  const socketGid = readNonNegativeInteger(args[6], "socketGid");
   if (host === undefined || port === undefined || user === undefined) {
     fail("The host, port, or user argument is not valid.");
   }

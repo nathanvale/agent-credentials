@@ -131,10 +131,21 @@ runner_ssh() {
 connect_probe() { (cd "${WORK_TMP}/repo" && "$@" env -i HOME=/nonexistent PATH="$SAFE_PATH" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 "$BUN_BIN" "$HELPER" connect "$PROBE_SOCKET"); }
 
 leak_found() {
-  local needle
+  local needle candidate rc
+  local -a scan_paths=()
+  for candidate in "${WORK_TMP}"/*.log "${WORK_TMP}"/*.out "${WORK_TMP}"/*.err "${WORK_TMP}/pub"; do
+    if [ -e "$candidate" ]; then scan_paths+=("$candidate"); fi
+  done
   for needle in "$ARMOUR_NEEDLE" "$KEY_LINE" "$KEY_SEED_HEX"; do
     [ -n "$needle" ] || die "A leak scan needle is empty" "Check the leak-needles step in ${SETUP}."
-    if grep -rqF -- "$needle" "${WORK_TMP}"/*.log "${WORK_TMP}"/*.out "${WORK_TMP}"/*.err "${WORK_TMP}/pub"; then return 0; fi
+    [ "${#scan_paths[@]}" -gt 0 ] || continue
+    rc=0
+    grep -rqF -- "$needle" "${scan_paths[@]}" || rc="$?"
+    case "$rc" in
+      0) return 0 ;;
+      1) ;;
+      *) die "Leak scan failed (grep exit ${rc})" "Inspect permissions on scanned files in ${WORK_TMP}." ;;
+    esac
   done
   return 1
 }

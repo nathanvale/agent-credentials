@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import {
   connectProbe,
   readLeakNeedles,
+  readNonNegativeInteger,
 } from "../../scripts/verify-linux-ssh-socket.ts";
 import { readSshKey } from "../../src/ssh/ssh-key.ts";
 import { waitForFile } from "../support/live-playground-fixtures.ts";
@@ -71,7 +72,11 @@ describe("spec 5 check 5: Linux three-UID Signing socket harness", () => {
       env: { PATH: process.env.PATH ?? "" },
     });
     expect(hostRun.status).toBe(1);
-    expect(hostRun.stderr).toContain("Not in container");
+    expect(hostRun.stderr).toContain(
+      existsSync(join("/", ".dockerenv"))
+        ? "VERIFY_LINUX_SSH_RUN is not set"
+        : "Not in container",
+    );
   });
 
   test("the harness and helper hold no personal paths, usernames, 1Password references, or dashes that lint refuses", () => {
@@ -188,6 +193,86 @@ describe("spec 5 check 5: Linux three-UID Signing socket harness", () => {
       expect(`${harness}\n${setup}`).not.toContain(refused);
     }
     expect(`${harness}\n${setup}`).not.toMatch(/pub\/(good|rogue)\//u);
+  });
+
+  test("leak_found scans only paths that exist, answers 0 for a match and 1 for none, and stops with a Repair when grep cannot read a scanned file", () => {
+    const root = testFolder("linux-ssh-leak-scan-");
+    try {
+      const harness = readFileSync(harnessPath, "utf8");
+      const leakFound =
+        /^leak_found\(\) \{\n[\s\S]*?\n\}\n/mu.exec(harness)?.[0] ?? "";
+      const die = /^die\(\) .*$/mu.exec(harness)?.[0] ?? "";
+      expect(leakFound).toContain("grep -rqF");
+      expect(die).toContain("Repair:");
+      const scan = () =>
+        spawnSync(
+          "bash",
+          [
+            "-c",
+            [
+              "set -euo pipefail",
+              die,
+              leakFound,
+              "ARMOUR_NEEDLE=armour-needle KEY_LINE=key-line-needle KEY_SEED_HEX=seed-needle SETUP=setup",
+              "if leak_found; then echo found; else echo clean; fi",
+            ].join("\n"),
+          ],
+          {
+            encoding: "utf8",
+            env: { PATH: process.env.PATH ?? "", WORK_TMP: root },
+          },
+        );
+      const expectScan = (stdout: string) => {
+        const scanned = scan();
+        expect(scanned.stderr).toBe("");
+        expect(scanned.stdout).toBe(stdout);
+        expect(scanned.status).toBe(0);
+      };
+
+      expectScan("clean\n");
+      writeFileSync(join(root, "run.log"), "nothing secret\n");
+      expectScan("clean\n");
+      mkdirSync(join(root, "pub"));
+      writeFileSync(join(root, "pub", "key.pub"), "holds seed-needle here\n");
+      expectScan("found\n");
+      rmSync(join(root, "pub"), { recursive: true });
+
+      if (process.getuid?.() !== 0) {
+        writeFileSync(join(root, "locked.err"), "unreadable\n", {
+          mode: 0o000,
+        });
+        const failed = scan();
+        expect(failed.status).toBe(1);
+        expect(failed.stdout).toBe("");
+        expect(failed.stderr).toContain(
+          "ERROR: Leak scan failed (grep exit 2)",
+        );
+        expect(failed.stderr).toContain(
+          `Repair: Inspect permissions on scanned files in ${root}.`,
+        );
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("readNonNegativeInteger takes 0 and positive whole numbers and refuses anything else with a Repair", () => {
+    expect(readNonNegativeInteger("0", "socketGid")).toBe(0);
+    expect(readNonNegativeInteger("2002", "socketGid")).toBe(2002);
+    for (const refused of [
+      undefined,
+      "",
+      "-1",
+      "-0",
+      "1.5",
+      "01",
+      "7x",
+      " 7",
+    ]) {
+      expect(() => readNonNegativeInteger(refused, "socketGid")).toThrow(
+        /The socketGid argument is not a non-negative integer\. Repair:/u,
+      );
+    }
   });
 
   test("leak-needles gives the 32-byte seed in hex and the key file line that holds it, never the fixed header line every OpenSSH key shares", () => {

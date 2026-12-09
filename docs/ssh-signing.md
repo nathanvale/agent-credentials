@@ -68,7 +68,7 @@ Add an `sshRules` array beside `rules` in the **Credential policy**. Each entry 
 | `hostKey` | yes | The server's Ed25519 host key as `ssh-ed25519 <base64>`. This is the only source for the generated `known_hosts` file. |
 | `sshPath` | no | Absolute path of the SSH program. Defaults to `/usr/bin/ssh`. Must sit in a **Root chain**. |
 | `cwd` | yes | **Working folder** where `ssh` starts. The caller must not run from inside it (**Tripwire**). |
-| `timeoutMs` | yes | `1000` to `3600000`. After it, `ssh` is stopped and the run reports `DOMAIN_CREDENTIALS_TIMED_OUT`. |
+| `timeoutMs` | no | `1000` to `3600000`. Defaults to `60000` (60 seconds). After it, `ssh` is stopped and the run reports `DOMAIN_CREDENTIALS_TIMED_OUT`. |
 
 Read the server's host key on the server (`cat /etc/ssh/ssh_host_ed25519_key.pub`) or from a trusted channel. Do not copy it from a first connection you cannot verify.
 
