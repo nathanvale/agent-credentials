@@ -1,24 +1,25 @@
-import { accessSync, constants, statSync } from "node:fs";
 import type {
   ProgramsCapability,
   StateCapability,
   TransactionProof,
 } from "agent-cli-kernel";
 import { boundary } from "agent-cli-kernel";
-import { programDetails } from "agent-cli-kernel/addons/programs";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
 import type {
   CredentialAdapter,
   SecretScopeSettings,
 } from "../shared/credential-adapter.ts";
 import { execCommandName } from "../shared/credential-causes.ts";
-import type {
-  AccessRule,
-  CredentialPolicySeam,
+import {
+  type AccessRule,
+  type CredentialPolicySeam,
+  matchScopeAdapter,
 } from "../shared/credential-policy.ts";
 import {
   type BuildSettings,
   buildChildEnvironment,
+  checkLaunchTarget,
+  checkProgramResult,
 } from "../shared/host-seam.ts";
 import { readSecretLabel } from "../shared/secret-references.ts";
 
@@ -32,21 +33,6 @@ type ReadFailure =
   | { readonly kind: "missing" }
   | { readonly kind: "unavailable" }
   | { readonly kind: "launch-unavailable" };
-
-function canLaunchTarget(
-  executablePath: string,
-  workingFolderPath: string,
-): boolean {
-  try {
-    if (!statSync(executablePath).isFile()) return false;
-    accessSync(executablePath, constants.X_OK);
-    if (!statSync(workingFolderPath).isDirectory()) return false;
-    accessSync(workingFolderPath, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 type PreparedExec =
   | {
@@ -155,17 +141,18 @@ export async function matchExecRule(
       };
   }
 
-  const scopeSettings = loaded.policy.scopes.get(rule.scope.value);
-  const adapter =
-    scopeSettings === undefined
-      ? undefined
-      : settings.adapters.get(scopeSettings.adapter);
-  if (scopeSettings === undefined || adapter === undefined)
+  const resolvedAdapter = matchScopeAdapter(
+    loaded.policy,
+    rule.scope,
+    settings.adapters,
+  );
+  if (resolvedAdapter === undefined)
     return {
       ok: false,
       causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
       message: "The access rule's credential adapter is not registered.",
     };
+  const { scopeSettings, adapter } = resolvedAdapter;
 
   const verified = await adapter.verify(programs);
   if (!verified.ok)
@@ -248,7 +235,7 @@ export async function runExecRule(
     async (transaction, published) => {
       runState.operationId = published.operationId;
       if (
-        !canLaunchTarget(
+        !checkLaunchTarget(
           prepared.rule.program.value,
           prepared.rule.workingFolder.value,
         )
@@ -295,13 +282,7 @@ export async function runExecRule(
                 shutdownMilliseconds: childShutdownMilliseconds,
               }),
             (result) => {
-              const details = programDetails(result);
-              const confirmed =
-                !context.signal.aborted &&
-                result.exitCode !== null &&
-                result.terminationConfirmed &&
-                details !== undefined &&
-                !details.timedOut;
+              const confirmed = checkProgramResult(result, context.signal);
               if (!confirmed) {
                 runState.timedOut = true;
               }

@@ -1,6 +1,12 @@
+import { accessSync, constants, statSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
-import type { ProgramsCapability, RunAddon } from "agent-cli-kernel";
+import type {
+  ProgramResult,
+  ProgramsCapability,
+  RunAddon,
+} from "agent-cli-kernel";
+import { programDetails } from "agent-cli-kernel/addons/programs";
 import type { AdapterRegistry } from "./credential-adapter.ts";
 import {
   type AbsolutePath,
@@ -45,6 +51,46 @@ export function buildChildEnvironment(
     base[delivered.variable.value] = delivered.value;
   }
   return Object.freeze(base);
+}
+
+export function checkLaunchTarget(
+  executablePath: string,
+  workingFolderPath: string,
+): boolean {
+  try {
+    if (!statSync(executablePath).isFile()) return false;
+    accessSync(executablePath, constants.X_OK);
+    if (!statSync(workingFolderPath).isDirectory()) return false;
+    accessSync(workingFolderPath, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function checkProgramResult(
+  result: ProgramResult,
+  signal: AbortSignal,
+): boolean {
+  const details = programDetails(result);
+  return (
+    !signal.aborted &&
+    result.exitCode !== null &&
+    result.terminationConfirmed &&
+    details !== undefined &&
+    !details.timedOut
+  );
+}
+
+export function checkProgramTimeout(
+  result: ProgramResult,
+  signal: AbortSignal,
+): boolean {
+  const details = programDetails(result);
+  if (signal.aborted || details?.timedOut === true) {
+    return true;
+  }
+  return result.exitCode !== null && !result.terminationConfirmed;
 }
 
 export function buildHostSeam(): HostSeam {

@@ -44,8 +44,13 @@ import {
 } from "./root-chain.ts";
 import { checkCallerFolderTripwirePath, ruleDigest } from "./rules.ts";
 import { readSecretScopes } from "./secret-scopes.ts";
+import {
+  matchSecretReference,
+  matchSshAccessRule,
+  readSshAccessRules,
+} from "./ssh-access-rules.ts";
 
-const rootKeys = new Set(["scopes", "rules"]);
+const rootKeys = new Set(["scopes", "rules", "sshRules"]);
 const stdinDeliveryKeys = new Set(["kind"]);
 const envDeliveryKeys = new Set(["kind", "variable"]);
 const ruleKeys = new Set([
@@ -257,20 +262,19 @@ function readSingleRule(
   )
     return undefined;
 
-  const scopeSettings = scopes.get(scopeRaw);
-  if (scopeSettings === undefined) return undefined;
-  const adapter = adapters.get(scopeSettings.adapter);
-  if (adapter === undefined) return undefined;
-  const reference = adapter.validateSecretReference(
+  const resolved = matchSecretReference(
+    scopeRaw,
     referenceRaw,
-    scopeSettings,
+    scopes,
+    adapters,
   );
-  if (reference === undefined) return undefined;
+  if (resolved === undefined) return undefined;
+  const { scope, reference } = resolved;
 
   const digestRaw = ruleDigest({
     label: label.value,
     name,
-    scope: scopeSettings.scope.value,
+    scope: scope.value,
     reference: reference.value,
     program: program.value,
     args,
@@ -287,7 +291,7 @@ function readSingleRule(
   return Object.freeze({
     label,
     name,
-    scope: scopeSettings.scope,
+    scope,
     reference,
     program,
     args,
@@ -369,11 +373,30 @@ export function readCredentialPolicy(
     rules.push(rule);
   }
 
+  const sshRules = readSshAccessRules(
+    root.get("sshRules"),
+    scopes,
+    adapters,
+    host,
+    seenLabels,
+    (workingFolder) =>
+      validateWorkingFolderCustody(workingFolder, host, settings?.policyMode),
+  );
+  if (sshRules === undefined) {
+    return { ok: false, reason: "policy-ssh-rule-invalid" };
+  }
+
   return {
     ok: true,
-    policy: Object.freeze({ scopes, rules: Object.freeze(rules) }),
+    policy: Object.freeze({
+      scopes,
+      rules: Object.freeze(rules),
+      sshRules,
+    }),
   };
 }
+
+export { matchSshAccessRule };
 
 export function matchAccessRule(
   policy: CredentialPolicy,

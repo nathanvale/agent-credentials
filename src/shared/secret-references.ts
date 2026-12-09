@@ -10,6 +10,10 @@ const onePasswordAccountBrand: unique symbol = Symbol("OnePasswordAccount");
 const keychainServiceBrand: unique symbol = Symbol("KeychainService");
 const keychainAccountBrand: unique symbol = Symbol("KeychainAccount");
 const secretReferenceBrand: unique symbol = Symbol("SecretReference");
+const sshHostBrand: unique symbol = Symbol("SshHost");
+const sshHostServiceBrand: unique symbol = Symbol("SshHostService");
+const sshUserBrand: unique symbol = Symbol("SshUser");
+const sshHostKeyBrand: unique symbol = Symbol("SshHostKey");
 
 export type Milliseconds = {
   readonly [millisecondsBrand]: "Milliseconds";
@@ -71,6 +75,27 @@ export type SecretReference = {
   readonly value: string;
 };
 
+export type SshHost = {
+  readonly [sshHostBrand]: "SshHost";
+  readonly value: string;
+};
+
+export type SshHostService = {
+  readonly [sshHostServiceBrand]: "SshHostService";
+  readonly value: number;
+};
+
+export type SshUser = {
+  readonly [sshUserBrand]: "SshUser";
+  readonly value: string;
+};
+
+export type SshHostKey = {
+  readonly [sshHostKeyBrand]: "SshHostKey";
+  readonly value: string;
+  readonly publicKeyBlob: Uint8Array;
+};
+
 type OnePasswordReferenceParts = {
   readonly reference: SecretReference;
   readonly vaultId: OnePasswordId;
@@ -114,6 +139,17 @@ const deniedEnvVarPrefixes = [
 const defaultRuleMilliseconds = 60_000;
 const minRuleMilliseconds = 1_000;
 const maxRuleMilliseconds = 600_000;
+const maxSshRuleMilliseconds = 3_600_000;
+const defaultSshPort = 22;
+const minSshPort = 1;
+const maxSshPort = 65_535;
+const sshHostPattern = /^[A-Za-z0-9._:-]{1,253}$/;
+const sshUserPattern = /^[A-Za-z_][A-Za-z0-9._-]{0,63}$/;
+const base64Pattern = /^[A-Za-z0-9+/]+={0,2}$/;
+const ed25519KeyType = "ssh-ed25519";
+const ed25519KeyTypeBytes = Buffer.from(ed25519KeyType, "ascii");
+const ed25519PublicKeyBlobLength = 51;
+const ed25519RawPublicKeyLength = 32;
 
 export function readMilliseconds(raw: unknown): Milliseconds | undefined {
   if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0)
@@ -134,6 +170,94 @@ export function readRuleMilliseconds(raw: unknown): Milliseconds | undefined {
   )
     return undefined;
   return parsed;
+}
+
+export function readSshRuleMilliseconds(
+  raw: unknown,
+): Milliseconds | undefined {
+  const value = raw === undefined ? defaultRuleMilliseconds : raw;
+  const parsed = readMilliseconds(value);
+  if (
+    parsed === undefined ||
+    parsed.value < minRuleMilliseconds ||
+    parsed.value > maxSshRuleMilliseconds
+  )
+    return undefined;
+  return parsed;
+}
+
+export function readSshHost(raw: unknown): SshHost | undefined {
+  if (
+    typeof raw !== "string" ||
+    raw.startsWith("-") ||
+    !sshHostPattern.test(raw)
+  )
+    return undefined;
+  return Object.freeze({
+    [sshHostBrand]: "SshHost" as const,
+    value: raw,
+  });
+}
+
+export function readSshHostService(raw: unknown): SshHostService | undefined {
+  const value = raw === undefined ? defaultSshPort : raw;
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    value < minSshPort ||
+    value > maxSshPort
+  )
+    return undefined;
+  return Object.freeze({
+    [sshHostServiceBrand]: "SshHostService" as const,
+    value,
+  });
+}
+
+export function readSshUser(raw: unknown): SshUser | undefined {
+  if (typeof raw !== "string" || !sshUserPattern.test(raw)) return undefined;
+  return Object.freeze({
+    [sshUserBrand]: "SshUser" as const,
+    value: raw,
+  });
+}
+
+export function readSshHostKey(raw: unknown): SshHostKey | undefined {
+  if (
+    typeof raw !== "string" ||
+    raw.trim() !== raw ||
+    controlCharacterPattern.test(raw)
+  )
+    return undefined;
+  const parts = raw.split(" ");
+  if (parts.length !== 2) return undefined;
+  const [algorithm, encoded] = parts;
+  if (
+    algorithm !== ed25519KeyType ||
+    encoded === undefined ||
+    encoded.length === 0 ||
+    encoded.length % 4 !== 0 ||
+    !base64Pattern.test(encoded)
+  )
+    return undefined;
+  const decoded = Buffer.from(encoded, "base64");
+  if (
+    decoded.length !== ed25519PublicKeyBlobLength ||
+    decoded.toString("base64") !== encoded
+  )
+    return undefined;
+  const typeLength = decoded.readUInt32BE(0);
+  if (typeLength !== ed25519KeyTypeBytes.length) return undefined;
+  if (!decoded.subarray(4, 4 + typeLength).equals(ed25519KeyTypeBytes))
+    return undefined;
+  const keyLengthOffset = 4 + typeLength;
+  const keyLength = decoded.readUInt32BE(keyLengthOffset);
+  if (keyLength !== ed25519RawPublicKeyLength) return undefined;
+  return Object.freeze({
+    [sshHostKeyBrand]: "SshHostKey" as const,
+    value: `${ed25519KeyType} ${encoded}`,
+    publicKeyBlob: new Uint8Array(decoded),
+  });
 }
 
 export function readSecretLabel(raw: unknown): SecretLabel | undefined {

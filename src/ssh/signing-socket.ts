@@ -1,0 +1,350 @@
+import type { KeyObject } from "node:crypto";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  type AbsolutePath,
+  requireAbsolutePath,
+  type SshHost,
+  type SshHostKey,
+  type SshHostService,
+  type SshUser,
+} from "../shared/secret-references.ts";
+import { runSigningSocketRequest } from "./signing-socket-binding.ts";
+import { readSshHostPublicKey } from "./ssh-key.ts";
+
+const maxFrameBytes = 65_536;
+const maxBufferBytes = 131_072;
+const maxWriteBufferBytes = 131_072;
+const maxConnections = 4;
+const idleTimeoutMilliseconds = 5_000;
+const unixSocketHeaderBytes = 2;
+const unixSocketSunLenLimit = 100;
+const defaultSshPort = 22;
+
+type SigningSocketLifecycle = "starting" | "listening" | "closing" | "closed";
+
+type ConnectionBindState =
+  | { readonly kind: "unbound" }
+  | { readonly kind: "bound"; readonly sessionId: Uint8Array };
+
+type SshSigningSocketStats = {
+  readonly signCount: number;
+  readonly signRejected: number;
+  readonly boundOk: number;
+  readonly boundRejected: number;
+};
+
+type SshSigningSocketOptions = {
+  readonly privateKey: KeyObject;
+  readonly publicKeyBlob: Uint8Array;
+  readonly host: SshHost;
+  readonly port: SshHostService;
+  readonly user: SshUser;
+  readonly hostKey: SshHostKey;
+  readonly socketRoot?: string;
+  readonly socketMode?: number;
+  readonly signal?: AbortSignal;
+};
+
+type SshSigningSocket = {
+  readonly socketPath: AbsolutePath;
+  readonly knownHostsPath: AbsolutePath;
+  readonly stats: () => SshSigningSocketStats;
+  readonly close: () => Promise<void>;
+  readonly cleanupSync: () => void;
+};
+
+type SocketMutableState = {
+  lifecycle: SigningSocketLifecycle;
+  signCount: number;
+  signRejected: number;
+  boundOk: number;
+  boundRejected: number;
+};
+
+type ConnectionState = {
+  buffer: Buffer;
+  bind: ConnectionBindState;
+  idleAbort: AbortController;
+};
+
+export function formatSshHostKey(
+  host: SshHost,
+  port: SshHostService,
+  hostKey: SshHostKey,
+): string {
+  const hostEntry =
+    port.value === defaultSshPort
+      ? host.value
+      : `[${host.value}]:${String(port.value)}`;
+  return `${hostEntry} ${hostKey.value}\n`;
+}
+
+function writeReply(socket: Socket, reply: Buffer): void {
+  if (socket.destroyed) return;
+  if (socket.writableLength > maxWriteBufferBytes) {
+    socket.destroy();
+    return;
+  }
+  try {
+    socket.write(reply);
+    if (socket.writableLength > maxWriteBufferBytes) {
+      socket.destroy();
+    }
+  } catch {
+    socket.destroy();
+  }
+}
+
+function startIdleTimer(socket: Socket, connection: ConnectionState): void {
+  connection.idleAbort.abort();
+  const controller = new AbortController();
+  connection.idleAbort = controller;
+  void delay(idleTimeoutMilliseconds, undefined, {
+    signal: controller.signal,
+  }).then(
+    () => {
+      if (!socket.destroyed) socket.destroy();
+    },
+    () => {},
+  );
+}
+
+function drainConnectionFrames(
+  socket: Socket,
+  connection: ConnectionState,
+  state: SocketMutableState,
+  options: SshSigningSocketOptions,
+  pinnedHostKeyObject: KeyObject,
+): void {
+  while (!socket.destroyed && connection.buffer.length >= 4) {
+    const frameLength = connection.buffer.readUInt32BE(0);
+    if (frameLength === 0 || frameLength > maxFrameBytes) {
+      socket.destroy();
+      return;
+    }
+    if (connection.buffer.length < 4 + frameLength) return;
+    const frame = connection.buffer.subarray(4, 4 + frameLength);
+    connection.buffer = connection.buffer.subarray(4 + frameLength);
+    const reply = runSigningSocketRequest(frame, connection, state, {
+      privateKey: options.privateKey,
+      publicKeyBlob: options.publicKeyBlob,
+      user: options.user.value,
+      pinnedHostKeyBlob: options.hostKey.publicKeyBlob,
+      pinnedHostKeyObject,
+    });
+    writeReply(socket, reply);
+    if (socket.destroyed) return;
+  }
+}
+
+function attachSocketConnection(
+  socket: Socket,
+  activeSockets: Set<Socket>,
+  state: SocketMutableState,
+  options: SshSigningSocketOptions,
+  pinnedHostKeyObject: KeyObject,
+): void {
+  if (state.lifecycle !== "listening" || activeSockets.size >= maxConnections) {
+    socket.destroy();
+    return;
+  }
+  activeSockets.add(socket);
+  const connection: ConnectionState = {
+    buffer: Buffer.alloc(0),
+    bind: { kind: "unbound" },
+    idleAbort: new AbortController(),
+  };
+  startIdleTimer(socket, connection);
+
+  socket.on("error", () => {
+    connection.idleAbort.abort();
+    socket.destroy();
+  });
+  socket.on("close", () => {
+    connection.idleAbort.abort();
+    activeSockets.delete(socket);
+  });
+  socket.on("data", (chunk: Buffer) => {
+    startIdleTimer(socket, connection);
+    const nextLength = connection.buffer.length + chunk.length;
+    if (nextLength > maxBufferBytes) {
+      socket.destroy();
+      return;
+    }
+    connection.buffer = Buffer.concat([connection.buffer, chunk]);
+    drainConnectionFrames(
+      socket,
+      connection,
+      state,
+      options,
+      pinnedHostKeyObject,
+    );
+  });
+}
+
+function closeServerQuietly(server: Server): void {
+  try {
+    server.close();
+  } catch {
+    return;
+  }
+}
+
+function listenServer(server: Server, socketPath: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onError = (error: Error): void => {
+      server.off("listening", onListening);
+      reject(error);
+    };
+    const onListening = (): void => {
+      server.off("error", onError);
+      resolve();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(socketPath);
+  });
+}
+
+function validateSigningSocketPaths(
+  rawSocketPath: string,
+  rawKnownHostsPath: string,
+): {
+  readonly socketPath: AbsolutePath;
+  readonly knownHostsPath: AbsolutePath;
+} {
+  const socketPath = requireAbsolutePath(rawSocketPath, "socketPath");
+  const knownHostsPath = requireAbsolutePath(
+    rawKnownHostsPath,
+    "knownHostsPath",
+  );
+  if (
+    Buffer.byteLength(socketPath.value, "utf8") + unixSocketHeaderBytes >=
+    unixSocketSunLenLimit
+  ) {
+    throw new Error("Signing socket path exceeds Unix socket length bound.");
+  }
+  if (knownHostsPath.value.includes('"')) {
+    throw new Error("Signing socket knownHostsPath must not contain quotes.");
+  }
+  return { socketPath, knownHostsPath };
+}
+
+export async function startSshSigningSocket(
+  options: SshSigningSocketOptions,
+): Promise<SshSigningSocket> {
+  if (options.signal?.aborted) {
+    throw new Error("Signing socket startup was aborted.");
+  }
+  const pinnedHostKeyObject = readSshHostPublicKey(
+    options.hostKey.publicKeyBlob,
+  );
+  if (pinnedHostKeyObject === undefined) {
+    throw new Error("Pinned Ed25519 host key is invalid.");
+  }
+
+  const root = options.socketRoot ?? tmpdir();
+  const directory = mkdtempSync(join(root, "ac-ssh-"));
+  chmodSync(directory, 0o700);
+  const rawSocketPath = join(directory, "s");
+  const rawKnownHostsPath = join(directory, "kh");
+
+  const state: SocketMutableState = {
+    lifecycle: "starting",
+    signCount: 0,
+    signRejected: 0,
+    boundOk: 0,
+    boundRejected: 0,
+  };
+  const activeSockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    attachSocketConnection(
+      socket,
+      activeSockets,
+      state,
+      options,
+      pinnedHostKeyObject,
+    );
+  });
+
+  const cleanupSync = (): void => {
+    state.lifecycle = "closed";
+    for (const socket of [...activeSockets]) {
+      socket.destroy();
+    }
+    activeSockets.clear();
+    closeServerQuietly(server);
+    rmSync(directory, { recursive: true, force: true });
+  };
+
+  let socketPath: AbsolutePath;
+  let knownHostsPath: AbsolutePath;
+  try {
+    ({ socketPath, knownHostsPath } = validateSigningSocketPaths(
+      rawSocketPath,
+      rawKnownHostsPath,
+    ));
+    writeFileSync(
+      knownHostsPath.value,
+      formatSshHostKey(options.host, options.port, options.hostKey),
+      { mode: 0o600 },
+    );
+    chmodSync(knownHostsPath.value, 0o600);
+    await listenServer(server, socketPath.value);
+    chmodSync(socketPath.value, options.socketMode ?? 0o600);
+    if (options.signal?.aborted) {
+      throw new Error("Signing socket startup was aborted.");
+    }
+  } catch (error) {
+    cleanupSync();
+    throw error;
+  }
+
+  server.on("error", () => {
+    cleanupSync();
+  });
+  state.lifecycle = "listening";
+
+  const onAbort = (): void => {
+    cleanupSync();
+  };
+  if (options.signal !== undefined) {
+    options.signal.addEventListener("abort", onAbort, { once: true });
+  }
+
+  const close = async (): Promise<void> => {
+    if (options.signal !== undefined) {
+      options.signal.removeEventListener("abort", onAbort);
+    }
+    if (state.lifecycle === "closed") return;
+    state.lifecycle = "closing";
+    for (const socket of [...activeSockets]) {
+      socket.destroy();
+    }
+    activeSockets.clear();
+    await new Promise<void>((resolve) => {
+      server.close(() => {
+        resolve();
+      });
+    });
+    rmSync(directory, { recursive: true, force: true });
+    state.lifecycle = "closed";
+  };
+
+  return {
+    socketPath,
+    knownHostsPath,
+    stats: () => ({
+      signCount: state.signCount,
+      signRejected: state.signRejected,
+      boundOk: state.boundOk,
+      boundRejected: state.boundRejected,
+    }),
+    close,
+    cleanupSync,
+  };
+}

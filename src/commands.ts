@@ -14,8 +14,10 @@ import { buildPendingCommand } from "./execution/pending.ts";
 import {
   checkCallerFolderTripwire,
   matchAccessRule,
+  matchSshAccessRule,
   readCredentialPolicy,
 } from "./policy/credential-policy.ts";
+import { buildSshCommand } from "./ssh/ssh-command.ts";
 import {
   credentialCauses,
   credentialsCliName,
@@ -113,15 +115,17 @@ export function credentialsCli(
             },
       ),
     match: policyOverrides?.match ?? matchAccessRule,
+    matchSsh: matchSshAccessRule,
     checkTripwire: policyOverrides?.checkTripwire ?? checkCallerFolderTripwire,
   };
   const check = buildCheckCommand(settings, policySeam);
   const exec = buildExecCommand(settings, policySeam, state);
   const pending = buildPendingCommand(state);
+  const ssh = buildSshCommand(settings, policySeam, state);
 
   const contract = contractFor({
     cli: credentialsCliName,
-    commands: [check, exec, pending],
+    commands: [check, exec, pending, ssh],
     causes: credentialCauses,
     state: state.descriptor,
     installedAddons: ["state", "programs", "diagnostics"],
