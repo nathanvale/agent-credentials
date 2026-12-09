@@ -43,7 +43,7 @@ function collectReachableFiles(entryFile: string): Set<string> {
     visited.add(current);
     const source = readFileSync(current, "utf8");
     for (const scanned of tsTranspiler.scanImports(source)) {
-      if (scanned.path.startsWith(".")) {
+      if (scanned.path.startsWith(".") && scanned.path.endsWith(".ts")) {
         queue.push(resolve(dirname(current), scanned.path));
       }
     }

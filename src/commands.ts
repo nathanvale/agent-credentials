@@ -5,6 +5,7 @@ import {
   type RunAddon,
   type RunSetup,
 } from "agent-cli-kernel";
+import packageJson from "../package.json" with { type: "json" };
 import { diagnosticsAddon } from "agent-cli-kernel/addons/diagnostics";
 import { programsAddon } from "agent-cli-kernel/addons/programs";
 import { stateAddon } from "agent-cli-kernel/addons/state";
@@ -33,6 +34,46 @@ export type CredentialsCli = {
 };
 
 const shutdownSettleMilliseconds = 500;
+
+const credentialsHelp = {
+  summary:
+    "Run approved programs and SSH commands by secret label while secret values and key files stay with the host. exec reports a result envelope and withholds program stdout; ssh streams raw stdout and stderr, with refusals on stderr.",
+  agentStart: {
+    note: "Probe readiness with check first, then run exec or ssh with an approved secret label. After a timed-out run, inspect pending before retrying. Run <command> --help for the full flag contract.",
+    commands: [
+      {
+        command: "credentials check --json",
+        summary:
+          "Start here: confirm every secret scope is ready before a delivery command.",
+      },
+      {
+        command: "credentials check --label <label> --json",
+        summary:
+          "Confirm one approved secret label is ready; the secret itself stays unread.",
+      },
+      {
+        command: "credentials exec --label <label> --program <path>",
+        summary:
+          "Deliver a secret into one approved program; read the exit status from the result envelope.",
+      },
+      {
+        command: "credentials ssh --label <label> -- <args...>",
+        summary:
+          "Run one approved SSH command through a single-use signing socket with raw stdio passthrough.",
+      },
+      {
+        command: "credentials ssh --label <label> --git -- <args...>",
+        summary:
+          "Set GIT_SSH_VARIANT=ssh and use this as GIT_SSH_COMMAND for approved Git fetches and pushes.",
+      },
+      {
+        command: "credentials pending --json",
+        summary:
+          "After a held lock or timed-out run, list the pending cases before retrying.",
+      },
+    ],
+  },
+} as const;
 
 function wrapProgramsAddonForShutdown(
   base: RunAddon<ProgramsCapability>,
@@ -125,6 +166,8 @@ export function credentialsCli(
 
   const contract = contractFor({
     cli: credentialsCliName,
+    version: packageJson.version,
+    help: credentialsHelp,
     commands: [check, exec, pending, ssh],
     causes: credentialCauses,
     state: state.descriptor,

@@ -11,7 +11,10 @@ import type {
   CredentialAdapter,
   SecretScopeSettings,
 } from "../shared/credential-adapter.ts";
-import { sshCommandName } from "../shared/credential-causes.ts";
+import {
+  adapterVerificationRefusal,
+  sshCommandName,
+} from "../shared/credential-causes.ts";
 import {
   type CredentialPolicySeam,
   matchScopeAdapter,
@@ -213,8 +216,7 @@ export async function matchSshRule(
     return {
       ok: false,
       causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-      message:
-        "The op binary failed verification. Repair: verify that the configured op binary is installed, executable, and properly owned, then rerun.",
+      message: adapterVerificationRefusal,
     };
   }
   return { ok: true, rule, scopeSettings, adapter };

@@ -9,7 +9,10 @@ import type {
   CredentialAdapter,
   SecretScopeSettings,
 } from "../shared/credential-adapter.ts";
-import { execCommandName } from "../shared/credential-causes.ts";
+import {
+  adapterVerificationRefusal,
+  execCommandName,
+} from "../shared/credential-causes.ts";
 import {
   type AccessRule,
   type CredentialPolicySeam,
@@ -159,7 +162,7 @@ export async function matchExecRule(
     return {
       ok: false,
       causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-      message: "The op binary failed verification.",
+      message: adapterVerificationRefusal,
     };
 
   return { ok: true, rule, scopeSettings, adapter };

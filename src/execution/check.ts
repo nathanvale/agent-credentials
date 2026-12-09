@@ -187,6 +187,7 @@ export function buildCheckCommand(
   return command({
     identity: checkCommandName,
     route: ["check"],
+    group: "Inspect (read-only)",
     summary:
       "Check secret scope readiness or one secret label's readiness without reading a secret.",
     input: {
