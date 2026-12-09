@@ -112,6 +112,9 @@ function fieldsOf(value: unknown): ReadonlyMap<string, unknown> | undefined {
 function parseCount(
   input: BucketFields & { readonly field: "used" | "remaining" },
 ): Parsed<RateLimitRequestCount> {
+  if (!input.fields.has(input.field)) {
+    return refused(`count-missing (${input.label} ${input.field})`);
+  }
   const raw = input.fields.get(input.field);
   if (typeof raw !== "number" || !Number.isSafeInteger(raw)) {
     return refused(`count-not-integer (${input.label} ${input.field})`);
@@ -318,7 +321,7 @@ function windowDelta(input: {
   const { before, after } = input;
   if (
     after.used.value < before.used.value ||
-    after.reset.value > before.reset.value
+    (before.reset.value > 0 && after.reset.value > before.reset.value)
   ) {
     return { kind: "window-reset", afterUsed: after.used };
   }
@@ -393,14 +396,25 @@ function recordAfterRun(input: {
   }
 }
 
+function writeRefusal(input: {
+  readonly refusal: ServiceAccountRateLimitRefusal;
+  readonly writeLine: (line: string) => void;
+}): ServiceAccountRateLimitRefusal {
+  try {
+    input.writeLine(input.refusal.message);
+    return input.refusal;
+  } catch {
+    return input.refusal;
+  }
+}
+
 export async function runWithServiceAccountRateLimitCheck<T>(
   options: ServiceAccountRateLimitOptions,
   run: () => Promise<T>,
 ): Promise<ServiceAccountRateLimitResult<T>> {
   const before = checkBeforeRun(options);
   if (!before.ok) {
-    options.writeLine(before.message);
-    return before;
+    return writeRefusal({ refusal: before, writeLine: options.writeLine });
   }
   let afterRun: AfterRunStatus = "after-run-unavailable";
   const measuredRun = async (): Promise<T> => {

@@ -1,82 +1,23 @@
 import { describe, expect, test } from "bun:test";
 import {
-  type OpRateLimitReadResult,
   type RateLimitRequestCount,
   runWithServiceAccountRateLimitCheck,
   type ServiceAccountRateLimitResult,
 } from "../support/live-playground-rate-limit.ts";
-
-const capturedStdout = `[
-  {
-    "type": "token",
-    "action": "write",
-    "limit": 100,
-    "used": 0,
-    "remaining": 100,
-    "reset": 0
-  },
-  {
-    "type": "token",
-    "action": "read",
-    "limit": 1000,
-    "used": 0,
-    "remaining": 1000,
-    "reset": 0
-  },
-  {
-    "type": "account",
-    "action": "read_write",
-    "limit": 1000,
-    "used": 1000,
-    "remaining": 0,
-    "reset": 10935
-  }
-]
-`;
+import {
+  accountEntry,
+  capturedStdout,
+  exited,
+  type FixtureRead,
+  killed,
+  readEntry,
+  stdoutOf,
+  throwing,
+  writeEntry,
+} from "../support/live-playground-rate-limit-fixtures.ts";
 
 const fixtureToken = "ops_fixture_token_bytes_never_printed";
 const payloadLimit = 65_536;
-
-type FixtureRead = () => OpRateLimitReadResult;
-type Fields = Readonly<Record<string, unknown>>;
-
-function healthyEntry(type: string, action: string, used: number): Fields {
-  return { type, action, limit: 1_000, used, remaining: 900, reset: 3_600 };
-}
-
-const writeEntry = healthyEntry("token", "write", 0);
-const readEntry = healthyEntry("token", "read", 0);
-const accountEntry = healthyEntry("account", "read_write", 100);
-
-function stdoutOf(
-  changes: {
-    readonly accountReadWrite?: Fields;
-    readonly tokenWrite?: Fields;
-    readonly tokenRead?: Fields;
-  } = {},
-  extra: readonly unknown[] = [],
-): string {
-  return JSON.stringify([
-    { ...writeEntry, ...changes.tokenWrite },
-    { ...readEntry, ...changes.tokenRead },
-    { ...accountEntry, ...changes.accountReadWrite },
-    ...extra,
-  ]);
-}
-
-function exited(stdout: string, exitCode = 0): FixtureRead {
-  return () => ({ exitCode, signalCode: null, stdout });
-}
-
-function killed(exitCode: number, signalCode = "SIGKILL"): FixtureRead {
-  return () => ({ exitCode, signalCode, stdout: stdoutOf() });
-}
-
-function throwing(message: string): FixtureRead {
-  return () => {
-    throw new Error(message);
-  };
-}
 
 function requestCount(value: number): RateLimitRequestCount {
   return { kind: "request-count", value };
@@ -214,7 +155,10 @@ const unreadableStdoutByDiagnostic: Readonly<Record<string, string>> = {
     tokenRead: { remaining: "1000" },
   }),
   "count-not-integer (token/read used)": stdoutOf({ tokenRead: { used: 1.5 } }),
-  "count-not-integer (account/read_write remaining)": stdoutOf({
+  "count-not-integer (token/write remaining)": stdoutOf({
+    tokenWrite: { remaining: null },
+  }),
+  "count-missing (account/read_write remaining)": stdoutOf({
     accountReadWrite: { remaining: undefined },
   }),
   "reset-negative (token/write)": stdoutOf({ tokenWrite: { reset: -1 } }),
@@ -239,8 +183,8 @@ const windowResets: readonly (readonly [string, string, string, string])[] = [
     "Service-account rate limit: token/read window-reset (used 3 after reset), token/write +0 (used 0 to 0), account/read_write observed (shared) +0 (used 100 to 100)",
   ],
   [
-    "token/write reset rises while its used count grows",
-    stdoutOf({ tokenWrite: { used: 10, reset: 100 } }),
+    "token/write reset rises on an already-open window while its used count grows",
+    stdoutOf({ tokenWrite: { used: 10, reset: 1_200 } }),
     stdoutOf({ tokenWrite: { used: 12, reset: 3_600 } }),
     "Service-account rate limit: token/read +0 (used 0 to 0), token/write window-reset (used 12 after reset), account/read_write observed (shared) +0 (used 100 to 100)",
   ],
@@ -418,6 +362,23 @@ describe("spec check 1: Service-account rate limit check before live Playground 
     expect(seam.events).toEqual(["read", "run", "read"]);
   });
 
+  test("token buckets that were idle before the run print their cost when the run opens their window", async () => {
+    const before = stdoutOf({
+      tokenRead: { used: 0, reset: 0 },
+      tokenWrite: { used: 0, reset: 0 },
+    });
+    const after = stdoutOf({
+      tokenRead: { used: 5, reset: 3_600 },
+      tokenWrite: { used: 2, reset: 3_600 },
+    });
+    const seam = fixtureSeam({ reads: [exited(before), exited(after)] });
+
+    expect(await seam.check()).toEqual(ran("recorded"));
+    expect(seam.lines).toEqual([
+      "Service-account rate limit: token/read +5 (used 0 to 5), token/write +2 (used 0 to 2), account/read_write observed (shared) +0 (used 100 to 100)",
+    ]);
+  });
+
   test.each(windowResets)(
     "prints window-reset in place of a cost: %s",
     async (_name, before, after, line) => {
@@ -477,6 +438,22 @@ describe("spec check 1: Service-account rate limit check before live Playground 
 
     expect(await rejectionOf(failing.check())).toBe(failure);
     expect(await passing.check()).toEqual(ran("after-run-unavailable"));
+  });
+
+  test("a line writer that throws on refusal still refuses OP_RATE_LIMIT_LOW with no run", async () => {
+    const seam = fixtureSeam({
+      reads: [exited(stdoutOf({ tokenRead: { remaining: 9, reset: 61 } }))],
+      writeLine: () => {
+        throw new Error("standard error is closed");
+      },
+    });
+
+    expect(await seam.check()).toEqual(
+      lowRefusal(
+        "token/read remaining 9 is below required 10; resets in 0h 1m 1s",
+      ),
+    );
+    expect(seam.events).toEqual(["read"]);
   });
 
   test.each(tokenPlacements)(
