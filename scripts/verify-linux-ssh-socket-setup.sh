@@ -22,7 +22,7 @@ start_sshd() {
 setup_container() {
   if [ ! -x /usr/sbin/sshd ] || [ ! -x /usr/bin/ssh ]; then
     log "Installing openssh-server"
-    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server >/dev/null
+    apt-get -o Acquire::Retries=5 update -qq && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends openssh-server >/dev/null
   fi
   local t
   for t in bun dash setpriv useradd groupadd usermod ssh-keygen awk stat; do
