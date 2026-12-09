@@ -19,7 +19,7 @@ Before the **Trust anchor** exists, `--help`, `--version`, and `--discover*` exi
 
 ## 1. Compile the Release Build and Launch Shim
 
-Compile `src/builds/release.ts` with both `--no-compile-autoload-bunfig` and `--no-compile-autoload-dotenv` so a caller's working directory `.env` or `bunfig.toml` can never inject environment variables into the compiled binary.
+Compile `src/builds/release.ts` with both `--no-compile-autoload-bunfig` and `--no-compile-autoload-dotenv` so a `.env` or `bunfig.toml` in the **Caller folder** can never load environment variables into the compiled binary.
 
 ```sh
 BUILD_DIR="$(mktemp -d)"
@@ -36,11 +36,11 @@ exec /usr/bin/env -i -- '/usr/local/libexec/agent-credentials/credentials-bin' "
 EOF
 ```
 
-Keep the exact `#!/bin/zsh -f` shebang and `/usr/bin/env -i` invocation. On macOS, `/bin/sh` invokes Bash 3.2 where inherited `SHELLOPTS=xtrace` and `PS4` execute commands before the script body runs; `#!/bin/zsh -f` avoids that vector, and `/usr/bin/env -i` starts the binary with an empty environment.
+Keep the exact `#!/bin/zsh -f` shebang and `/usr/bin/env -i` invocation (matching `buildLaunchShim` in `src/builds/launch-shim.ts` and [ADR 0001](2026-12-09-root-trust-anchor.md)). On macOS, `/bin/sh` invokes Bash 3.2 where inherited `SHELLOPTS=xtrace` and `PS4` execute commands before the script body runs; `#!/bin/zsh -f` avoids that vector, and `/usr/bin/env -i` starts the binary with an empty environment.
 
 ## 2. Install Root-Owned Binary and Launch Shim
 
-Install both files as `0755 root:wheel` under `/usr/local/` and remove the temporary build folder. Every ancestor directory (`/`, `/usr`, `/usr/local`, `/usr/local/bin`, `/usr/local/libexec`, `/usr/local/libexec/agent-credentials`) must be **Root-owned** (`uid 0`) and not group-writable or world-writable (`(mode & 0o022) === 0`).
+Install both files as `0755 root:wheel` under `/usr/local/` and remove the temporary build folder. Every ancestor folder (`/`, `/usr`, `/usr/local`, `/usr/local/bin`, `/usr/local/libexec`, `/usr/local/libexec/agent-credentials`) must be **Root-owned** (`uid 0`) and not group-writable or world-writable (`(mode & 0o022) === 0`).
 
 ```sh
 sudo install -d -o root -g wheel -m 0755 \
@@ -94,17 +94,29 @@ Fields accepted by the `local-macos` **Trust anchor**:
 - `opPath` (optional): absolute path to the 1Password CLI binary; defaults to `/opt/homebrew/bin/op` and is verified at runtime by the **Codesign verifier**.
 - `policySha256` (optional): 64-character lowercase hex **Policy digest** verified against the exact bytes read from `policy.json`'s `O_NOFOLLOW` file descriptor.
 
-Compute the **Policy digest** if you want to pin `policySha256`:
-
-```sh
-POLICY_SHA256="$(sudo shasum -a 256 /private/etc/agent-credentials/policy.json | awk '{print $1}')"
-printf '%s\n' "${POLICY_SHA256}"
-```
-
-Write `/private/etc/agent-credentials/trust-anchor.json` (omit `opPath` to keep the `/opt/homebrew/bin/op` default, and omit `policySha256` if you do not want digest pinning):
+Write `/private/etc/agent-credentials/trust-anchor.json` (omit `opPath` to keep the `/opt/homebrew/bin/op` default):
 
 ```sh
 OWNER="$(id -un)"
+
+cat <<EOF | sudo tee /private/etc/agent-credentials/trust-anchor.json >/dev/null
+{
+  "kind": "local-macos",
+  "policyPath": "/private/etc/agent-credentials/policy.json",
+  "stateRoot": "/Users/${OWNER}/.local/state/agent-credentials",
+  "opPath": "/opt/homebrew/bin/op"
+}
+EOF
+
+sudo chown root:wheel /private/etc/agent-credentials/trust-anchor.json
+sudo chmod 0644 /private/etc/agent-credentials/trust-anchor.json
+```
+
+To pin the **Policy digest** as well, compute `POLICY_SHA256` and include `"policySha256"` (never leave `"policySha256"` empty, because an empty string is rejected as invalid):
+
+```sh
+OWNER="$(id -un)"
+POLICY_SHA256="$(sudo shasum -a 256 /private/etc/agent-credentials/policy.json | awk '{print $1}')"
 
 cat <<EOF | sudo tee /private/etc/agent-credentials/trust-anchor.json >/dev/null
 {
@@ -126,7 +138,7 @@ Whenever you edit `/private/etc/agent-credentials/policy.json`, recompute `POLIC
 
 Follow this order so no held **Pending case** is orphaned during cutover:
 
-1. **Drain pending cases first** using the existing binary and confirm no held or unresolved **Pending case** remains:
+1. **Drain pending cases first** using the existing binary and confirm no held or unresolved **Pending case** remains (if any cases are listed, let in-flight runs finish or resolve them before cutover):
 
    ```sh
    ~/.local/bin/credentials pending --json
