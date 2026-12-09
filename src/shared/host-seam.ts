@@ -1,6 +1,11 @@
 import { userInfo } from "node:os";
 import { join } from "node:path";
-import type { ProgramsCapability, RunAddon } from "agent-cli-kernel";
+import type {
+  ProgramResult,
+  ProgramsCapability,
+  RunAddon,
+} from "agent-cli-kernel";
+import { programDetails } from "agent-cli-kernel/addons/programs";
 import type { AdapterRegistry } from "./credential-adapter.ts";
 import {
   type AbsolutePath,
@@ -45,6 +50,20 @@ export function buildChildEnvironment(
     base[delivered.variable.value] = delivered.value;
   }
   return Object.freeze(base);
+}
+
+export function checkProgramResult(
+  result: ProgramResult,
+  signal: AbortSignal,
+): boolean {
+  const details = programDetails(result);
+  return (
+    !signal.aborted &&
+    result.exitCode !== null &&
+    result.terminationConfirmed &&
+    details !== undefined &&
+    !details.timedOut
+  );
 }
 
 export function buildHostSeam(): HostSeam {

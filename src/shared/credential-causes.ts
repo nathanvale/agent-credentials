@@ -28,6 +28,7 @@ export const credentialsCliName = "credentials" as const;
 export const checkCommandName = "credentials.check" as const;
 export const execCommandName = "credentials.exec" as const;
 export const pendingCommandName = "credentials.pending" as const;
+export const sshCommandName = "credentials.ssh" as const;
 
 const refusedNextRow = {
   outcome: "refused",
