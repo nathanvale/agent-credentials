@@ -102,16 +102,7 @@ describe("spec 3 check 1: macOS trust anchor, unconfigured refusal, and neutral 
           XDG_CONFIG_HOME: xdgRoot,
         },
       });
-      expect(jsonRun).toMatchObject({
-        kind: "envelope",
-        exitCode: 3,
-        envelope: {
-          result: {
-            commandIdentity: "credentials.unconfigured",
-            causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-          },
-        },
-      });
+      expectUnconfiguredRefusal(jsonRun);
       if (jsonRun.kind === "envelope") {
         const serialized = JSON.stringify(jsonRun.envelope);
         expect(serialized).toContain("repair-custody");
@@ -119,16 +110,43 @@ describe("spec 3 check 1: macOS trust anchor, unconfigured refusal, and neutral 
         expect(serialized).toContain("sudo");
       }
 
-      const plainRun = await runTrustAnchorFixtureCli(fx, ["check"], {
-        environment: {
-          HOME: fx.userHome,
-          XDG_CONFIG_HOME: xdgRoot,
-        },
+      for (const operationalArgv of [
+        ["exec", "--label", "anchor-rule", "--program", fx.childPath, "--json"],
+        ["pending", "--json"],
+      ]) {
+        const refused = await runTrustAnchorFixtureCli(fx, operationalArgv);
+        expectUnconfiguredRefusal(refused);
+      }
+
+      const plainBinary = join(fx.root, "credentials-missing-darwin");
+      const compiled = Bun.spawnSync(
+        [
+          process.execPath,
+          "build",
+          "--compile",
+          "--no-compile-autoload-bunfig",
+          "--no-compile-autoload-dotenv",
+          "--define",
+          `BUILD_TRUST_ANCHOR_PATH=${JSON.stringify(fx.anchorPath)}`,
+          "--define",
+          'BUILD_PLATFORM="darwin"',
+          join(repoRoot, "src/builds/test.ts"),
+          "--outfile",
+          plainBinary,
+        ],
+        { cwd: fx.root, stdout: "pipe", stderr: "pipe", timeout: 30_000 },
+      );
+      expect(compiled.exitCode).toBe(0);
+      const plainRun = Bun.spawnSync([plainBinary, "check"], {
+        cwd: fx.root,
+        env: {},
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 15_000,
       });
-      expect(plainRun.kind).toBe("envelope");
-      if (plainRun.kind !== "envelope") return;
       expect(plainRun.exitCode).toBe(3);
-      const plainText = JSON.stringify(plainRun.envelope);
+      const plainText = `${plainRun.stdout.toString()}\n${plainRun.stderr.toString()}`;
+      expect(plainText).toContain("DOMAIN_CREDENTIALS_POLICY_INVALID");
       expect(plainText).toContain("repair-custody");
       expect(plainText).toContain(releaseTrustAnchorPath().value);
       expect(plainText).toContain("sudo");
@@ -143,16 +161,7 @@ describe("spec 3 check 1: macOS trust anchor, unconfigured refusal, and neutral 
       const ran = await runTrustAnchorFixtureCli(fx, ["check", "--json"], {
         platform: "linux",
       });
-      expect(ran).toMatchObject({
-        kind: "envelope",
-        exitCode: 3,
-        envelope: {
-          result: {
-            commandIdentity: "credentials.unconfigured",
-            causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-          },
-        },
-      });
+      expectUnconfiguredRefusal(ran);
       if (ran.kind === "envelope") {
         const serialized = JSON.stringify(ran.envelope);
         expect(serialized).toContain("repair-custody");

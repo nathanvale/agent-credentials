@@ -134,11 +134,12 @@ function unconfiguredRefusalCopy(reason: TrustAnchorRefusalReason): {
   readonly repair: string;
 } {
   if (reason === "unsupported-platform") {
+    const repair = "repair-custody: run this release build on macOS.";
     return {
       trigger:
         "The macOS release build was invoked on an unsupported platform.",
-      message: "This credentials release build supports macOS only.",
-      repair: "repair-custody: run this release build on macOS.",
+      message: `This credentials release build supports macOS only. ${repair}`,
+      repair,
     };
   }
   const anchorPath = releaseTrustAnchorPath().value;
@@ -148,13 +149,13 @@ function unconfiguredRefusalCopy(reason: TrustAnchorRefusalReason): {
     return {
       trigger:
         "The macOS trust anchor file is missing or failed root-chain custody checks.",
-      message: `Trust anchor at ${anchorPath} is missing or failed root-chain custody checks.`,
+      message: `Trust anchor at ${anchorPath} is missing or failed root-chain custody checks. ${repair}`,
       repair,
     };
   }
   return {
     trigger: "The macOS trust anchor file contains invalid settings.",
-    message: `Trust anchor at ${anchorPath} is invalid.`,
+    message: `Trust anchor at ${anchorPath} is invalid. ${repair}`,
     repair,
   };
 }

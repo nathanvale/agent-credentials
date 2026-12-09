@@ -43,18 +43,23 @@ test("credentials discovery and version flags exit 0 unconfigured while check re
       expect(child.exitCode).toBe(0);
     }
 
-    const operational = Bun.spawnSync(
-      [process.execPath, "run", cli, "check", "--json"],
-      {
-        cwd: elsewhere,
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    );
-    expect(operational.exitCode).toBe(3);
-    const stdout = operational.stdout.toString();
-    expect(stdout).toContain("credentials.unconfigured");
-    expect(stdout).toContain("DOMAIN_CREDENTIALS_POLICY_INVALID");
+    for (const args of [
+      ["check", "--json"],
+      ["pending", "--json"],
+    ]) {
+      const operational = Bun.spawnSync(
+        [process.execPath, "run", cli, ...args],
+        {
+          cwd: elsewhere,
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      expect(operational.exitCode).toBe(3);
+      const stdout = operational.stdout.toString();
+      expect(stdout).toContain("credentials.unconfigured");
+      expect(stdout).toContain("DOMAIN_CREDENTIALS_POLICY_INVALID");
+    }
   } finally {
     rmSync(elsewhere, { recursive: true, force: true });
   }
