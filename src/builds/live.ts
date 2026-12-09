@@ -1,17 +1,16 @@
 import { join } from "node:path";
-import { buildDesktopAppAdapter } from "../adapters/desktop-app-adapter.ts";
-import { buildKeychainAdapter } from "../adapters/keychain-adapter.ts";
-import { buildCodesignVerifier } from "../adapters/one-password-cli.ts";
-import { buildServiceAccountAdapter } from "../adapters/service-account-adapter.ts";
 import { type CredentialsCli, credentialsCli } from "../commands.ts";
-import type {
-  CredentialAdapter,
-  CredentialAdapterName,
-} from "../shared/credential-adapter.ts";
 import { buildHostSeam, type HostSeam } from "../shared/host-seam.ts";
 import { requireAbsolutePath } from "../shared/secret-references.ts";
-import { runBuild } from "./launch-shim.ts";
+import {
+  runBuild,
+  runBuildProcess,
+  runTrustAnchorCli,
+  type TrustAnchorBuildResult,
+} from "./launch-shim.ts";
+import { buildReleaseAdapters, buildTrustAnchorReleaseCli } from "./release.ts";
 
+declare const BUILD_TRUST_ANCHOR_PATH: string | undefined;
 declare const BUILD_POLICY_PATH: string | undefined;
 declare const BUILD_STATE_ROOT: string | undefined;
 
@@ -27,31 +26,7 @@ export function liveBuild(settings: LiveBuildSettings): CredentialsCli {
     join("/", "opt", "homebrew", "bin", "op"),
     "opPath",
   );
-  const securityPath = requireAbsolutePath(
-    join("/", "usr", "bin", "security"),
-    "securityPath",
-  );
-  const opVerifier = buildCodesignVerifier();
-  const serviceAccount = buildServiceAccountAdapter({
-    opPath,
-    opVerifier,
-    userHome: host.userHome,
-    host,
-  });
-  const desktopApp = buildDesktopAppAdapter({
-    opPath,
-    opVerifier,
-    userHome: host.userHome,
-  });
-  const keychain = buildKeychainAdapter({
-    securityPath,
-    userHome: host.userHome,
-  });
-  const adapters = new Map<CredentialAdapterName, CredentialAdapter>([
-    [serviceAccount.name, serviceAccount],
-    [desktopApp.name, desktopApp],
-    [keychain.name, keychain],
-  ]);
+  const adapters = buildReleaseAdapters(opPath, host);
 
   return credentialsCli({
     policyPath: requireAbsolutePath(settings.policyPath, "policyPath"),
@@ -62,6 +37,16 @@ export function liveBuild(settings: LiveBuildSettings): CredentialsCli {
   });
 }
 
+export function liveTrustAnchorBuild(
+  trustAnchorPath: string,
+  host: HostSeam = buildHostSeam(),
+): TrustAnchorBuildResult {
+  return buildTrustAnchorReleaseCli(
+    requireAbsolutePath(trustAnchorPath, "trustAnchorPath"),
+    host,
+  );
+}
+
 function compiledLiveSettings(): LiveBuildSettings {
   const host = buildHostSeam();
   const policyPath =
@@ -70,23 +55,23 @@ function compiledLiveSettings(): LiveBuildSettings {
       : join(
           host.userHome.value,
           ".config",
-          "my-agent-dojo",
           "agent-credentials",
           "live-policy.json",
         );
   const stateRoot =
     typeof BUILD_STATE_ROOT === "string"
       ? BUILD_STATE_ROOT
-      : join(
-          host.userHome.value,
-          ".local",
-          "state",
-          "my-agent-dojo",
-          "agent-credentials-live",
-        );
+      : join(host.userHome.value, ".local", "state", "agent-credentials-live");
   return { policyPath, stateRoot, host };
 }
 
 if (import.meta.main) {
-  await runBuild(() => liveBuild(compiledLiveSettings()));
+  if (typeof BUILD_TRUST_ANCHOR_PATH === "string") {
+    const anchorPath = BUILD_TRUST_ANCHOR_PATH;
+    await runBuildProcess((argv) =>
+      runTrustAnchorCli(argv, () => liveTrustAnchorBuild(anchorPath)),
+    );
+  } else {
+    await runBuild(() => liveBuild(compiledLiveSettings()));
+  }
 }

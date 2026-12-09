@@ -211,8 +211,9 @@ export function generateInvalidDirModes(): readonly number[] {
   return modes;
 }
 
-export function generateInvalidFileModes(): readonly number[] {
-  const allowlisted = new Set([0o400, 0o600, 0o440, 0o640]);
+export function generateInvalidFileModes(
+  allowlisted: ReadonlySet<number> = new Set([0o400, 0o600, 0o440, 0o640]),
+): readonly number[] {
   const modes: number[] = [];
   for (const ownerBits of [4, 6, 7]) {
     for (const groupBits of [0, 2, 4, 6, 7]) {

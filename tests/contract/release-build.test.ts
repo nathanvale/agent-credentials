@@ -11,8 +11,9 @@ import {
 import { dirname, join, relative, resolve } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { buildLaunchShim } from "../../src/builds/launch-shim.ts";
-import { liveBuild } from "../../src/builds/live.ts";
-import { releaseBuild, releaseBuildPaths } from "../../src/builds/release.ts";
+import { liveBuild, liveTrustAnchorBuild } from "../../src/builds/live.ts";
+import { releaseBuild } from "../../src/builds/release.ts";
+import { releaseTrustAnchorPath } from "../../src/policy/trust-anchor.ts";
 import { buildHostSeam, type HostSeam } from "../../src/shared/host-seam.ts";
 import {
   readAbsolutePath,
@@ -125,36 +126,19 @@ describe("release build isolation and compiled binary guards", () => {
     const releaseMod = await import("../../src/builds/release.ts");
     const liveMod = await import("../../src/builds/live.ts");
     expect(typeof releaseMod.releaseBuild).toBe("function");
-    expect(typeof releaseMod.releaseBuildPaths).toBe("function");
+    expect(typeof releaseMod.runReleaseCli).toBe("function");
     expect(typeof liveMod.liveBuild).toBe("function");
+    expect(typeof liveMod.liveTrustAnchorBuild).toBe("function");
     const root = testFolder("ac3-live-");
     try {
-      const rootPath = readAbsolutePath(root);
-      expect(rootPath).toBeDefined();
-      if (rootPath === undefined) return;
-      const paths = releaseMod.releaseBuildPaths(rootPath);
-      expect(paths.policyPath.value).toBe(
-        join(
-          root,
-          ".config",
-          "my-agent-dojo",
-          "agent-credentials",
-          "policy.json",
-        ),
-      );
-      expect(paths.stateRoot.value).toBe(
-        join(root, ".local", "state", "my-agent-dojo", "agent-credentials"),
-      );
-      expect(paths.opPath.value).toBe(
-        join("/", "opt", "homebrew", "bin", "op"),
-      );
-      expect(paths.securityPath.value).toBe(
-        join("/", "usr", "bin", "security"),
+      expect(releaseTrustAnchorPath().value).toBe(
+        join("/", "private", "etc", "agent-credentials", "trust-anchor.json"),
       );
       const releaseSource = readFileSync(
         join(repoRoot, "src/builds/release.ts"),
         "utf8",
       );
+      expect(releaseSource).toContain("releaseTrustAnchorPath()");
       expect(releaseSource).toContain("buildCodesignVerifier()");
       expect(releaseSource).toContain("buildServiceAccountAdapter");
       expect(releaseSource).toContain("buildDesktopAppAdapter");
@@ -164,10 +148,8 @@ describe("release build isolation and compiled binary guards", () => {
         join(repoRoot, "src/builds/live.ts"),
         "utf8",
       );
-      expect(liveSource).toContain("buildCodesignVerifier()");
-      expect(liveSource).toContain("buildServiceAccountAdapter");
-      expect(liveSource).toContain("buildDesktopAppAdapter");
-      expect(liveSource).toContain("buildKeychainAdapter");
+      expect(liveSource).toContain("buildReleaseAdapters");
+      expect(liveSource).toContain("buildTrustAnchorReleaseCli");
       expect(liveSource).not.toContain("in-memory-test");
       const live = liveMod.liveBuild({
         policyPath: join(root, "policy.json"),
@@ -180,22 +162,29 @@ describe("release build isolation and compiled binary guards", () => {
     expect(process.exitCode).toBe(previousExitCode);
   });
 
-  test("runtime registration: releaseBuild and liveBuild register keychain in their adapter registry", async () => {
+  test("runtime registration: liveTrustAnchorBuild and liveBuild register keychain and releaseBuild refuses when unconfigured", async () => {
     const root = testFolder("ac10-release-keychain-");
     try {
       const userHome = join(root, "home");
       const workingFolder = join(root, "work");
       const callerFolder = join(root, "caller");
+      const chainTop = join(root, "chain-top");
+      const policyFolder = join(chainTop, "policy-dir");
+      const anchorFolder = join(chainTop, "anchor-dir");
+      const anchorStateRoot = join(root, "anchor-state");
       const liveStateRoot = join(root, "live-state");
       for (const folder of [userHome, workingFolder, callerFolder]) {
         mkdirSync(folder, { recursive: true, mode: 0o700 });
         chmodSync(folder, 0o700);
       }
+      for (const folder of [chainTop, policyFolder, anchorFolder]) {
+        mkdirSync(folder, { recursive: true, mode: 0o755 });
+        chmodSync(folder, 0o755);
+      }
       const userHomePath = readAbsolutePath(userHome);
       expect(userHomePath).toBeDefined();
       if (userHomePath === undefined) return;
 
-      const paths = releaseBuildPaths(userHomePath);
       const service = makeRandomFixtureService();
       const account = makeRandomFixtureKeychainAccount();
       const childPath = join(root, "fixture-child.ts");
@@ -204,7 +193,7 @@ describe("release build isolation and compiled binary guards", () => {
       });
       chmodSync(childPath, 0o700);
       const policyPath = writePolicyFile(
-        dirname(paths.policyPath.value),
+        policyFolder,
         "policy.json",
         {
           scopes: {
@@ -227,18 +216,33 @@ describe("release build isolation and compiled binary guards", () => {
         },
         { folderMode: 0o700 },
       );
-      expect(policyPath).toBe(paths.policyPath.value);
+      const anchorPath = join(anchorFolder, "trust-anchor.json");
+      writeFileSync(
+        anchorPath,
+        JSON.stringify({
+          kind: "local-macos",
+          policyPath,
+          stateRoot: anchorStateRoot,
+        }),
+        { mode: 0o644 },
+      );
+      chmodSync(anchorPath, 0o644);
 
       const baseHost = buildHostSeam();
-      const rootChain = rootChainHostForPolicy(policyPath);
+      const policyChain = rootChainHostForPolicy(policyPath, { chainTop });
+      const anchorChain = rootChainHostForPolicy(anchorPath, { chainTop });
       const releaseHost: HostSeam = {
         userHome: userHomePath,
         callerFolder: () => callerFolder,
         environment: {},
         uid: baseHost.uid,
-        ownerUidForPath: rootChain.ownerUidForPath,
-        chainTop: requireAbsolutePath(rootChain.chainTop, "chainTop"),
-        platform: baseHost.platform,
+        ownerUidForPath: (path, statUid) =>
+          policyChain.ownerUidForPath(path, statUid) === 0 ||
+          anchorChain.ownerUidForPath(path, statUid) === 0
+            ? 0
+            : statUid,
+        chainTop: requireAbsolutePath(chainTop, "chainTop"),
+        platform: "darwin",
       };
       const liveHost: HostSeam = {
         userHome: userHomePath,
@@ -250,12 +254,17 @@ describe("release build isolation and compiled binary guards", () => {
         platform: baseHost.platform,
       };
 
-      const release = releaseBuild(releaseHost);
-      const releaseResult = await runInProcess(
-        release.contract,
-        release.setup,
+      const unconfiguredRelease = releaseBuild(releaseHost);
+      expect(unconfiguredRelease.ok).toBe(false);
+
+      const anchoredLive = liveTrustAnchorBuild(anchorPath, releaseHost);
+      expect(anchoredLive.ok).toBe(true);
+      if (!anchoredLive.ok) return;
+      const anchoredResult = await runInProcess(
+        anchoredLive.cli.contract,
+        anchoredLive.cli.setup,
       )(["check", "--json"]);
-      expect(releaseResult).toMatchObject({
+      expect(anchoredResult).toMatchObject({
         kind: "envelope",
         exitCode: 0,
         envelope: {

@@ -1,3 +1,5 @@
+env = false
+
 [install]
 auto = "disable"
 linker = "isolated"

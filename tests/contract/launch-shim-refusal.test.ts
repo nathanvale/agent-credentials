@@ -79,6 +79,46 @@ describe("spec check 5 planted faults (1-8; fault 9 in caller-folder-tripwire)",
     }
   });
 
+  test("spec 3 check 5: compiled binary with --no-compile-autoload-dotenv run via launch shim from cwd with .env keeps process.env empty and check --json succeeds", () => {
+    const ws = createCheck5Workspace("ac27-dotenv-isolated-");
+    try {
+      writeFileSync(join(ws.callerFolder, ".env"), "DOTENV_LEAK=1\n");
+      const binaryPath = join(ws.root, "credentials-dotenv-isolated");
+      const compiled = compileTestBinary({
+        cwd: ws.root,
+        outfile: binaryPath,
+        policyPath: ws.policyPath,
+        stateRoot: ws.stateRoot,
+        opPath: ws.opPath,
+        opSha256: ws.opSha256,
+      });
+      expect(compiled.exitCode).toBe(0);
+
+      const shimPath = join(ws.root, "credentials-shim");
+      const shellLine = existsSync(zshBinary) ? "#!/bin/zsh -f" : "#!/bin/sh";
+      writeFileSync(
+        shimPath,
+        `${shellLine}\nexec ${envBinary} -i -- '${binaryPath}' "$@"\n`,
+        { mode: 0o700 },
+      );
+      chmodSync(shimPath, 0o700);
+
+      const ran = Bun.spawnSync([shimPath, "check", "--json"], {
+        cwd: ws.callerFolder,
+        env: { DOTENV_PARENT: "1" },
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 15_000,
+        killSignal: "SIGKILL",
+      });
+      expect(ran.exitedDueToTimeout).toBe(false);
+      expect(ran.exitCode).toBe(0);
+      expect(ran.stdout.toString()).toContain("SUCCESS_UNCHANGED");
+    } finally {
+      rmSync(ws.root, { recursive: true, force: true });
+    }
+  });
+
   test("planted fault 3: launch shim without /usr/bin/env -i lets BUN_OPTIONS preload run", () => {
     const ws = createCheck5Workspace("ac5-fault3-no-env-i-");
     try {
@@ -138,7 +178,6 @@ const configRoot =
   process.env.XDG_CONFIG_HOME ?? join(process.env.HOME ?? "/", ".config");
 const policyFromEnv = join(
   configRoot,
-  "my-agent-dojo",
   "agent-credentials",
   "policy.json",
 );
