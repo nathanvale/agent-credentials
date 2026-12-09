@@ -1,4 +1,10 @@
-import { contractFor, type RunSetup } from "agent-cli-kernel";
+import {
+  type AttachedAddon,
+  contractFor,
+  type ProgramsCapability,
+  type RunAddon,
+  type RunSetup,
+} from "agent-cli-kernel";
 import { diagnosticsAddon } from "agent-cli-kernel/addons/diagnostics";
 import { programsAddon } from "agent-cli-kernel/addons/programs";
 import { stateAddon } from "agent-cli-kernel/addons/state";
@@ -23,6 +29,56 @@ export type CredentialsCli = {
   readonly setup: RunSetup;
   readonly state: ReturnType<typeof stateAddon>;
 };
+
+const shutdownSettleMilliseconds = 500;
+
+function wrapProgramsAddonForShutdown(
+  base: RunAddon<ProgramsCapability>,
+  shutdownSignal: AbortSignal,
+): RunAddon<ProgramsCapability> {
+  const activeAttached = new Set<AttachedAddon<ProgramsCapability>>();
+
+  const stopAllActive = (): void => {
+    for (const attached of [...activeAttached]) {
+      void attached
+        .settle(shutdownSettleMilliseconds)
+        .then((stopped) => {
+          if (!stopped) attached.killNow();
+        })
+        .catch(() => {
+          attached.killNow();
+        });
+    }
+  };
+
+  if (!shutdownSignal.aborted) {
+    shutdownSignal.addEventListener("abort", stopAllActive, { once: true });
+  }
+
+  return {
+    attach(run) {
+      const combinedSignal = AbortSignal.any([run.signal, shutdownSignal]);
+      const attached = base.attach({ ...run, signal: combinedSignal });
+      activeAttached.add(attached);
+      if (shutdownSignal.aborted) {
+        stopAllActive();
+      }
+      return {
+        capability: attached.capability,
+        async settle(limitMilliseconds?: number) {
+          try {
+            return await attached.settle(limitMilliseconds);
+          } finally {
+            activeAttached.delete(attached);
+          }
+        },
+        killNow() {
+          attached.killNow();
+        },
+      };
+    },
+  };
+}
 
 export function credentialsCli(
   settings: BuildSettings,
@@ -51,6 +107,9 @@ export function credentialsCli(
               ...(settings.expectedPolicyDigest === undefined
                 ? {}
                 : { expectedDigest: settings.expectedPolicyDigest }),
+              ...(settings.expectedPolicyGid === undefined
+                ? {}
+                : { expectedPolicyGid: settings.expectedPolicyGid }),
             },
       ),
     match: policyOverrides?.match ?? matchAccessRule,
@@ -68,9 +127,15 @@ export function credentialsCli(
     installedAddons: ["state", "programs", "diagnostics"],
   });
 
+  const basePrograms = settings.programsAddon ?? programsAddon();
+  const programs =
+    settings.shutdownSignal === undefined
+      ? basePrograms
+      : wrapProgramsAddonForShutdown(basePrograms, settings.shutdownSignal);
+
   const setup: RunSetup = {
     addons: {
-      programs: programsAddon(),
+      programs,
       diagnostics: diagnosticsAddon({
         cli: credentialsCliName,
         environment: settings.host.environment,

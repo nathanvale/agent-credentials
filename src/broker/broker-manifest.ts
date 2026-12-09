@@ -21,6 +21,7 @@ type RootOwnedFileReader = (input: {
   readonly host: Pick<HostSeam, "ownerUidForPath" | "chainTop">;
   readonly allowedModes: ReadonlySet<number>;
   readonly maxBytes: number;
+  readonly expectedGid?: number;
 }) => { readonly ok: true; readonly text: string } | { readonly ok: false };
 
 export type BrokerManifest = {
@@ -43,7 +44,7 @@ type BrokerManifestRead =
   | { readonly ok: true; readonly manifest: BrokerManifest }
   | { readonly ok: false; readonly reason: BrokerManifestRefusalReason };
 
-const brokerManifestAllowedModes = new Set([0o440, 0o400, 0o600, 0o640]);
+const brokerManifestAllowedModes = new Set([0o440]);
 const brokerManifestMaxBytes = 64 * 1024;
 const maxUserId = 2_147_483_647;
 const defaultBrokerSocketMode = 0o660;
@@ -178,12 +179,14 @@ export function readBrokerManifest(
   manifestPath: AbsolutePath,
   host: Pick<HostSeam, "ownerUidForPath" | "chainTop">,
   readRootFile: RootOwnedFileReader,
+  expectedGid?: number,
 ): BrokerManifestRead {
   const opened = readRootFile({
     filePath: manifestPath,
     host,
     allowedModes: brokerManifestAllowedModes,
     maxBytes: brokerManifestMaxBytes,
+    ...(expectedGid === undefined ? {} : { expectedGid }),
   });
   if (!opened.ok) {
     return { ok: false, reason: "manifest-unreadable" };

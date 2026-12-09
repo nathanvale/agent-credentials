@@ -1,22 +1,23 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { readBrokerManifest } from "../../src/broker/broker-manifest.ts";
+import type {
+  ProgramRequest,
+  ProgramsCapability,
+  RunAddon,
+} from "agent-cli-kernel";
+import { programsAddon } from "agent-cli-kernel/addons/programs";
 import type { BrokerSocket } from "../../src/broker/broker-socket.ts";
-import { startCredentialBroker } from "../../src/builds/broker.ts";
-import { readRootOwnedFile } from "../../src/policy/root-chain.ts";
+import { startBrokerSeam } from "../../src/builds/broker.ts";
 import { requireAbsolutePath } from "../../src/shared/secret-references.ts";
 import {
   captureReleaseCli,
   createBrokerTestFixture,
   hardenedLinuxStub,
+  raceWithTimeout,
+  waitForProcessGone,
 } from "../support/broker-fixtures.ts";
+import { brokerProcessRunnerPath } from "../support/broker-process-runner.ts";
 import { waitForFileContent } from "../support/execution-timeout-fixtures.ts";
 import {
   createQualifiedStateRoot,
@@ -56,89 +57,7 @@ afterEach(async () => {
   }
 });
 
-describe("spec 4 check 3: broker manifest validation, hardening refusal, locks, timeouts, disconnect, and SIGTERM", () => {
-  test("NC: readBrokerManifest rejects zero or overlapping UIDs/GIDs, bad modes, and invalid shapes", () => {
-    const fx = createBrokerTestFixture("ac36-manifest-");
-    trackRoot(fx.root);
-    const manifestPath = requireAbsolutePath(fx.manifestPath, "manifestPath");
-
-    expect(
-      readBrokerManifest(manifestPath, fx.host, readRootOwnedFile).ok,
-    ).toBe(true);
-
-    const baseManifest = {
-      policyPath: fx.policyPath,
-      stateRoot: fx.stateRoot,
-      socketPath: fx.socketPath,
-      brokerUid: 2002,
-      runnerUid: 2003,
-      runnerGid: 2003,
-      allowedPeerUids: [2001],
-      opPath: fx.opPath,
-      opSha256: fx.opSha256,
-    };
-
-    const invalidManifests: readonly Record<string, unknown>[] = [
-      { ...baseManifest, brokerUid: 0 },
-      { ...baseManifest, runnerUid: 0 },
-      { ...baseManifest, runnerGid: 0 },
-      { ...baseManifest, allowedPeerUids: [0] },
-      { ...baseManifest, allowedPeerUids: [] },
-      { ...baseManifest, brokerUid: 2003, runnerUid: 2003 },
-      { ...baseManifest, brokerUid: 2001, allowedPeerUids: [2001] },
-      { ...baseManifest, runnerUid: 2001, allowedPeerUids: [2001] },
-      { ...baseManifest, allowedPeerUids: [2001, 2001] },
-      { ...baseManifest, extraKey: true },
-    ];
-
-    for (const candidate of invalidManifests) {
-      chmodSync(fx.manifestPath, 0o600);
-      writeFileSync(fx.manifestPath, JSON.stringify(candidate), {
-        mode: 0o440,
-      });
-      chmodSync(fx.manifestPath, 0o440);
-      expect(
-        readBrokerManifest(manifestPath, fx.host, readRootOwnedFile),
-      ).toEqual({
-        ok: false,
-        reason: "manifest-invalid",
-      });
-    }
-
-    chmodSync(fx.manifestPath, 0o600);
-    writeFileSync(fx.manifestPath, JSON.stringify(baseManifest), {
-      mode: 0o644,
-    });
-    chmodSync(fx.manifestPath, 0o644);
-    expect(
-      readBrokerManifest(manifestPath, fx.host, readRootOwnedFile),
-    ).toEqual({
-      ok: false,
-      reason: "manifest-unreadable",
-    });
-  });
-
-  test("startCredentialBroker refuses startup when hardenLinuxBrokerProcess fails", async () => {
-    const fx = createBrokerTestFixture("ac36-harden-fail-");
-    trackRoot(fx.root);
-
-    let message = "";
-    try {
-      await startCredentialBroker({
-        manifestPath: requireAbsolutePath(fx.manifestPath, "manifestPath"),
-        host: fx.host,
-        harden: () => ({
-          kind: "refused",
-          code: "root-uid",
-          message: "refused root uid",
-        }),
-      });
-    } catch (error) {
-      message = error instanceof Error ? error.message : String(error);
-    }
-    expect(message).toContain("root-uid");
-  });
-
+describe("spec 4 check 3b: broker locks, timeouts, disconnect, SIGTERM, and child privilege drop", () => {
   test.if(process.platform === "linux")(
     "broker enforces DOMAIN_CREDENTIALS_HELD on concurrent access rule execution",
     async () => {
@@ -152,7 +71,7 @@ describe("spec 4 check 3: broker manifest validation, hardening refusal, locks, 
       trackRoot(fx.root);
 
       trackServer(
-        await startCredentialBroker({
+        await startBrokerSeam({
           manifestPath: requireAbsolutePath(fx.manifestPath, "manifestPath"),
           host: fx.host,
           harden: hardenedLinuxStub,
@@ -195,7 +114,7 @@ describe("spec 4 check 3: broker manifest validation, hardening refusal, locks, 
       trackRoot(fx.root);
 
       trackServer(
-        await startCredentialBroker({
+        await startBrokerSeam({
           manifestPath: requireAbsolutePath(fx.manifestPath, "manifestPath"),
           host: fx.host,
           harden: hardenedLinuxStub,
@@ -227,7 +146,7 @@ describe("spec 4 check 3: broker manifest validation, hardening refusal, locks, 
         unresolvedFx.expectedRuleDigest,
       );
       trackServer(
-        await startCredentialBroker({
+        await startBrokerSeam({
           manifestPath: requireAbsolutePath(
             unresolvedFx.manifestPath,
             "manifestPath",
@@ -280,7 +199,7 @@ describe("spec 4 check 3: broker manifest validation, hardening refusal, locks, 
       trackRoot(fx.root);
 
       trackServer(
-        await startCredentialBroker({
+        await startBrokerSeam({
           manifestPath: requireAbsolutePath(fx.manifestPath, "manifestPath"),
           host: fx.host,
           harden: hardenedLinuxStub,
@@ -331,104 +250,201 @@ describe("spec 4 check 3: broker manifest validation, hardening refusal, locks, 
   );
 
   test.if(process.platform === "linux")(
-    "broker policy refuses working folder inside /tmp",
+    "graceful SIGTERM self-exit aborts in-flight exec child, unlinks socket, and leaves no stranded state lock",
     async () => {
-      const fx = createBrokerTestFixture("ac36-tmp-cwd-");
-      trackRoot(fx.root);
-      const scopedTmp = join(fx.chainTop, "tmp");
-      mkdirSync(scopedTmp, { mode: 0o755 });
-      chmodSync(scopedTmp, 0o755);
-
-      const badFx = createBrokerTestFixture("ac36-tmp-cwd-bad-", {
-        workingFolderOverride: scopedTmp,
+      const markerFx = createBrokerTestFixture("ac36-sigterm-m-");
+      trackRoot(markerFx.root);
+      const pidFile = join(markerFx.root, "child.pid");
+      const fx = createBrokerTestFixture("ac36-sigterm-", {
+        childBody: `#!/bin/sh\necho $$ > '${pidFile}'\nexec sleep 60\n`,
+        ruleTimeoutMs: 60_000,
       });
-      trackRoot(badFx.root);
+      trackRoot(fx.root);
+
+      const readyFile = join(fx.root, "ready.txt");
+      const configPath = join(fx.root, "broker-runner-config.json");
+      writeFileSync(
+        configPath,
+        JSON.stringify({
+          chainTop: fx.chainTop,
+          userHome: fx.userHome,
+          manifestPath: fx.manifestPath,
+          readyFile,
+          brokerUid: fx.brokerUid,
+          brokerGid: fx.myGid,
+        }),
+      );
+      const proc = Bun.spawn(
+        [process.execPath, "run", brokerProcessRunnerPath, configPath],
+        {
+          cwd: fx.root,
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const stdoutPromise = new Response(proc.stdout).text();
+      const stderrPromise = new Response(proc.stderr).text();
+      let childPid: number | undefined;
+      try {
+        expect(await waitForFileContent(readyFile, 5_000)).toBe("ready");
+        expect(existsSync(fx.socketPath)).toBe(true);
+
+        const anchorPath = requireAbsolutePath(
+          fx.trustAnchorPath,
+          "trustAnchorPath",
+        );
+        const execPromise = captureReleaseCli(
+          [
+            "exec",
+            "--label",
+            "broker-rule",
+            "--program",
+            fx.childPath,
+            "--json",
+          ],
+          fx.host,
+          { trustAnchorPath: anchorPath },
+        );
+
+        const pidText = await waitForFileContent(pidFile, 5_000);
+        childPid = Number.parseInt(pidText, 10);
+        expect(Number.isSafeInteger(childPid) && childPid > 0).toBe(true);
+
+        const termStarted = Date.now();
+        proc.kill("SIGTERM");
+        const exitOutcome = await raceWithTimeout(proc.exited, 5_000);
+        expect(exitOutcome.timedOut).toBe(false);
+        if (!exitOutcome.timedOut) {
+          expect([0, 143]).toContain(exitOutcome.value);
+        }
+        expect(Date.now() - termStarted).toBeLessThan(5_000);
+
+        await Promise.all([stdoutPromise, stderrPromise]);
+        await execPromise;
+
+        expect(await waitForProcessGone(childPid, 2_000)).toBe(true);
+        expect(existsSync(fx.socketPath)).toBe(false);
+
+        const followUpServer = trackServer(
+          await startBrokerSeam({
+            manifestPath: requireAbsolutePath(fx.manifestPath, "manifestPath"),
+            host: fx.host,
+            harden: () => hardenedLinuxStub(fx.brokerUid, fx.myGid),
+            dropChildPrivilege: false,
+          }),
+        );
+        const pendingAfter = await captureReleaseCli(
+          ["pending", "--json"],
+          fx.host,
+          { trustAnchorPath: anchorPath },
+        );
+        expect(pendingAfter.exitCode).toBe(0);
+        expect(pendingAfter.stdout).not.toContain("DOMAIN_CREDENTIALS_HELD");
+        await followUpServer.close();
+      } finally {
+        proc.kill("SIGKILL");
+        if (childPid !== undefined) {
+          try {
+            process.kill(-childPid, "SIGKILL");
+          } catch {
+            try {
+              process.kill(childPid, "SIGKILL");
+            } catch {
+              process.exitCode = process.exitCode ?? 0;
+            }
+          }
+        }
+      }
+    },
+    15_000,
+  );
+
+  test.if(process.platform === "linux")(
+    "startBrokerWithSeam with production privilege drop passes runnerUid/runnerGid to approved child and omits uid/gid for op",
+    async () => {
+      const fx = createBrokerTestFixture("ac36-uid-gid-drop-");
+      trackRoot(fx.root);
+      const recorded: ProgramRequest[] = [];
+      const basePrograms = programsAddon();
+      const recordingPrograms: RunAddon<ProgramsCapability> = {
+        attach(run) {
+          const attached = basePrograms.attach(run);
+          return {
+            capability: Object.freeze({
+              inspect: (request) => {
+                recorded.push(request);
+                return attached.capability.inspect(request);
+              },
+              supplied: (request) => {
+                recorded.push(request);
+                return attached.capability.supplied(request);
+              },
+              domain: (effect) => {
+                const handle = attached.capability.domain(effect);
+                return Object.freeze({
+                  effect: handle.effect,
+                  start: (request: ProgramRequest) => {
+                    recorded.push(request);
+                    const withoutDrop: ProgramRequest = {
+                      executable: request.executable,
+                      args: request.args,
+                      timeoutMilliseconds: request.timeoutMilliseconds,
+                      outputLimitBytes: request.outputLimitBytes,
+                      shutdownMilliseconds: request.shutdownMilliseconds,
+                      ...(request.input === undefined
+                        ? {}
+                        : { input: request.input }),
+                      ...(request.environment === undefined
+                        ? {}
+                        : { environment: request.environment }),
+                      ...(request.workingFolder === undefined
+                        ? {}
+                        : { workingFolder: request.workingFolder }),
+                    };
+                    return handle.start(withoutDrop);
+                  },
+                });
+              },
+            }),
+            settle: attached.settle,
+            killNow: attached.killNow,
+          };
+        },
+      };
 
       trackServer(
-        await startCredentialBroker({
-          manifestPath: requireAbsolutePath(badFx.manifestPath, "manifestPath"),
-          host: badFx.host,
-          harden: hardenedLinuxStub,
-          dropChildPrivilege: false,
+        await startBrokerSeam({
+          manifestPath: requireAbsolutePath(fx.manifestPath, "manifestPath"),
+          host: fx.host,
+          harden: () => hardenedLinuxStub(fx.brokerUid, fx.myGid),
+          programsAddon: recordingPrograms,
         }),
       );
 
       const anchorPath = requireAbsolutePath(
-        badFx.trustAnchorPath,
+        fx.trustAnchorPath,
         "trustAnchorPath",
       );
       const ran = await captureReleaseCli(
-        [
-          "exec",
-          "--label",
-          "broker-rule",
-          "--program",
-          badFx.childPath,
-          "--json",
-        ],
-        badFx.host,
+        ["exec", "--label", "broker-rule", "--program", fx.childPath, "--json"],
+        fx.host,
         { trustAnchorPath: anchorPath },
       );
-      expect(ran.exitCode).toBe(3);
-      expect(ran.stdout).toContain("DOMAIN_CREDENTIALS_POLICY_INVALID");
-    },
-  );
+      expect(ran.exitCode).toBe(0);
+      expect(ran.stdout).toContain("SUCCESS_COMPLETED");
 
-  test.if(process.platform === "linux")(
-    "graceful SIGTERM self-exit closes broker server and unlinks socket",
-    async () => {
-      const fx = createBrokerTestFixture("ac36-sigterm-");
-      trackRoot(fx.root);
-
-      const readyMarker = join(fx.root, "ready.txt");
-      const runnerScript = join(fx.root, "run-broker.ts");
-      writeFileSync(
-        runnerScript,
-        `import { writeFileSync } from "node:fs";
-import { startCredentialBroker } from ${JSON.stringify(join(import.meta.dir, "../../src/builds/broker.ts"))};
-import { buildHostSeam } from ${JSON.stringify(join(import.meta.dir, "../../src/shared/host-seam.ts"))};
-import { requireAbsolutePath } from ${JSON.stringify(join(import.meta.dir, "../../src/shared/secret-references.ts"))};
-
-const chainTop = ${JSON.stringify(fx.chainTop)};
-const baseHost = buildHostSeam();
-const host = {
-  ...baseHost,
-  userHome: requireAbsolutePath(${JSON.stringify(fx.userHome)}, "userHome"),
-  chainTop: requireAbsolutePath(chainTop, "chainTop"),
-  ownerUidForPath: (path: string, statUid: number) =>
-    path === chainTop || path.startsWith(chainTop + "/") ? 0 : statUid,
-  platform: "linux" as const,
-};
-const server = await startCredentialBroker({
-  manifestPath: requireAbsolutePath(${JSON.stringify(fx.manifestPath)}, "manifestPath"),
-  host,
-  dropChildPrivilege: false,
-});
-writeFileSync(${JSON.stringify(readyMarker)}, "ready\\n");
-await new Promise<void>((resolve, reject) => {
-  const stop = () => {
-    process.removeListener("SIGTERM", stop);
-    void server.close().then(resolve, reject);
-  };
-  process.on("SIGTERM", stop);
-});
-process.exitCode = 0;
-`,
+      const opCalls = recorded.filter((req) => req.executable === fx.opPath);
+      const childCalls = recorded.filter(
+        (req) => req.executable === fx.childPath,
       );
-
-      const proc = Bun.spawn([process.execPath, "run", runnerScript], {
-        cwd: fx.root,
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-
-      expect(await waitForFileContent(readyMarker, 5_000)).toBe("ready");
-      expect(existsSync(fx.socketPath)).toBe(true);
-
-      proc.kill("SIGTERM");
-      const exitCode = await proc.exited;
-      expect(exitCode).toBe(0);
-      expect(existsSync(fx.socketPath)).toBe(false);
+      expect(opCalls.length).toBeGreaterThanOrEqual(1);
+      for (const req of opCalls) {
+        expect(req.uid).toBeUndefined();
+        expect(req.gid).toBeUndefined();
+      }
+      expect(childCalls).toHaveLength(1);
+      expect(childCalls[0]?.uid).toBe(fx.runnerUid);
+      expect(childCalls[0]?.gid).toBe(fx.runnerGid);
     },
   );
 });

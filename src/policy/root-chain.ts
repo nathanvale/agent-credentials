@@ -56,6 +56,7 @@ export function readRootOwnedFile(input: {
   readonly allowedModes: ReadonlySet<number>;
   readonly maxBytes: number;
   readonly expectedDigest?: PolicyDigest;
+  readonly expectedGid?: number;
 }): RootOwnedFileRead {
   if (!validateRootChain(input.filePath, input.host)) return { ok: false };
   if (!checkFilePath(input.filePath.value)) return { ok: false };
@@ -69,6 +70,8 @@ export function readRootOwnedFile(input: {
       const stat = fstatSync(fd);
       if (!stat.isFile()) return { ok: false };
       if (input.host.ownerUidForPath(input.filePath.value, stat.uid) !== 0)
+        return { ok: false };
+      if (input.expectedGid !== undefined && stat.gid !== input.expectedGid)
         return { ok: false };
       if (!input.allowedModes.has(stat.mode & 0o777)) return { ok: false };
       if (stat.size > input.maxBytes) return { ok: false };

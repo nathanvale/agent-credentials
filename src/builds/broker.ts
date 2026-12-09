@@ -1,20 +1,15 @@
-import { lstatSync } from "node:fs";
+import { lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
-  command,
-  contractFor,
-  emptyInput,
+  type ProgramsCapability,
+  type RunAddon,
   runInProcess,
-  station,
-  stationDefaults,
-  unchangedEffects,
 } from "agent-cli-kernel";
 import {
   hardenLinuxBrokerProcess,
   type LinuxBrokerAllowedUids,
   linuxBrokerFrameVersion,
   type LinuxBrokerHardeningResult,
-  type LinuxBrokerPeer,
 } from "agent-cli-kernel/linux-broker";
 import { buildSha256Verifier } from "../adapters/one-password-cli.ts";
 import { buildServiceAccountAdapter } from "../adapters/service-account-adapter.ts";
@@ -36,10 +31,6 @@ import type {
   CredentialAdapterName,
   OpVerifier,
 } from "../shared/credential-adapter.ts";
-import {
-  credentialCauses,
-  credentialsCliName,
-} from "../shared/credential-causes.ts";
 import { buildHostSeam, type HostSeam } from "../shared/host-seam.ts";
 import {
   type AbsolutePath,
@@ -47,19 +38,20 @@ import {
 } from "../shared/secret-references.ts";
 import { checkFilePath } from "../shared/token-secret-file.ts";
 
-const peerUnapprovedCommandName = "credentials.unapproved" as const;
-
 type CredentialBrokerSettings = {
   readonly manifestPath: AbsolutePath;
-  readonly host?: HostSeam;
-  readonly socketSeam?: BrokerSocketSeam;
-  readonly harden?: () => LinuxBrokerHardeningResult;
-  readonly socketAllowedPeerUids?: LinuxBrokerAllowedUids;
-  readonly dropChildPrivilege?: boolean;
   readonly maxConnections?: number;
   readonly idleTimeoutMilliseconds?: number;
   readonly shutdownTimeoutMilliseconds?: number;
   readonly onSocketError?: (error: Error) => void;
+};
+
+type CredentialBrokerSeamSettings = CredentialBrokerSettings & {
+  readonly host?: HostSeam;
+  readonly socketSeam?: BrokerSocketSeam;
+  readonly harden?: () => LinuxBrokerHardeningResult;
+  readonly dropChildPrivilege?: boolean;
+  readonly programsAddon?: RunAddon<ProgramsCapability>;
 };
 
 function brokerManifestPath(): AbsolutePath {
@@ -93,55 +85,6 @@ function buildLinuxBrokerOpVerifier(
     }
     return await sha256Verifier(opPath, programs);
   };
-}
-
-function buildPeerUnapprovedContract() {
-  const repair =
-    "peer-unapproved: ask the host owner to add this caller UID to allowedPeerUids in the broker manifest.";
-  const refuse = command({
-    identity: peerUnapprovedCommandName,
-    route: ["unapproved"],
-    summary:
-      "Refuse broker requests when the caller peer credential is not approved.",
-    input: emptyInput,
-    capabilities: {},
-    stations: [
-      station(credentialCauses, {
-        ...stationDefaults,
-        commandIdentity: peerUnapprovedCommandName,
-        causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
-        trigger:
-          "The caller peer credential UID is not listed in the broker manifest allowedPeerUids.",
-        guidance: {
-          next: {
-            kind: "instruction",
-            text: repair,
-          },
-        },
-        repairAction: repair,
-        independentObservable: `${peerUnapprovedCommandName}:peer-unapproved`,
-      }),
-    ],
-    run: (_input, context) =>
-      context.result(
-        {
-          commandIdentity: peerUnapprovedCommandName,
-          causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
-        },
-        {
-          message: `Caller peer credential is not approved by the credential broker. ${repair}`,
-          data: null,
-          effects: unchangedEffects,
-        },
-      ),
-  });
-
-  return contractFor({
-    cli: credentialsCliName,
-    commands: [refuse],
-    causes: credentialCauses,
-    installedAddons: [],
-  });
 }
 
 function renderBrokerOutput(
@@ -204,8 +147,8 @@ function manifestAllowedPeerUidsTuple(
   return [first.value, ...rest.map((uid) => uid.value)];
 }
 
-export async function startCredentialBroker(
-  options: CredentialBrokerSettings,
+export async function startBrokerSeam(
+  options: CredentialBrokerSeamSettings,
 ): Promise<BrokerSocket> {
   const harden = options.harden ?? hardenLinuxBrokerProcess;
   const hardened = harden();
@@ -220,6 +163,7 @@ export async function startCredentialBroker(
     options.manifestPath,
     host,
     readRootOwnedFile,
+    hardened.gid,
   );
   if (!manifestRead.ok) {
     throw new Error(
@@ -228,17 +172,29 @@ export async function startCredentialBroker(
   }
 
   const { manifest } = manifestRead;
-  const allowedPeerUidSet = new Set(
-    manifest.allowedPeerUids.map((entry) => entry.value),
-  );
-  const peerUnapprovedContract = buildPeerUnapprovedContract();
+  if (hardened.uid !== manifest.brokerUid.value) {
+    throw new Error(
+      `Broker process UID (${String(hardened.uid)}) does not match manifest brokerUid (${String(manifest.brokerUid.value)}).`,
+    );
+  }
+  if (manifest.runnerGid.value === hardened.gid) {
+    throw new Error(
+      `Broker manifest runnerGid (${String(manifest.runnerGid.value)}) must differ from broker process GID (${String(hardened.gid)}).`,
+    );
+  }
   const adapters = buildBrokerAdapters(manifest, host);
+  const shutdownController = new AbortController();
   const cli = credentialsCli({
     policyPath: manifest.policyPath,
     stateRoot: manifest.stateRoot,
     adapters,
     host,
     policyMode: "linux-broker",
+    expectedPolicyGid: hardened.gid,
+    shutdownSignal: shutdownController.signal,
+    ...(options.programsAddon === undefined
+      ? {}
+      : { programsAddon: options.programsAddon }),
     ...(manifest.policySha256 === undefined
       ? {}
       : { expectedPolicyDigest: manifest.policySha256 }),
@@ -254,23 +210,19 @@ export async function startCredentialBroker(
 
   const handleRequest = async (
     request: BrokerRequest,
-    peer: LinuxBrokerPeer,
   ): Promise<BrokerSocketResult> => {
     const jsonMode = request.argv.includes("--json");
-    if (!allowedPeerUidSet.has(peer.uid)) {
-      const refusalArgv = jsonMode ? ["unapproved", "--json"] : ["unapproved"];
-      const refused = await runInProcess(peerUnapprovedContract)(refusalArgv);
-      return renderBrokerOutput(refused, jsonMode);
-    }
     const ran = await runInProcess(cli.contract, cli.setup)(request.argv);
     return renderBrokerOutput(ran, jsonMode);
   };
 
-  return await startBrokerSocket({
+  const socketServer = await startBrokerSocket({
     socketPath: manifest.socketPath,
-    allowedPeerUids:
-      options.socketAllowedPeerUids ?? manifestAllowedPeerUidsTuple(manifest),
+    allowedPeerUids: manifestAllowedPeerUidsTuple(manifest),
     socketMode: manifest.socketMode,
+    host,
+    expectedOwnerUid: hardened.uid,
+    validateDirectoryRootChain: validateRootChain,
     onRequest: handleRequest,
     ...(options.maxConnections === undefined
       ? {}
@@ -288,6 +240,22 @@ export async function startCredentialBroker(
       ? {}
       : { socketSeam: options.socketSeam }),
   });
+
+  return {
+    socketPath: socketServer.socketPath,
+    close(): Promise<void> {
+      if (!shutdownController.signal.aborted) {
+        shutdownController.abort();
+      }
+      return socketServer.close();
+    },
+  };
+}
+
+export async function startCredentialBroker(
+  options: CredentialBrokerSettings,
+): Promise<BrokerSocket> {
+  return await startBrokerSeam(options);
 }
 
 function readManifestFlag(argv: readonly string[]): AbsolutePath {
@@ -310,6 +278,67 @@ function readManifestFlag(argv: readonly string[]): AbsolutePath {
   return brokerManifestPath();
 }
 
+function unlinkSocketOnExit(socketPath: AbsolutePath): void {
+  try {
+    const existing = lstatSync(socketPath.value, { throwIfNoEntry: false });
+    if (
+      existing !== undefined &&
+      !existing.isSymbolicLink() &&
+      existing.isSocket()
+    ) {
+      rmSync(socketPath.value, { force: true });
+    }
+  } catch {
+    return;
+  }
+}
+
+async function runBrokerSignalLoop(server: BrokerSocket): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    let stopping = false;
+    const onExit = (): void => {
+      if (stopping) {
+        unlinkSocketOnExit(server.socketPath);
+      }
+    };
+    const stop = (): void => {
+      if (stopping) return;
+      stopping = true;
+      process.removeListener("SIGTERM", stop);
+      process.removeListener("SIGINT", stop);
+      void server.close().then(
+        () => {
+          process.removeListener("exit", onExit);
+          resolve();
+        },
+        (error: unknown) => {
+          process.removeListener("exit", onExit);
+          reject(error instanceof Error ? error : new Error(String(error)));
+        },
+      );
+    };
+    process.on("SIGTERM", stop);
+    process.on("SIGINT", stop);
+    process.once("exit", onExit);
+  });
+  process.exitCode = 0;
+}
+
+export async function runBrokerSeamProcess(
+  argv: readonly string[],
+  options: Omit<CredentialBrokerSeamSettings, "manifestPath"> & {
+    readonly onReady?: () => void;
+  },
+): Promise<void> {
+  const manifestPath = readManifestFlag(argv);
+  const server = await startBrokerSeam({
+    ...options,
+    manifestPath,
+  });
+  options.onReady?.();
+  await runBrokerSignalLoop(server);
+}
+
 async function runCredentialBrokerProcess(
   argv: readonly string[] = process.argv.slice(2),
   options?: Omit<CredentialBrokerSettings, "manifestPath">,
@@ -319,20 +348,7 @@ async function runCredentialBrokerProcess(
     ...options,
     manifestPath,
   });
-
-  await new Promise<void>((resolve, reject) => {
-    let stopping = false;
-    const stop = (): void => {
-      if (stopping) return;
-      stopping = true;
-      process.removeListener("SIGTERM", stop);
-      process.removeListener("SIGINT", stop);
-      void server.close().then(resolve, reject);
-    };
-    process.on("SIGTERM", stop);
-    process.on("SIGINT", stop);
-  });
-  process.exitCode = 0;
+  await runBrokerSignalLoop(server);
 }
 
 if (import.meta.main) {

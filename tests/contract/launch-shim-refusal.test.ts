@@ -17,6 +17,7 @@ import {
 const envBinary = join("/", "usr", "bin", "env");
 const zshBinary = join("/", "bin", "zsh");
 const dashBinary = join("/", "usr", "bin", "dash");
+const bashBinary = join("/", "bin", "bash");
 
 describe("spec check 5 planted faults (1-8; fault 9 in caller-folder-tripwire)", () => {
   test("planted fault 1: binary without --no-compile-autoload-bunfig runs planted bunfig.toml preload", () => {
@@ -435,22 +436,10 @@ await runProcess(contract, setup)(process.argv.slice(2));
           mode: 0o700,
         });
 
-        const probeScript = join(ws.root, "env-probe.sh");
-        const probeOut = join(ws.root, "env-probe-out.txt");
-        writeFileSync(
-          probeScript,
-          `#!${dashBinary}\n${envBinary} > '${probeOut}'\n`,
-          { mode: 0o700 },
-        );
-        chmodSync(probeScript, 0o700);
-
         const shimPath = join(ws.root, "credentials-dash-shim");
         writeFileSync(
           shimPath,
-          buildLaunchShim(
-            requireAbsolutePath(probeScript, "probeScript"),
-            "linux",
-          ),
+          buildLaunchShim(requireAbsolutePath(envBinary, "envBinary"), "linux"),
           { mode: 0o700 },
         );
         chmodSync(shimPath, 0o700);
@@ -472,7 +461,30 @@ await runProcess(contract, setup)(process.argv.slice(2));
         expect(existsSync(ws.markers.ps4)).toBe(false);
         expect(existsSync(envMarker)).toBe(false);
         expect(existsSync(bashEnvMarker)).toBe(false);
-        expect(existsSync(probeOut)).toBe(true);
+        expect(ran.stdout.toString()).toBe("");
+
+        if (existsSync(bashBinary)) {
+          const bashShimPath = join(ws.root, "credentials-bash-shim");
+          writeFileSync(
+            bashShimPath,
+            `#!${bashBinary}\nexec ${envBinary} -i -- '${envBinary}' "$@"\n`,
+            { mode: 0o700 },
+          );
+          chmodSync(bashShimPath, 0o700);
+          const bashRan = Bun.spawnSync([bashShimPath], {
+            cwd: ws.callerFolder,
+            env: {
+              ...ws.plantedEnv,
+              BASH_ENV: bashEnvScript,
+            },
+            stdout: "pipe",
+            stderr: "pipe",
+            timeout: 15_000,
+            killSignal: "SIGKILL",
+          });
+          expect(bashRan.exitedDueToTimeout).toBe(false);
+          expect(existsSync(bashEnvMarker)).toBe(true);
+        }
       } finally {
         rmSync(ws.root, { recursive: true, force: true });
       }

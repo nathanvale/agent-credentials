@@ -39,12 +39,18 @@ type BrokerTestFixture = {
   readonly host: HostSeam;
   readonly myUid: number;
   readonly myGid: number;
+  readonly brokerUid: number;
+  readonly runnerUid: number;
+  readonly runnerGid: number;
 };
 
-export const hardenedLinuxStub = (): LinuxBrokerHardeningResult => ({
+export const hardenedLinuxStub = (
+  uid: number = (process.getuid?.() ?? 1_000) + 100,
+  gid: number = process.getgid?.() ?? 1_000,
+): LinuxBrokerHardeningResult => ({
   kind: "hardened",
-  uid: 2002,
-  gid: 2002,
+  uid,
+  gid,
   dumpable: 0,
   capAmbient: 0n,
   capInheritable: 0n,
@@ -245,6 +251,7 @@ export function createBrokerTestFixture(
       opScript.path,
       childPath,
       workDir,
+      runDir,
     ],
     overrides,
   );
@@ -282,6 +289,9 @@ export function createBrokerTestFixture(
     host,
     myUid: ids.myUid,
     myGid: ids.myGid,
+    brokerUid: ids.brokerUid,
+    runnerUid: ids.runnerUid,
+    runnerGid: ids.runnerGid,
   };
 }
 
@@ -309,4 +319,52 @@ export async function captureReleaseCli(
     },
   });
   return { exitCode, stdout, stderr };
+}
+
+export async function raceWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+): Promise<
+  { readonly timedOut: false; readonly value: T } | { readonly timedOut: true }
+> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.then((value) => ({ timedOut: false as const, value })),
+      new Promise<{ readonly timedOut: true }>((resolve) => {
+        timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+export async function waitForProcessGone(
+  pid: number,
+  timeoutMs: number,
+): Promise<boolean> {
+  const isGone = (): boolean => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  if (isGone()) return true;
+  return await new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (gone: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearInterval(interval);
+      clearTimeout(timer);
+      resolve(gone);
+    };
+    const interval = setInterval(() => {
+      if (isGone()) finish(true);
+    }, 25);
+    const timer = setTimeout(() => finish(isGone()), timeoutMs);
+  });
 }

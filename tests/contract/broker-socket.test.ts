@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { createConnection } from "node:net";
 import { join } from "node:path";
 import {
   connectLinuxBrokerSocket,
   encodeLinuxBrokerFrame,
+  linuxBrokerFrameHeaderBytes,
+  linuxBrokerFrameVersion,
   type LinuxBrokerSocketClient,
 } from "agent-cli-kernel/linux-broker";
 import type { BrokerSocket } from "../../src/broker/broker-socket.ts";
-import { startCredentialBroker } from "../../src/builds/broker.ts";
+import { startBrokerSeam } from "../../src/builds/broker.ts";
 import { requireAbsolutePath } from "../../src/shared/secret-references.ts";
 import {
   captureReleaseCli,
@@ -74,7 +77,7 @@ describe.if(process.platform === "linux")(
       trackRoot(fx.root);
 
       trackServer(
-        await startCredentialBroker({
+        await startBrokerSeam({
           manifestPath: requireAbsolutePath(fx.manifestPath, "manifestPath"),
           host: fx.host,
           harden: hardenedLinuxStub,
@@ -132,18 +135,18 @@ describe.if(process.platform === "linux")(
       expect(records.length).toBeGreaterThanOrEqual(2);
     });
 
-    test("NC: peer mismatch returns DOMAIN_CREDENTIALS_UNAPPROVED (peer-unapproved) with zero op adapter calls", async () => {
+    test("NC: peer mismatch disconnects at SO_PEERCRED and returns DOMAIN_CREDENTIALS_UNAVAILABLE with zero op adapter calls", async () => {
+      const myUid = process.getuid?.() ?? 1_000;
       const fx = createBrokerTestFixture("ac36-peer-mismatch-", {
-        allowedPeerUids: [fxUidNotSelf()],
+        allowedPeerUids: [myUid + 999],
       });
       trackRoot(fx.root);
 
       trackServer(
-        await startCredentialBroker({
+        await startBrokerSeam({
           manifestPath: requireAbsolutePath(fx.manifestPath, "manifestPath"),
           host: fx.host,
           harden: hardenedLinuxStub,
-          socketAllowedPeerUids: [fx.myUid],
           dropChildPrivilege: false,
         }),
       );
@@ -152,15 +155,23 @@ describe.if(process.platform === "linux")(
         fx.trustAnchorPath,
         "trustAnchorPath",
       );
-      const ran = await captureReleaseCli(
+      const ranJson = await captureReleaseCli(
         ["exec", "--label", "broker-rule", "--program", fx.childPath, "--json"],
         fx.host,
         { trustAnchorPath: anchorPath },
       );
-      expect(ran.exitCode).toBe(3);
-      expect(ran.stdout).toContain("DOMAIN_CREDENTIALS_UNAPPROVED");
-      expect(ran.stdout).toContain("peer-unapproved");
-      expect(readOpRecords(fx.opRecordFile)).toHaveLength(0);
+      expect(ranJson.exitCode).toBe(3);
+      expect(ranJson.stdout).toContain("DOMAIN_CREDENTIALS_UNAVAILABLE");
+      expect(ranJson.stdout).toContain("repair-custody");
+
+      const ranPlain = await captureReleaseCli(
+        ["exec", "--label", "broker-rule", "--program", fx.childPath],
+        fx.host,
+        { trustAnchorPath: anchorPath },
+      );
+      expect(ranPlain.exitCode).toBe(3);
+      expect(ranPlain.stdout).toContain("repair-custody");
+      expect(existsSync(fx.opRecordFile)).toBe(false);
     });
 
     test("NC: tampered opSha256 returns DOMAIN_CREDENTIALS_UNAVAILABLE with zero op invocations", async () => {
@@ -170,7 +181,7 @@ describe.if(process.platform === "linux")(
       trackRoot(fx.root);
 
       trackServer(
-        await startCredentialBroker({
+        await startBrokerSeam({
           manifestPath: requireAbsolutePath(fx.manifestPath, "manifestPath"),
           host: fx.host,
           harden: hardenedLinuxStub,
@@ -199,7 +210,7 @@ describe.if(process.platform === "linux")(
       trackRoot(fx.root);
 
       trackServer(
-        await startCredentialBroker({
+        await startBrokerSeam({
           manifestPath: requireAbsolutePath(fx.manifestPath, "manifestPath"),
           host: fx.host,
           harden: hardenedLinuxStub,
@@ -244,16 +255,54 @@ describe.if(process.platform === "linux")(
         encodeLinuxBrokerFrame(new Uint8Array(65_537), 65_536),
       ).toThrow("exceeds maxFrameBytes");
 
+      const oversizeClosed = await new Promise<boolean>((resolve) => {
+        const rawSocket = createConnection({ path: fx.socketPath });
+        let settled = false;
+        const finish = (closed: boolean): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          rawSocket.destroy();
+          resolve(closed);
+        };
+        const timer = setTimeout(() => finish(false), 3_000);
+        rawSocket.on("close", () => finish(true));
+        rawSocket.on("error", () => finish(true));
+        rawSocket.on("connect", () => {
+          const oversizeLength = 65_537;
+          const oversizeFrame = new Uint8Array(
+            linuxBrokerFrameHeaderBytes + oversizeLength,
+          );
+          oversizeFrame[0] = linuxBrokerFrameVersion;
+          const view = new DataView(
+            oversizeFrame.buffer,
+            oversizeFrame.byteOffset,
+            oversizeFrame.byteLength,
+          );
+          view.setUint32(1, oversizeLength, false);
+          rawSocket.write(oversizeFrame);
+        });
+      });
+      expect(oversizeClosed).toBe(true);
+
+      const anchorPath = requireAbsolutePath(
+        fx.trustAnchorPath,
+        "trustAnchorPath",
+      );
+      const afterOversize = await captureReleaseCli(
+        ["check", "--json"],
+        fx.host,
+        { trustAnchorPath: anchorPath },
+      );
+      expect(afterOversize.exitCode).toBe(0);
+      expect(afterOversize.stdout).toContain("SUCCESS_UNCHANGED");
+
       const idleClient = trackClient(
         await connectLinuxBrokerSocket({
           socketPath: fx.socketPath,
           allowedServerUids: [fx.myUid],
           requestTimeoutMilliseconds: 2_000,
         }),
-      );
-      const anchorPath = requireAbsolutePath(
-        fx.trustAnchorPath,
-        "trustAnchorPath",
       );
       const activeExec = await captureReleaseCli(
         ["exec", "--label", "broker-rule", "--program", fx.childPath, "--json"],
@@ -273,17 +322,30 @@ describe.if(process.platform === "linux")(
       }
       expect(idleClosed).toBe(true);
 
+      const capFx = createBrokerTestFixture("ac36-max-conn-");
+      trackRoot(capFx.root);
+      trackServer(
+        await startBrokerSeam({
+          manifestPath: requireAbsolutePath(capFx.manifestPath, "manifestPath"),
+          host: capFx.host,
+          harden: hardenedLinuxStub,
+          dropChildPrivilege: false,
+          maxConnections: 2,
+          idleTimeoutMilliseconds: 5_000,
+        }),
+      );
+
       const c1 = trackClient(
         await connectLinuxBrokerSocket({
-          socketPath: fx.socketPath,
-          allowedServerUids: [fx.myUid],
+          socketPath: capFx.socketPath,
+          allowedServerUids: [capFx.myUid],
           requestTimeoutMilliseconds: 2_000,
         }),
       );
       const c2 = trackClient(
         await connectLinuxBrokerSocket({
-          socketPath: fx.socketPath,
-          allowedServerUids: [fx.myUid],
+          socketPath: capFx.socketPath,
+          allowedServerUids: [capFx.myUid],
           requestTimeoutMilliseconds: 2_000,
         }),
       );
@@ -291,8 +353,8 @@ describe.if(process.platform === "linux")(
       try {
         const c3 = trackClient(
           await connectLinuxBrokerSocket({
-            socketPath: fx.socketPath,
-            allowedServerUids: [fx.myUid],
+            socketPath: capFx.socketPath,
+            allowedServerUids: [capFx.myUid],
             requestTimeoutMilliseconds: 1_000,
           }),
         );
@@ -312,8 +374,3 @@ describe.if(process.platform === "linux")(
     });
   },
 );
-
-function fxUidNotSelf(): number {
-  const myUid = process.getuid?.() ?? 1_000;
-  return myUid + 50;
-}

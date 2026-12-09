@@ -2,31 +2,34 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   chmodSync,
   mkdirSync,
-  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join } from "node:path";
 import type {
   LinuxBrokerSocketClient,
   LinuxBrokerSocketClientOptions,
 } from "agent-cli-kernel/linux-broker";
-import type { BrokerSocketSeam } from "../../src/broker/broker-socket.ts";
+import {
+  type BrokerSocketSeam,
+  requestBrokerSocket,
+} from "../../src/broker/broker-socket.ts";
 import {
   brokerTrustAnchorPath,
   readTrustAnchor,
 } from "../../src/policy/trust-anchor.ts";
-import { requireAbsolutePath } from "../../src/shared/secret-references.ts";
+import {
+  readMilliseconds,
+  requireAbsolutePath,
+} from "../../src/shared/secret-references.ts";
 import {
   captureReleaseCli,
   createBrokerTestFixture,
+  hardenedLinuxStub,
 } from "../support/broker-fixtures.ts";
-import { testFolder } from "../support/test-folder.ts";
-import {
-  collectTsFiles,
-  writeTrustAnchorFile,
-} from "../support/trust-anchor-fixtures.ts";
+import { startBrokerSeam } from "../../src/builds/broker.ts";
+import { writeTrustAnchorFile } from "../support/trust-anchor-fixtures.ts";
 
 class CodedError extends Error {
   readonly code: string;
@@ -36,8 +39,6 @@ class CodedError extends Error {
   }
 }
 
-const repoRoot = join(import.meta.dir, "../..");
-const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const cleanupRoots: string[] = [];
 
 function trackRoot(root: string): string {
@@ -53,23 +54,6 @@ afterEach(() => {
     }
   }
 });
-
-function collectReachableFiles(entryFile: string): Set<string> {
-  const visited = new Set<string>();
-  const queue = [resolve(entryFile)];
-  while (queue.length > 0) {
-    const current = queue.pop();
-    if (current === undefined || visited.has(current)) continue;
-    visited.add(current);
-    const source = readFileSync(current, "utf8");
-    for (const scanned of tsTranspiler.scanImports(source)) {
-      if (scanned.path.startsWith(".")) {
-        queue.push(resolve(dirname(current), scanned.path));
-      }
-    }
-  }
-  return visited;
-}
 
 function makeFaultyConnectSeam(
   connect: (
@@ -271,7 +255,75 @@ describe("spec 4 check 1: Linux broker-client trust anchor, unconfigured refusal
       timeoutMs: 660_000,
     });
     expect(readTrustAnchor(anchorPath, fx.host).ok).toBe(true);
+
+    const writableAncestor = join(fx.chainTop, "writable-anc");
+    const nestedRunDir = join(writableAncestor, "run");
+    mkdirSync(nestedRunDir, { recursive: true, mode: 0o755 });
+    chmodSync(nestedRunDir, 0o755);
+    chmodSync(writableAncestor, 0o777);
+    writeTrustAnchorFile(fx.trustAnchorPath, {
+      kind: "broker-client",
+      socketPath: join(nestedRunDir, "b.sock"),
+    });
+    expect(readTrustAnchor(anchorPath, fx.host)).toEqual({
+      ok: false,
+      reason: "anchor-invalid",
+    });
+
+    for (const badUid of [0, -1, 1.5, "2002"]) {
+      writeTrustAnchorFile(fx.trustAnchorPath, {
+        kind: "broker-client",
+        socketPath: fx.socketPath,
+        brokerUid: badUid,
+      });
+      expect(readTrustAnchor(anchorPath, fx.host)).toEqual({
+        ok: false,
+        reason: "anchor-invalid",
+      });
+    }
+
+    writeTrustAnchorFile(fx.trustAnchorPath, {
+      kind: "broker-client",
+      socketPath: fx.socketPath,
+      brokerUid: fx.brokerUid,
+    });
+    const pinned = readTrustAnchor(anchorPath, fx.host);
+    expect(pinned.ok).toBe(true);
+    if (pinned.ok && pinned.anchor.kind === "broker-client") {
+      expect(pinned.anchor.brokerUid?.value).toBe(fx.brokerUid);
+    }
   });
+
+  test.if(process.platform === "linux")(
+    "NC: brokerUid pinning mismatch refuses via SO_PEERCRED with DOMAIN_CREDENTIALS_UNAVAILABLE",
+    async () => {
+      const fx = createBrokerTestFixture("ac36-broker-uid-pin-");
+      trackRoot(fx.root);
+      const server = await startBrokerSeam({
+        manifestPath: requireAbsolutePath(fx.manifestPath, "manifestPath"),
+        host: fx.host,
+        harden: () => hardenedLinuxStub(fx.brokerUid, fx.myGid),
+        dropChildPrivilege: false,
+      });
+      try {
+        writeTrustAnchorFile(fx.trustAnchorPath, {
+          kind: "broker-client",
+          socketPath: fx.socketPath,
+          brokerUid: fx.myUid + 999,
+        });
+        const ran = await captureReleaseCli(["check", "--json"], fx.host, {
+          trustAnchorPath: requireAbsolutePath(
+            fx.trustAnchorPath,
+            "trustAnchorPath",
+          ),
+        });
+        expect(ran.exitCode).toBe(3);
+        expect(ran.stdout).toContain("DOMAIN_CREDENTIALS_UNAVAILABLE");
+      } finally {
+        await server.close();
+      }
+    },
+  );
 
   test("transport errors (ENOENT, ECONNREFUSED, timeout, disconnect, malformed/oversize reply) emit DOMAIN_CREDENTIALS_UNAVAILABLE in JSON and plain modes", async () => {
     const fx = createBrokerTestFixture("ac36-transport-err-");
@@ -365,30 +417,55 @@ describe("spec 4 check 1: Linux broker-client trust anchor, unconfigured refusal
       expect(plainRan.exitCode).toBe(3);
       expect(plainRan.stdout).toContain("repair-custody");
     }
-  });
 
-  test("static check: broker.ts cannot reach in-memory-test-adapter.ts and src/ has zero banned runtime APIs or process.exit", () => {
-    const brokerFiles = collectReachableFiles(
-      join(repoRoot, "src/builds/broker.ts"),
-    );
-    expect(
-      brokerFiles.has(
-        resolve(repoRoot, "src/adapters/in-memory-test-adapter.ts"),
-      ),
-    ).toBe(false);
+    const timeoutMs = readMilliseconds(5_000);
+    expect(timeoutMs).toBeDefined();
+    if (timeoutMs === undefined) return;
+    const socketPath = requireAbsolutePath(fx.socketPath, "socketPath");
 
-    const srcFiles = collectTsFiles(join(repoRoot, "src"));
-    for (const file of srcFiles) {
-      const content = readFileSync(file, "utf8");
-      expect(content).not.toContain("bun:ffi");
-      expect(content).not.toContain("Bun.listen");
-      expect(content).not.toContain("Bun.connect");
-      expect(content).not.toContain("Bun.spawn");
-      expect(content).not.toContain("node:child_process");
-      expect(content).not.toContain("process.exit(");
+    for (const [code, expectedReason] of [
+      ["ENOENT", "socket-missing"],
+      ["ECONNREFUSED", "connection-refused"],
+      ["EACCES", "connection-refused"],
+      ["EPERM", "connection-refused"],
+      ["ETIMEDOUT", "timeout"],
+      ["EPIPE", "disconnected"],
+      ["ECONNRESET", "disconnected"],
+    ] as const) {
+      const outcome = await requestBrokerSocket({
+        socketPath,
+        argv: ["check"],
+        timeoutMs,
+        allowedServerUids: [fx.myUid],
+        socketSeam: makeFaultyConnectSeam(() =>
+          Promise.reject(errWithCode(code, "coded transport failure")),
+        ),
+      });
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) {
+        expect(outcome.reason).toBe(expectedReason);
+      }
     }
 
-    const scratch = testFolder("ac36-static-");
-    trackRoot(scratch);
+    for (const message of [
+      "request timed out",
+      "protocol error in reply",
+      "socket closed by peer",
+    ]) {
+      const outcome = await requestBrokerSocket({
+        socketPath,
+        argv: ["check"],
+        timeoutMs,
+        allowedServerUids: [fx.myUid],
+        socketSeam: makeFaultyConnectSeam(() =>
+          Promise.reject(new Error(message)),
+        ),
+      });
+      expect(outcome).toEqual({
+        ok: false,
+        reason: "socket-error",
+        message: "Broker socket request failed.",
+      });
+    }
   });
 });

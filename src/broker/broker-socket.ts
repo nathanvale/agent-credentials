@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { lstatSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import {
   connectLinuxBrokerSocket,
@@ -12,16 +12,19 @@ import {
   type LinuxBrokerSocketServerOptions,
   startLinuxBrokerSocketServer,
 } from "agent-cli-kernel/linux-broker";
+import { buildHostSeam, type HostSeam } from "../shared/host-seam.ts";
 import {
   type AbsolutePath,
   checkRecordKeys,
   type Milliseconds,
+  readAbsolutePath,
   readRecordMap,
 } from "../shared/secret-references.ts";
 import { checkFilePath } from "../shared/token-secret-file.ts";
 
 const maxArgvEntries = 256;
 const maxConnectTimeoutMilliseconds = 5_000;
+const defaultShutdownTimeoutMilliseconds = 5_000;
 const requestKeys = new Set(["version", "argv"]);
 const responseKeys = new Set(["version", "exitCode", "stdout", "stderr"]);
 const utf8Encoder = new TextEncoder();
@@ -65,6 +68,12 @@ type BrokerSocketSettings = {
   readonly shutdownTimeoutMilliseconds?: number;
   readonly onSocketError?: (error: Error) => void;
   readonly socketSeam?: BrokerSocketSeam;
+  readonly host?: Pick<HostSeam, "ownerUidForPath" | "chainTop">;
+  readonly expectedOwnerUid?: number;
+  readonly validateDirectoryRootChain?: (
+    target: AbsolutePath,
+    host: Pick<HostSeam, "ownerUidForPath" | "chainTop">,
+  ) => boolean;
 };
 
 export type BrokerSocket = {
@@ -80,6 +89,12 @@ type BrokerSocketRunSettings = {
   readonly signal?: AbortSignal;
   readonly onSocketError?: (error: Error) => void;
   readonly socketSeam?: BrokerSocketSeam;
+  readonly host?: Pick<HostSeam, "ownerUidForPath" | "chainTop">;
+  readonly expectedOwnerUid?: number;
+  readonly validateDirectoryRootChain?: (
+    target: AbsolutePath,
+    host: Pick<HostSeam, "ownerUidForPath" | "chainTop">,
+  ) => boolean;
 };
 
 type BrokerSocketRefusalReason =
@@ -102,6 +117,16 @@ function readErrorCode(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null) return undefined;
   const code: unknown = Reflect.get(error, "code");
   return typeof code === "string" ? code : undefined;
+}
+
+function logSanitizedSocketError(error: Error): void {
+  const code = readErrorCode(error);
+  const label = code === undefined ? error.name : `${error.name} (${code})`;
+  try {
+    writeSync(2, `credential-broker socket error: ${label}\n`);
+  } catch {
+    return;
+  }
 }
 
 function decodeUtf8Strict(bytes: Uint8Array): string | undefined {
@@ -184,16 +209,43 @@ function encodeBoundedJson(value: unknown): Uint8Array {
   return bytes;
 }
 
-function verifyServerSocketDirectory(socketPath: AbsolutePath): void {
-  const parent = dirname(socketPath.value);
-  const parentStat = lstatSync(parent);
+function verifyServerSocketDirectory(
+  socketPath: AbsolutePath,
+  host: Pick<HostSeam, "ownerUidForPath" | "chainTop">,
+  expectedOwnerUid?: number,
+  validateDirectoryRootChain?: (
+    target: AbsolutePath,
+    host: Pick<HostSeam, "ownerUidForPath" | "chainTop">,
+  ) => boolean,
+): void {
+  const parent = readAbsolutePath(dirname(socketPath.value));
+  if (
+    parent === undefined ||
+    (validateDirectoryRootChain !== undefined &&
+      !validateDirectoryRootChain(parent, host))
+  ) {
+    throw new Error(
+      `Broker socket directory ${dirname(socketPath.value)} failed root-chain custody checks.`,
+    );
+  }
+  const parentStat = lstatSync(parent.value);
   if (
     !parentStat.isDirectory() ||
     parentStat.isSymbolicLink() ||
-    !checkFilePath(parent)
+    !checkFilePath(parent.value) ||
+    (parentStat.mode & 0o022) !== 0
   ) {
     throw new Error(
-      `Broker socket directory ${parent} is missing or is a symbolic link.`,
+      `Broker socket directory ${parent.value} is missing, writable, or is a symbolic link.`,
+    );
+  }
+  const ownerUid = host.ownerUidForPath(parent.value, parentStat.uid);
+  if (
+    ownerUid !== 0 &&
+    (expectedOwnerUid === undefined || ownerUid !== expectedOwnerUid)
+  ) {
+    throw new Error(
+      `Broker socket directory ${parent.value} is not owned by root or broker UID.`,
     );
   }
   const existing = lstatSync(socketPath.value, { throwIfNoEntry: false });
@@ -205,6 +257,17 @@ function verifyServerSocketDirectory(socketPath: AbsolutePath): void {
       `Broker socket path ${socketPath.value} is not a Unix socket.`,
     );
   }
+}
+
+function brokerError(
+  reason: BrokerSocketRefusalReason,
+  message: string,
+): {
+  readonly ok: false;
+  readonly reason: BrokerSocketRefusalReason;
+  readonly message: string;
+} {
+  return { ok: false, reason, message };
 }
 
 function resolveAllowedServerUids(
@@ -221,33 +284,22 @@ function resolveAllowedServerUids(
   try {
     const stat = lstatSync(socketPath.value);
     if (stat.isSymbolicLink() || !stat.isSocket()) {
-      return {
-        ok: false,
-        reason: "socket-error",
-        message: "Broker socket path is not a Unix socket.",
-      };
+      return brokerError(
+        "socket-error",
+        "Broker socket path is not a Unix socket.",
+      );
     }
     if (!Number.isSafeInteger(stat.uid) || stat.uid < 1) {
-      return {
-        ok: false,
-        reason: "socket-error",
-        message: "Broker socket owner UID must be a non-root user.",
-      };
+      return brokerError(
+        "socket-error",
+        "Broker socket owner UID must be a non-root user.",
+      );
     }
     return { ok: true, uids: [stat.uid] };
   } catch (error: unknown) {
-    if (readErrorCode(error) === "ENOENT") {
-      return {
-        ok: false,
-        reason: "socket-missing",
-        message: "Broker socket does not exist.",
-      };
-    }
-    return {
-      ok: false,
-      reason: "socket-error",
-      message: "Broker socket could not be inspected.",
-    };
+    return readErrorCode(error) === "ENOENT"
+      ? brokerError("socket-missing", "Broker socket does not exist.")
+      : brokerError("socket-error", "Broker socket could not be inspected.");
   }
 }
 
@@ -255,63 +307,50 @@ function classifyBrokerCallError(error: unknown): {
   readonly reason: BrokerSocketRefusalReason;
   readonly message: string;
 } {
-  const code = readErrorCode(error);
-  if (code === "ENOENT") {
-    return {
-      reason: "socket-missing",
-      message: "Broker socket does not exist.",
-    };
+  switch (readErrorCode(error) ?? "") {
+    case "ENOENT":
+      return {
+        reason: "socket-missing",
+        message: "Broker socket does not exist.",
+      };
+    case "ECONNREFUSED":
+    case "EACCES":
+    case "EPERM":
+      return {
+        reason: "connection-refused",
+        message: "Broker socket refused the connection.",
+      };
+    case "ETIMEDOUT":
+      return {
+        reason: "timeout",
+        message: "Broker socket request timed out.",
+      };
+    case "ECONNRESET":
+    case "EPIPE":
+      return {
+        reason: "disconnected",
+        message: "Broker socket disconnected before replying.",
+      };
+    default:
+      return {
+        reason: "socket-error",
+        message: "Broker socket request failed.",
+      };
   }
-  if (code === "ECONNREFUSED") {
-    return {
-      reason: "connection-refused",
-      message: "Broker socket refused the connection.",
-    };
-  }
-  if (code === "ETIMEDOUT") {
-    return {
-      reason: "timeout",
-      message: "Broker socket request timed out.",
-    };
-  }
-  if (code === "ECONNRESET" || code === "EPIPE") {
-    return {
-      reason: "disconnected",
-      message: "Broker socket disconnected before replying.",
-    };
-  }
-  const text = error instanceof Error ? error.message : String(error);
-  if (text.includes("timed out")) {
-    return {
-      reason: "timeout",
-      message: "Broker socket request timed out.",
-    };
-  }
-  if (text.includes("protocol error") || text.includes("maxFrameBytes")) {
-    return {
-      reason: "malformed-reply",
-      message: "Broker socket returned an invalid or oversized frame.",
-    };
-  }
-  if (text.includes("closed") || text.includes("ended by peer")) {
-    return {
-      reason: "disconnected",
-      message: "Broker socket closed before replying.",
-    };
-  }
-  return {
-    reason: "socket-error",
-    message: "Broker socket request failed.",
-  };
 }
 
 export async function startBrokerSocket(
   options: BrokerSocketSettings,
 ): Promise<BrokerSocket> {
-  verifyServerSocketDirectory(options.socketPath);
+  verifyServerSocketDirectory(
+    options.socketPath,
+    options.host ?? buildHostSeam(),
+    options.expectedOwnerUid,
+    options.validateDirectoryRootChain,
+  );
   const seam = options.socketSeam ?? builtinBrokerSocketSeam;
   const inFlight = new Set<Promise<void>>();
-  const handleError = options.onSocketError ?? (() => undefined);
+  const handleError = options.onSocketError ?? logSanitizedSocketError;
 
   const server = await seam.startServer({
     socketPath: options.socketPath.value,
@@ -353,6 +392,8 @@ export async function startBrokerSocket(
     },
   });
 
+  const shutdownTimeoutMilliseconds =
+    options.shutdownTimeoutMilliseconds ?? defaultShutdownTimeoutMilliseconds;
   let closePromise: Promise<void> | undefined;
   return {
     socketPath: options.socketPath,
@@ -362,7 +403,19 @@ export async function startBrokerSocket(
         try {
           await server.close();
         } finally {
-          await Promise.allSettled([...inFlight]);
+          if (inFlight.size > 0) {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              await Promise.race([
+                Promise.allSettled([...inFlight]),
+                new Promise<void>((resolve) => {
+                  timer = setTimeout(resolve, shutdownTimeoutMilliseconds);
+                }),
+              ]);
+            } finally {
+              if (timer !== undefined) clearTimeout(timer);
+            }
+          }
         }
       })();
       return closePromise;
@@ -370,16 +423,12 @@ export async function startBrokerSocket(
   };
 }
 
-export async function runBrokerSocket(
+export async function requestBrokerSocket(
   options: BrokerSocketRunSettings,
 ): Promise<BrokerSocketRunResult> {
   const isAborted = (): boolean => options.signal?.aborted === true;
   if (isAborted()) {
-    return {
-      ok: false,
-      reason: "timeout",
-      message: "Broker socket request was aborted.",
-    };
+    return brokerError("timeout", "Broker socket request was aborted.");
   }
 
   const serverUids = resolveAllowedServerUids(
@@ -390,7 +439,7 @@ export async function runBrokerSocket(
 
   const seam = options.socketSeam ?? builtinBrokerSocketSeam;
   const activeClients = new Set<LinuxBrokerSocketClient>();
-  const handleError = options.onSocketError ?? (() => undefined);
+  const handleError = options.onSocketError ?? logSanitizedSocketError;
 
   const onAbort = (): void => {
     for (const client of activeClients) {
@@ -418,29 +467,20 @@ export async function runBrokerSocket(
     activeClients.add(client);
     if (isAborted()) {
       client.close();
-      return {
-        ok: false,
-        reason: "timeout",
-        message: "Broker socket request was aborted.",
-      };
+      return brokerError("timeout", "Broker socket request was aborted.");
     }
     const replyBytes = await client.request(requestPayload);
     const parsed = parseBrokerResult(replyBytes);
     if (parsed === undefined) {
-      return {
-        ok: false,
-        reason: "malformed-reply",
-        message: "Broker socket returned a malformed response.",
-      };
+      return brokerError(
+        "malformed-reply",
+        "Broker socket returned a malformed response.",
+      );
     }
     return { ok: true, result: parsed };
   } catch (error: unknown) {
     const classified = classifyBrokerCallError(error);
-    return {
-      ok: false,
-      reason: classified.reason,
-      message: classified.message,
-    };
+    return brokerError(classified.reason, classified.message);
   } finally {
     options.signal?.removeEventListener("abort", onAbort);
     for (const client of activeClients) {

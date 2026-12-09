@@ -57,6 +57,7 @@ const ruleKeys = new Set([
 ]);
 
 const rootChainPolicyModes = new Set([0o400, 0o600, 0o440, 0o640]);
+const linuxBrokerPolicyModes = new Set([0o440]);
 const policyMaxBytes = 256 * 1024;
 
 type PolicyHostOwnership = Pick<
@@ -68,10 +69,12 @@ export type CredentialPolicyReadSettings =
   | {
       readonly policyMode: "direct-live-fixture";
       readonly expectedDigest?: never;
+      readonly expectedPolicyGid?: never;
     }
   | {
       readonly policyMode?: "root-chain" | "linux-broker";
       readonly expectedDigest?: PolicyDigest;
+      readonly expectedPolicyGid?: number;
     };
 
 function validateDirectLivePolicyFolder(
@@ -193,6 +196,7 @@ function validateWorkingFolderCustody(
     if (policyMode === "linux-broker") {
       if (isInsideTemporaryFolder(workingFolder.value, host.chainTop.value))
         return false;
+      if (!validateRootChain(workingFolder, host)) return false;
       return ownerUid === 0 || ownerUid === host.uid;
     }
     return ownerUid === host.uid;
@@ -322,11 +326,18 @@ function readPolicyText(
   const opened = readRootOwnedFile({
     filePath: policyPath,
     host,
-    allowedModes: rootChainPolicyModes,
+    allowedModes:
+      settings?.policyMode === "linux-broker"
+        ? linuxBrokerPolicyModes
+        : rootChainPolicyModes,
     maxBytes: policyMaxBytes,
     ...(settings?.expectedDigest === undefined
       ? {}
       : { expectedDigest: settings.expectedDigest }),
+    ...(settings?.policyMode === "linux-broker" &&
+    settings.expectedPolicyGid !== undefined
+      ? { expectedGid: settings.expectedPolicyGid }
+      : {}),
   });
   return opened.ok ? opened.text : undefined;
 }

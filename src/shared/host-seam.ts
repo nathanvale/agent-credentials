@@ -1,5 +1,6 @@
 import { userInfo } from "node:os";
 import { join } from "node:path";
+import type { ProgramsCapability, RunAddon } from "agent-cli-kernel";
 import type { AdapterRegistry } from "./credential-adapter.ts";
 import {
   type AbsolutePath,
@@ -25,7 +26,10 @@ export type BuildSettings = {
   readonly host: HostSeam;
   readonly policyMode?: "root-chain" | "direct-live-fixture" | "linux-broker";
   readonly expectedPolicyDigest?: PolicyDigest;
+  readonly expectedPolicyGid?: number;
   readonly runnerUser?: { readonly uid: number; readonly gid: number };
+  readonly programsAddon?: RunAddon<ProgramsCapability>;
+  readonly shutdownSignal?: AbortSignal;
 };
 
 export function buildChildEnvironment(

@@ -8,7 +8,7 @@ import { buildCodesignVerifier } from "../adapters/one-password-cli.ts";
 import { buildServiceAccountAdapter } from "../adapters/service-account-adapter.ts";
 import {
   type BrokerSocketSeam,
-  runBrokerSocket,
+  requestBrokerSocket,
 } from "../broker/broker-socket.ts";
 import { credentialsCli } from "../commands.ts";
 import {
@@ -173,16 +173,19 @@ async function runBrokerClientAnchor(
   argv: readonly string[],
   options?: ReleaseBuildSettings,
 ): Promise<number> {
-  const called = await runBrokerSocket({
+  const allowedServerUids =
+    options?.allowedServerUids ??
+    (anchor.brokerUid === undefined
+      ? undefined
+      : ([anchor.brokerUid.value] as const));
+  const called = await requestBrokerSocket({
     socketPath: anchor.socketPath,
     argv,
     timeoutMs: anchor.timeoutMs,
     ...(options?.socketSeam === undefined
       ? {}
       : { socketSeam: options.socketSeam }),
-    ...(options?.allowedServerUids === undefined
-      ? {}
-      : { allowedServerUids: options.allowedServerUids }),
+    ...(allowedServerUids === undefined ? {} : { allowedServerUids }),
     ...(options?.signal === undefined ? {} : { signal: options.signal }),
   });
   if (!called.ok) {

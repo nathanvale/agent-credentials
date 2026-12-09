@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { HostSeam } from "../shared/host-seam.ts";
 import {
   type AbsolutePath,
@@ -12,7 +12,14 @@ import {
   requireAbsolutePath,
 } from "../shared/secret-references.ts";
 import { checkBrokerSocketPath } from "../shared/token-secret-file.ts";
-import { readRootOwnedFile } from "./root-chain.ts";
+import { readRootOwnedFile, validateRootChain } from "./root-chain.ts";
+
+const brokerUidBrand: unique symbol = Symbol("BrokerUid");
+
+type BrokerUid = {
+  readonly [brokerUidBrand]: "BrokerUid";
+  readonly value: number;
+};
 
 type LocalMacosTrustAnchor = {
   readonly kind: "local-macos";
@@ -26,6 +33,7 @@ type BrokerClientTrustAnchor = {
   readonly kind: "broker-client";
   readonly socketPath: AbsolutePath;
   readonly timeoutMs: Milliseconds;
+  readonly brokerUid?: BrokerUid;
 };
 
 export type TrustAnchor = LocalMacosTrustAnchor | BrokerClientTrustAnchor;
@@ -45,6 +53,7 @@ const brokerSocketParentAllowedModes = new Set([0o755, 0o750]);
 const brokerDefaultTimeoutMilliseconds = 630_000;
 const brokerMinTimeoutMilliseconds = 1_000;
 const brokerMaxTimeoutMilliseconds = 660_000;
+const maxBrokerUid = 2_147_483_647;
 
 const localMacosTrustAnchorKeys = new Set([
   "kind",
@@ -58,6 +67,7 @@ const brokerClientTrustAnchorKeys = new Set([
   "kind",
   "socketPath",
   "timeoutMs",
+  "brokerUid",
 ]);
 
 export function releaseTrustAnchorPath(): AbsolutePath {
@@ -135,8 +145,23 @@ function parseLocalMacosTrustAnchor(
   });
 }
 
+function readBrokerUid(raw: unknown): BrokerUid | undefined {
+  if (
+    typeof raw !== "number" ||
+    !Number.isSafeInteger(raw) ||
+    raw < 1 ||
+    raw > maxBrokerUid
+  )
+    return undefined;
+  return Object.freeze({
+    [brokerUidBrand]: "BrokerUid" as const,
+    value: raw,
+  });
+}
+
 function parseBrokerClientTrustAnchor(
   fields: ReadonlyMap<string, unknown>,
+  host: Pick<HostSeam, "ownerUidForPath" | "chainTop">,
 ): BrokerClientTrustAnchor | undefined {
   if (!checkRecordKeys(fields, brokerClientTrustAnchorKeys)) return undefined;
   if (fields.get("kind") !== "broker-client") return undefined;
@@ -148,13 +173,23 @@ function parseBrokerClientTrustAnchor(
   )
     return undefined;
 
+  const socketParent = readAbsolutePath(dirname(socketPath.value));
+  if (socketParent === undefined || !validateRootChain(socketParent, host))
+    return undefined;
+
   const timeoutMs = readBrokerClientTimeout(fields.get("timeoutMs"));
   if (timeoutMs === undefined) return undefined;
+
+  const rawBrokerUid = fields.get("brokerUid");
+  const brokerUid =
+    rawBrokerUid === undefined ? undefined : readBrokerUid(rawBrokerUid);
+  if (rawBrokerUid !== undefined && brokerUid === undefined) return undefined;
 
   return Object.freeze({
     kind: "broker-client" as const,
     socketPath,
     timeoutMs,
+    ...(brokerUid === undefined ? {} : { brokerUid }),
   });
 }
 
@@ -203,7 +238,7 @@ export function readTrustAnchor(
   if (rawKind === "local-macos") {
     return { ok: false, reason: "unsupported-platform" };
   }
-  const anchor = parseBrokerClientTrustAnchor(fields);
+  const anchor = parseBrokerClientTrustAnchor(fields, host);
   if (anchor === undefined) {
     return { ok: false, reason: "anchor-invalid" };
   }
