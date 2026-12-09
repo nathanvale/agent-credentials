@@ -260,13 +260,28 @@ describe("spec 4 check 3a: broker manifest, UID/GID custody, hardening, and poli
       "failed",
     );
 
-    await expectBrokerStartupRefusal(
-      runBrokerSeamProcess(["--manifest"], {
-        host: fx.host,
-        harden: () => hardenedLinuxStub(fx.brokerUid, fx.myGid),
-      }),
-      "--manifest",
-    );
+    for (const [argv, expected] of [
+      [["--manifest"], "--manifest"],
+      [["--manifest="], "--manifest"],
+      [["--manfest", fx.manifestPath], "--manfest"],
+      [[fx.manifestPath], fx.manifestPath],
+      [
+        ["--manifest", fx.manifestPath, "--manifest", fx.manifestPath],
+        "Duplicate",
+      ],
+      [
+        [`--manifest=${fx.manifestPath}`, `--manifest=${fx.manifestPath}`],
+        "Duplicate",
+      ],
+    ] as const) {
+      await expectBrokerStartupRefusal(
+        runBrokerSeamProcess(argv, {
+          host: fx.host,
+          harden: () => hardenedLinuxStub(fx.brokerUid, fx.myGid),
+        }),
+        expected,
+      );
+    }
   });
 
   test.if(process.platform === "linux")(

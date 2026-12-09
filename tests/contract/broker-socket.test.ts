@@ -5,6 +5,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
@@ -22,6 +23,7 @@ import {
   captureReleaseCli,
   createBrokerTestFixture,
   hardenedLinuxStub,
+  raceWithTimeout,
 } from "../support/broker-fixtures.ts";
 import { readOpRecords } from "../support/credentials-fixtures.ts";
 
@@ -405,6 +407,93 @@ describe.if(process.platform === "linux")(
       expect(thirdRejected).toBe(true);
       c1.close();
       c2.close();
+    });
+
+    test("runBrokerSeamProcess keeps SIGTERM and SIGINT handlers installed until server.close() settles and ignores duplicate signals", async () => {
+      const fx = createBrokerTestFixture("ac36-signal-drain-");
+      trackRoot(fx.root);
+      const repoRoot = join(import.meta.dir, "../..");
+      const runner = join(fx.root, "run-broker-signal.ts");
+      writeFileSync(
+        runner,
+        `import { runBrokerSeamProcess } from ${JSON.stringify(join(repoRoot, "src/builds/broker.ts"))};
+import { buildHostSeam } from ${JSON.stringify(join(repoRoot, "src/shared/host-seam.ts"))};
+import { requireAbsolutePath } from ${JSON.stringify(join(repoRoot, "src/shared/secret-references.ts"))};
+
+const chainTop = ${JSON.stringify(fx.chainTop)};
+const stateRoot = ${JSON.stringify(fx.stateRoot)};
+const host = {
+  ...buildHostSeam(),
+  userHome: requireAbsolutePath(${JSON.stringify(fx.userHome)}, "userHome"),
+  chainTop: requireAbsolutePath(chainTop, "chainTop"),
+  ownerUidForPath: (path: string, statUid: number) =>
+    path === stateRoot ? ${String(fx.brokerUid)} : path === chainTop || path.startsWith(chainTop + "/") ? 0 : statUid,
+  platform: "linux" as const,
+};
+let closeCount = 0;
+await runBrokerSeamProcess(["--manifest", ${JSON.stringify(fx.manifestPath)}], {
+  host,
+  harden: () => ({ kind: "hardened", uid: ${String(fx.brokerUid)}, gid: ${String(fx.myGid)}, dumpable: 0, capAmbient: 0n, capInheritable: 0n }),
+  dropChildPrivilege: false,
+  onReady: () => { process.stdout.write("READY\\n"); },
+  socketSeam: {
+    startServer: () => Promise.resolve({
+      socketPath: ${JSON.stringify(fx.socketPath)},
+      close: () => {
+        closeCount += 1;
+        process.stdout.write(\`CLOSING:\${closeCount}:\${process.listenerCount("SIGTERM")}:\${process.listenerCount("SIGINT")}\\n\`);
+        return new Promise<void>((resolve) => {
+          process.stdin.resume();
+          process.stdin.once("data", () => resolve());
+        });
+      },
+    }),
+    connect: () => Promise.reject(new Error("unused")),
+  },
+});
+process.stdout.write(\`DONE:\${closeCount}:\${process.listenerCount("SIGTERM")}:\${process.listenerCount("SIGINT")}\\n\`);
+`,
+      );
+
+      const proc = Bun.spawn([process.execPath, "run", runner], {
+        cwd: fx.root,
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const reader = proc.stdout.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      const readLine = async (): Promise<string> => {
+        while (!buffer.includes("\n")) {
+          const chunk = await raceWithTimeout(reader.read(), 5_000);
+          if (chunk.timedOut || chunk.value.done) return buffer;
+          buffer += decoder.decode(chunk.value.value, { stream: true });
+        }
+        const newline = buffer.indexOf("\n");
+        const line = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        return line;
+      };
+
+      try {
+        expect(await readLine()).toBe("READY");
+        proc.kill("SIGTERM");
+        expect(await readLine()).toBe("CLOSING:1:1:1");
+        proc.kill("SIGTERM");
+        proc.kill("SIGINT");
+        await proc.stdin.write("go\n");
+        await proc.stdin.end();
+        expect(await readLine()).toBe("DONE:1:0:0");
+        const exited = await raceWithTimeout(proc.exited, 5_000);
+        expect(exited.timedOut).toBe(false);
+        if (!exited.timedOut) {
+          expect(exited.value).toBe(0);
+        }
+      } finally {
+        reader.releaseLock();
+        proc.kill("SIGKILL");
+      }
     });
   },
 );

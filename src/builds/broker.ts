@@ -38,6 +38,7 @@ import type {
 import { buildHostSeam, type HostSeam } from "../shared/host-seam.ts";
 import {
   type AbsolutePath,
+  readAbsolutePath,
   requireAbsolutePath,
 } from "../shared/secret-references.ts";
 import { checkFilePath } from "../shared/token-secret-file.ts";
@@ -287,26 +288,51 @@ export async function startCredentialBroker(
   return await startBrokerSeam(options);
 }
 
+function parseManifestPathArgument(raw: string | undefined): AbsolutePath {
+  if (raw === undefined || raw.length === 0) {
+    throw new Error(
+      "--manifest requires an absolute file path. Repair: pass --manifest /etc/agent-credentials/broker-manifest.json with an absolute path to the broker manifest.",
+    );
+  }
+  const parsed = readAbsolutePath(raw);
+  if (parsed === undefined) {
+    throw new Error(
+      `--manifest path "${raw}" is not a valid absolute file path. Repair: pass --manifest /etc/agent-credentials/broker-manifest.json with an absolute path to the broker manifest.`,
+    );
+  }
+  return parsed;
+}
+
 function readManifestFlag(argv: readonly string[]): AbsolutePath {
+  let manifestPath: AbsolutePath | undefined;
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (token === "--manifest") {
-      const next = argv[index + 1];
-      if (next === undefined) {
+      if (manifestPath !== undefined) {
         throw new Error(
-          "--manifest requires an absolute file path. Repair: pass --manifest /etc/agent-credentials/broker-manifest.json with an absolute path to the broker manifest.",
+          "Duplicate --manifest startup flag. Repair: pass --manifest at most once with an absolute path to the broker manifest.",
         );
       }
-      return requireAbsolutePath(next, "brokerManifestPath");
+      manifestPath = parseManifestPathArgument(argv[index + 1]);
+      index += 1;
+      continue;
     }
     if (token !== undefined && token.startsWith("--manifest=")) {
-      return requireAbsolutePath(
+      if (manifestPath !== undefined) {
+        throw new Error(
+          "Duplicate --manifest startup flag. Repair: pass --manifest at most once with an absolute path to the broker manifest.",
+        );
+      }
+      manifestPath = parseManifestPathArgument(
         token.slice("--manifest=".length),
-        "brokerManifestPath",
       );
+      continue;
     }
+    throw new Error(
+      `Unexpected broker startup argument "${token ?? ""}". Repair: start the credential broker with no arguments or a single --manifest <absolute-path> flag.`,
+    );
   }
-  return brokerManifestPath();
+  return manifestPath ?? brokerManifestPath();
 }
 
 function unlinkSocketOnExit(socketPath: AbsolutePath): void {
@@ -332,18 +358,21 @@ async function runBrokerSignalLoop(server: BrokerSocket): Promise<void> {
         unlinkSocketOnExit(server.socketPath);
       }
     };
+    const removeListeners = (): void => {
+      process.removeListener("SIGTERM", stop);
+      process.removeListener("SIGINT", stop);
+      process.removeListener("exit", onExit);
+    };
     const stop = (): void => {
       if (stopping) return;
       stopping = true;
-      process.removeListener("SIGTERM", stop);
-      process.removeListener("SIGINT", stop);
       void server.close().then(
         () => {
-          process.removeListener("exit", onExit);
+          removeListeners();
           resolve();
         },
         (error: unknown) => {
-          process.removeListener("exit", onExit);
+          removeListeners();
           reject(error instanceof Error ? error : new Error(String(error)));
         },
       );
