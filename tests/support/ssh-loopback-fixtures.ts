@@ -2,7 +2,7 @@ import { generateKeyPairSync, type KeyObject, sign } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type Socket } from "node:net";
 import { join } from "node:path";
-import { runProcess } from "agent-cli-kernel";
+import type { ProgramsCapability, RunAddon } from "agent-cli-kernel";
 import { buildInMemoryTestAdapter } from "../../src/adapters/in-memory-test-adapter.ts";
 import { credentialsCli } from "../../src/commands.ts";
 import type {
@@ -11,7 +11,6 @@ import type {
 } from "../../src/shared/credential-adapter.ts";
 import type { HostSeam } from "../../src/shared/host-seam.ts";
 import {
-  readRecordMap,
   readSshHostKey,
   requireAbsolutePath,
   type SshHostKey,
@@ -87,18 +86,31 @@ export function buildUserauthSignFrame(
   clientPublicKeyBlob: Uint8Array,
   sessionId: Uint8Array,
   user: string,
+  options?: {
+    readonly flags?: number;
+    readonly hostboundServerKeyBlob?: Uint8Array;
+  },
 ): Buffer {
-  const userauthData = Buffer.concat([
+  const method =
+    options?.hostboundServerKeyBlob === undefined
+      ? "publickey"
+      : "publickey-hostbound-v00@openssh.com";
+  const userauthParts: Buffer[] = [
     encodeSshString(sessionId),
     Buffer.from([50]),
     encodeSshString(user),
     encodeSshString("ssh-connection"),
-    encodeSshString("publickey"),
+    encodeSshString(method),
     Buffer.from([1]),
     encodeSshString("ssh-ed25519"),
     encodeSshString(clientPublicKeyBlob),
-  ]);
+  ];
+  if (options?.hostboundServerKeyBlob !== undefined) {
+    userauthParts.push(encodeSshString(options.hostboundServerKeyBlob));
+  }
+  const userauthData = Buffer.concat(userauthParts);
   const flags = Buffer.alloc(4);
+  flags.writeUInt32BE(options?.flags ?? 0, 0);
   const payload = Buffer.concat([
     Buffer.from([13]),
     encodeSshString(clientPublicKeyBlob),
@@ -175,6 +187,24 @@ export function allocateLoopbackPort(): Promise<number> {
   });
 }
 
+type ByteStreamReader = {
+  readonly read: () => Promise<{ readonly done: boolean }>;
+  readonly releaseLock: () => void;
+};
+
+async function drainStreamQuietly(reader: ByteStreamReader): Promise<void> {
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) return;
+    }
+  } catch {
+    return;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 async function waitForSshdListening(
   stream: ReadableStream<Uint8Array>,
 ): Promise<void> {
@@ -189,11 +219,13 @@ async function waitForSshdListening(
       }
       output += decoder.decode(chunk.value, { stream: true });
       if (output.includes("Server listening on")) {
+        void drainStreamQuietly(reader);
         return;
       }
     }
-  } finally {
+  } catch (error) {
     reader.releaseLock();
+    throw error;
   }
 }
 
@@ -264,12 +296,17 @@ export function writeSshPolicyFixture(options: {
   readonly sshRules: readonly Record<string, unknown>[];
   readonly rules?: readonly Record<string, unknown>[];
   readonly secrets?: Readonly<Record<string, string>>;
+  readonly platform?: NodeJS.Platform;
+  readonly policyMode?: "root-chain" | "linux-broker";
+  readonly extraRootPaths?: readonly string[];
+  readonly programsAddon?: RunAddon<ProgramsCapability>;
 }): {
   readonly policyPath: ReturnType<typeof requireAbsolutePath>;
   readonly stateRoot: ReturnType<typeof requireAbsolutePath>;
   readonly host: HostSeam;
   readonly adapters: ReadonlyMap<CredentialAdapterName, CredentialAdapter>;
   readonly cli: ReturnType<typeof credentialsCli>;
+  readonly readCount: () => number;
 } {
   const policyDir = join(options.rootDir, "etc");
   const stateDir = join(options.rootDir, "state");
@@ -295,28 +332,34 @@ export function writeSshPolicyFixture(options: {
   });
   chmodSync(policyPath.value, 0o600);
 
+  const rootPaths = new Set([
+    options.rootDir,
+    policyDir,
+    policyPath.value,
+    ...(options.extraRootPaths ?? []),
+  ]);
   const uid = process.getuid?.() ?? 1_000;
   const host: HostSeam = {
     userHome: requireAbsolutePath(homeDir, "userHome"),
     callerFolder: () => options.callerFolder,
     environment: {},
     uid,
-    ownerUidForPath: (targetPath: string, statUid: number): number => {
-      if (
-        targetPath === options.rootDir ||
-        targetPath === policyDir ||
-        targetPath === policyPath.value
-      ) {
-        return 0;
-      }
-      return statUid;
-    },
+    ownerUidForPath: (targetPath: string, statUid: number): number =>
+      rootPaths.has(targetPath) ? 0 : statUid,
     chainTop: requireAbsolutePath(options.rootDir, "chainTop"),
-    platform: process.platform,
+    platform: options.platform ?? process.platform,
   };
-  const adapter = buildInMemoryTestAdapter(
+  const baseAdapter = buildInMemoryTestAdapter(
     new Map(Object.entries(options.secrets ?? {})),
   );
+  let secretReads = 0;
+  const adapter: CredentialAdapter = {
+    ...baseAdapter,
+    readSecret: (reference, scopeSettings, programs) => {
+      secretReads += 1;
+      return baseAdapter.readSecret(reference, scopeSettings, programs);
+    },
+  };
   const adapters = new Map<CredentialAdapterName, CredentialAdapter>([
     [adapter.name, adapter],
   ]);
@@ -326,41 +369,18 @@ export function writeSshPolicyFixture(options: {
     stateRoot,
     adapters,
     host,
-    policyMode: "root-chain",
+    policyMode: options.policyMode ?? "root-chain",
+    ...(options.programsAddon === undefined
+      ? {}
+      : { programsAddon: options.programsAddon }),
   });
-  return { policyPath, stateRoot, host, adapters, cli };
-}
-
-const sshLoopbackRunnerPath = import.meta.path;
-
-export function runSshFixtureSubprocess(options: {
-  readonly configPath: string;
-  readonly cwd: string;
-  readonly fixture: {
-    readonly rootDir: string;
-    readonly workingFolder: string;
-    readonly callerFolder: string;
-    readonly sshRules: readonly Record<string, unknown>[];
-    readonly secrets: Readonly<Record<string, string>>;
-  };
-  readonly argv: readonly string[];
-}): {
-  readonly exitCode: number;
-  readonly stdout: string;
-  readonly stderr: string;
-} {
-  writeFileSync(
-    options.configPath,
-    JSON.stringify({ fixture: options.fixture, argv: options.argv }),
-  );
-  const child = Bun.spawnSync(
-    [process.execPath, "run", sshLoopbackRunnerPath, options.configPath],
-    { cwd: options.cwd, stdout: "pipe", stderr: "pipe" },
-  );
   return {
-    exitCode: child.exitCode,
-    stdout: child.stdout.toString(),
-    stderr: child.stderr.toString(),
+    policyPath,
+    stateRoot,
+    host,
+    adapters,
+    cli,
+    readCount: () => secretReads,
   };
 }
 
@@ -433,56 +453,4 @@ export async function runDirectSsh(options: {
       },
     },
   );
-}
-
-if (import.meta.main) {
-  const configPath = process.argv[2];
-  if (configPath === undefined) {
-    throw new Error("Config path is required.");
-  }
-  const parsed: unknown = JSON.parse(readFileSync(configPath, "utf8"));
-  const config = readRecordMap(parsed);
-  const fields = readRecordMap(config?.get("fixture"));
-  const argvRaw = config?.get("argv");
-  if (fields === undefined || !Array.isArray(argvRaw)) {
-    throw new Error("Invalid runner payload.");
-  }
-  const rootDir = fields.get("rootDir");
-  const workingFolder = fields.get("workingFolder");
-  const callerFolder = fields.get("callerFolder");
-  const sshRules = fields.get("sshRules");
-  const secretsMap = readRecordMap(fields.get("secrets"));
-  if (
-    typeof rootDir !== "string" ||
-    typeof workingFolder !== "string" ||
-    typeof callerFolder !== "string" ||
-    !Array.isArray(sshRules)
-  ) {
-    throw new Error("Invalid fixture fields.");
-  }
-  const ruleList: Record<string, unknown>[] = [];
-  for (const item of sshRules) {
-    const entry = readRecordMap(item);
-    if (entry !== undefined) {
-      ruleList.push(Object.fromEntries(entry));
-    }
-  }
-  const secretMap: Record<string, string> = {};
-  if (secretsMap !== undefined) {
-    for (const [key, value] of secretsMap) {
-      if (typeof value === "string") secretMap[key] = value;
-    }
-  }
-  const argList: string[] = [];
-  for (const item of argvRaw) {
-    if (typeof item === "string") argList.push(item);
-  }
-  const fixture = writeSshPolicyFixture({
-    rootDir,
-    workingFolder,
-    callerFolder,
-    sshRules: ruleList,
-    secrets: secretMap,
-  });
-  await runProcess(fixture.cli.contract, fixture.cli.setup)(argList);
 }

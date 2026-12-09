@@ -66,6 +66,17 @@ export function checkProgramResult(
   );
 }
 
+export function checkProgramTimeout(
+  result: ProgramResult,
+  signal: AbortSignal,
+): boolean {
+  const details = programDetails(result);
+  if (signal.aborted || details?.timedOut === true) {
+    return true;
+  }
+  return result.exitCode !== null && !result.terminationConfirmed;
+}
+
 export function buildHostSeam(): HostSeam {
   const info = userInfo();
   return {

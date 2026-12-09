@@ -18,6 +18,7 @@ import {
   type TrustAnchor,
 } from "../policy/trust-anchor.ts";
 import type {
+  AdapterRegistry,
   CredentialAdapter,
   CredentialAdapterName,
 } from "../shared/credential-adapter.ts";
@@ -42,6 +43,7 @@ type ReleaseBuildSettings = {
   readonly signal?: AbortSignal;
   readonly writeStdout?: (text: string) => void;
   readonly writeStderr?: (text: string) => void;
+  readonly adapters?: AdapterRegistry;
 };
 
 export function buildReleaseAdapters(
@@ -78,12 +80,12 @@ export function buildReleaseAdapters(
 function buildLocalMacosCli(
   anchor: Extract<TrustAnchor, { readonly kind: "local-macos" }>,
   host: HostSeam,
+  adapters?: AdapterRegistry,
 ) {
-  const adapters = buildReleaseAdapters(anchor.opPath, host);
   return credentialsCli({
     policyPath: anchor.policyPath,
     stateRoot: anchor.stateRoot,
-    adapters,
+    adapters: adapters ?? buildReleaseAdapters(anchor.opPath, host),
     host,
     policyMode: "root-chain",
     ...(anchor.policySha256 === undefined
@@ -257,7 +259,7 @@ export async function runReleaseCli(
   const { anchor } = anchorRead;
   switch (anchor.kind) {
     case "local-macos": {
-      const cli = buildLocalMacosCli(anchor, host);
+      const cli = buildLocalMacosCli(anchor, host, options?.adapters);
       return await runContractWithCapture(
         cli.contract,
         cli.setup,

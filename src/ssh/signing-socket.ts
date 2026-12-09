@@ -17,9 +17,11 @@ import { readSshHostPublicKey } from "./ssh-key.ts";
 
 const maxFrameBytes = 65_536;
 const maxBufferBytes = 131_072;
+const maxWriteBufferBytes = 131_072;
 const maxConnections = 4;
 const idleTimeoutMilliseconds = 5_000;
-const maxUnixSocketPathBytes = 99;
+const unixSocketHeaderBytes = 2;
+const unixSocketSunLenLimit = 100;
 const defaultSshPort = 22;
 
 type SigningSocketLifecycle = "starting" | "listening" | "closing" | "closed";
@@ -69,7 +71,7 @@ type ConnectionState = {
   idleAbort: AbortController;
 };
 
-function formatKnownHostsLine(
+export function formatSshHostKey(
   host: SshHost,
   port: SshHostService,
   hostKey: SshHostKey,
@@ -83,8 +85,15 @@ function formatKnownHostsLine(
 
 function writeReply(socket: Socket, reply: Buffer): void {
   if (socket.destroyed) return;
+  if (socket.writableLength > maxWriteBufferBytes) {
+    socket.destroy();
+    return;
+  }
   try {
     socket.write(reply);
+    if (socket.writableLength > maxWriteBufferBytes) {
+      socket.destroy();
+    }
   } catch {
     socket.destroy();
   }
@@ -211,21 +220,17 @@ export async function startSshSigningSocket(
   }
 
   const root = options.socketRoot ?? tmpdir();
-  const directory = mkdtempSync(join(root, "ssh-"));
+  const directory = mkdtempSync(join(root, "ac-ssh-"));
   chmodSync(directory, 0o700);
   const rawSocketPath = join(directory, "s");
   const rawKnownHostsPath = join(directory, "kh");
-  if (Buffer.byteLength(rawSocketPath, "utf8") > maxUnixSocketPathBytes) {
+  if (
+    Buffer.byteLength(rawSocketPath, "utf8") + unixSocketHeaderBytes >=
+    unixSocketSunLenLimit
+  ) {
     rmSync(directory, { recursive: true, force: true });
     throw new Error("Signing socket path exceeds Unix socket length bound.");
   }
-
-  writeFileSync(
-    rawKnownHostsPath,
-    formatKnownHostsLine(options.host, options.port, options.hostKey),
-    { mode: 0o600 },
-  );
-  chmodSync(rawKnownHostsPath, 0o600);
 
   const state: SocketMutableState = {
     lifecycle: "starting",
@@ -256,6 +261,12 @@ export async function startSshSigningSocket(
   };
 
   try {
+    writeFileSync(
+      rawKnownHostsPath,
+      formatSshHostKey(options.host, options.port, options.hostKey),
+      { mode: 0o600 },
+    );
+    chmodSync(rawKnownHostsPath, 0o600);
     await listenServer(server, rawSocketPath);
     chmodSync(rawSocketPath, options.socketMode ?? 0o600);
   } catch (error) {

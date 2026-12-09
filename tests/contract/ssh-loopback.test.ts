@@ -1,40 +1,30 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { randomBytes, verify } from "node:crypto";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { readCredentialPolicy } from "../../src/policy/credential-policy.ts";
 import {
   readSshHost,
   readSshHostKey,
   readSshHostService,
   readSshUser,
-  requireAbsolutePath,
 } from "../../src/shared/secret-references.ts";
 import { startSshSigningSocket } from "../../src/ssh/signing-socket.ts";
 import { buildSshCommandArgv } from "../../src/ssh/ssh-run.ts";
 import {
   allocateLoopbackPort,
-  buildSessionBindFrame,
-  buildUserauthSignFrame,
-  connectUnixSocket,
-  frameAgentPayload,
   generateEd25519Pair,
   runAsyncCommand,
   runDirectSsh,
-  runSshFixtureSubprocess,
-  sendAgentFrame,
   startLoopbackSshd,
-  writeSshPolicyFixture,
 } from "../support/ssh-loopback-fixtures.ts";
+import { runSshFixtureSubprocess } from "../support/ssh-loopback-runner.ts";
 import { testFolder } from "../support/test-folder.ts";
 
 const sshdPath = join("/", "usr", "sbin", "sshd");
@@ -79,291 +69,75 @@ function makeTrackedFolder(prefix: string): string {
   return dir;
 }
 
-describe("credentials ssh walking skeleton", () => {
-  test("locked ssh argv snapshot includes every hardening flag and remote arguments", () => {
-    const scratch = makeTrackedFolder("ssh-argv-");
-    const knownHostsFile = join(scratch, "kh");
-    const nullDevice = join("/", "dev", "null");
-    const endpoint = requireSshEndpoint("127.0.0.1", 2222, "agent");
-    const knownHosts = requireAbsolutePath(knownHostsFile, "knownHosts");
-    const argv = buildSshCommandArgv(endpoint, knownHosts, [
-      "mini-check",
-      "ac-43",
-    ]);
+function writeLoopbackGateScript(rootDir: string): string {
+  const gateScript = join(rootDir, "gate.sh");
+  writeFileSync(
+    gateScript,
+    [
+      "#!/bin/sh",
+      'if [ "$SSH_ORIGINAL_COMMAND" = "exit-7" ]; then',
+      '  printf "FAIL_7\\n"',
+      "  exit 7",
+      "fi",
+      'printf "GATE_OK %s\\n" "$SSH_ORIGINAL_COMMAND"',
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  chmodSync(gateScript, 0o755);
+  return gateScript;
+}
 
-    expect(argv).toEqual([
-      "-F",
-      nullDevice,
-      "-a",
-      "-T",
-      "-x",
-      "-e",
-      "none",
-      "-o",
-      "IdentityFile=none",
-      "-o",
-      "IdentitiesOnly=no",
-      "-o",
-      "ControlMaster=no",
-      "-o",
-      "ControlPath=none",
-      "-o",
-      "ClearAllForwardings=yes",
-      "-o",
-      "UpdateHostKeys=no",
-      "-o",
-      "StrictHostKeyChecking=yes",
-      "-o",
-      "BatchMode=yes",
-      "-o",
-      "HostKeyAlgorithms=ssh-ed25519",
-      "-o",
-      `GlobalKnownHostsFile=${nullDevice}`,
-      "-o",
-      `UserKnownHostsFile=${knownHostsFile}`,
-      "-p",
-      "2222",
-      "--",
-      "agent@127.0.0.1",
-      "mini-check",
-      "ac-43",
-    ]);
+async function startTrackedSshd(
+  rootDir: string,
+  name: string,
+  clientPublicKeyOpenSsh: string,
+  gateScriptPath: string,
+) {
+  const port = await allocateLoopbackPort();
+  const started = await startLoopbackSshd({
+    sshdPath,
+    sshKeygenPath,
+    baseDir: rootDir,
+    name,
+    port,
+    clientPublicKeyOpenSsh,
+    gateScriptPath,
   });
+  cleanupPids.push(started.pid);
+  return { port, hostKeyOpenSsh: started.hostKeyOpenSsh };
+}
 
-  test("signing socket enforces session-bind host key, unbound refusal, 1-sign cap, and cleanup", async () => {
-    const client = generateEd25519Pair();
-    const goodHost = generateEd25519Pair();
-    const rogueHost = generateEd25519Pair();
-    const endpoint = requireSshEndpoint("127.0.0.1", 2222, "agent");
-    const socket = await startSshSigningSocket({
-      privateKey: client.privateKey,
-      publicKeyBlob: client.publicKeyBlob,
-      ...endpoint,
-      hostKey: goodHost.hostKey,
-    });
-    const socketDir = dirname(socket.socketPath.value);
+function extractPemBodyFragment(privateKeyPem: string): string {
+  const body = privateKeyPem
+    .split("\n")
+    .filter((line) => !line.startsWith("-----") && line.trim().length > 0)
+    .join("");
+  return body.slice(0, 24);
+}
 
-    try {
-      expect(readFileSync(socket.knownHostsPath.value, "utf8")).toBe(
-        `[127.0.0.1]:2222 ${goodHost.hostKey.value}\n`,
-      );
-      expect(readdirSync(socketDir).sort()).toEqual(["kh", "s"]);
+function listSigningSocketDirs(parentDir: string): string[] {
+  return readdirSync(parentDir).filter((entry) => entry.startsWith("ac-ssh-"));
+}
 
-      const conn = await connectUnixSocket(socket.socketPath.value);
-      try {
-        const idReply = await sendAgentFrame(
-          conn,
-          frameAgentPayload(Buffer.from([11])),
-        );
-        expect(idReply[0]).toBe(12);
-        expect(idReply.readUInt32BE(1)).toBe(1);
-
-        const sessionId = randomBytes(32);
-        const unboundSignReply = await sendAgentFrame(
-          conn,
-          buildUserauthSignFrame(client.publicKeyBlob, sessionId, "agent"),
-        );
-        expect(Array.from(unboundSignReply)).toEqual([5]);
-        expect(socket.stats()).toEqual({
-          signCount: 0,
-          signRejected: 1,
-          boundOk: 0,
-          boundRejected: 0,
-        });
-
-        const rogueBindReply = await sendAgentFrame(
-          conn,
-          buildSessionBindFrame(
-            rogueHost.publicKeyBlob,
-            rogueHost.privateKey,
-            sessionId,
-          ),
-        );
-        expect(Array.from(rogueBindReply)).toEqual([5]);
-        expect(socket.stats().boundRejected).toBe(1);
-        expect(socket.stats().boundOk).toBe(0);
-
-        const goodBindReply = await sendAgentFrame(
-          conn,
-          buildSessionBindFrame(
-            goodHost.publicKeyBlob,
-            goodHost.privateKey,
-            sessionId,
-          ),
-        );
-        expect(Array.from(goodBindReply)).toEqual([6]);
-        expect(socket.stats().boundOk).toBe(1);
-
-        const signFrame = buildUserauthSignFrame(
-          client.publicKeyBlob,
-          sessionId,
-          "agent",
-        );
-        const firstSignReply = await sendAgentFrame(conn, signFrame);
-        expect(firstSignReply[0]).toBe(14);
-        const outerLen = firstSignReply.readUInt32BE(1);
-        const sigBlob = firstSignReply.subarray(5, 5 + outerLen);
-        const algLen = sigBlob.readUInt32BE(0);
-        expect(sigBlob.subarray(4, 4 + algLen).toString("ascii")).toBe(
-          "ssh-ed25519",
-        );
-        const rawSigLen = sigBlob.readUInt32BE(4 + algLen);
-        const rawSig = sigBlob.subarray(8 + algLen, 8 + algLen + rawSigLen);
-        const dataOffset = 4 + 1 + 4 + client.publicKeyBlob.length;
-        const dataLen = signFrame.readUInt32BE(dataOffset);
-        const signedData = signFrame.subarray(
-          dataOffset + 4,
-          dataOffset + 4 + dataLen,
-        );
-        expect(verify(null, signedData, client.privateKey, rawSig)).toBe(true);
-        expect(socket.stats().signCount).toBe(1);
-
-        const secondSignReply = await sendAgentFrame(conn, signFrame);
-        expect(Array.from(secondSignReply)).toEqual([5]);
-        expect(socket.stats().signCount).toBe(1);
-        expect(socket.stats().signRejected).toBe(2);
-      } finally {
-        conn.destroy();
-      }
-    } finally {
-      await socket.close();
-    }
-
-    expect(existsSync(socketDir)).toBe(false);
-  });
-
-  test("policy rejects unknown sshRules keys and cross-list duplicate labels, and credentials ssh refuses on Tripwire", () => {
-    const rootDir = makeTrackedFolder("ssh-policy-");
-    const workDir = join(rootDir, "work");
-    const callerDir = join(rootDir, "caller");
-    mkdirSync(workDir, { recursive: true, mode: 0o700 });
-    mkdirSync(callerDir, { recursive: true, mode: 0o700 });
-    const goodHost = generateEd25519Pair();
-    const client = generateEd25519Pair();
-
-    const baseSshRule = {
-      label: "mini-ssh",
-      scope: "test-vault",
-      reference: "memory://test-vault/ssh-key",
-      host: "127.0.0.1",
-      port: 2222,
-      user: "agent",
-      hostKey: goodHost.hostKey.value,
-      cwd: workDir,
-      timeoutMs: 15_000,
-    };
-
-    const validFixture = writeSshPolicyFixture({
-      rootDir,
-      workingFolder: workDir,
-      callerFolder: callerDir,
-      sshRules: [baseSshRule],
-    });
-    expect(
-      readCredentialPolicy(
-        validFixture.policyPath,
-        validFixture.adapters,
-        validFixture.host,
-      ).ok,
-    ).toBe(true);
-
-    const unknownKeyDir = makeTrackedFolder("ssh-unknown-key-");
-    const unknownKeyFixture = writeSshPolicyFixture({
-      rootDir: unknownKeyDir,
-      workingFolder: workDir,
-      callerFolder: callerDir,
-      sshRules: [{ ...baseSshRule, knownHostsPath: join(unknownKeyDir, "kh") }],
-    });
-    expect(
-      readCredentialPolicy(
-        unknownKeyFixture.policyPath,
-        unknownKeyFixture.adapters,
-        unknownKeyFixture.host,
-      ).ok,
-    ).toBe(false);
-
-    const dupLabelFixture = writeSshPolicyFixture({
-      rootDir: makeTrackedFolder("ssh-dup-label-"),
-      workingFolder: workDir,
-      callerFolder: callerDir,
-      rules: [
-        {
-          label: "mini-ssh",
-          name: "Duplicate bearer rule",
-          scope: "test-vault",
-          reference: "memory://test-vault/token",
-          program: sshPath,
-          args: ["-V"],
-          cwd: workDir,
-        },
-      ],
-      sshRules: [baseSshRule],
-    });
-    expect(
-      readCredentialPolicy(
-        dupLabelFixture.policyPath,
-        dupLabelFixture.adapters,
-        dupLabelFixture.host,
-      ).ok,
-    ).toBe(false);
-
-    const child = runSshFixtureSubprocess({
-      configPath: join(rootDir, "tripwire-run.json"),
-      cwd: workDir,
-      fixture: {
-        rootDir,
-        workingFolder: workDir,
-        callerFolder: workDir,
-        sshRules: [baseSshRule],
-        secrets: { "memory://test-vault/ssh-key": client.privateKeyPem },
-      },
-      argv: ["ssh", "--label", "mini-ssh", "--", "mini-check", "ac-43"],
-    });
-    expect(child.exitCode).toBe(3);
-    expect(child.stdout).toBe("");
-    expect(child.stderr).toContain("working folder");
-  });
-
+describe("credentials ssh loopback sshd", () => {
   test.if(existsSync(sshdPath))(
-    "real loopback sshd happy path, rogue host rejection, 2nd sign cap, and port forwarding refusal",
+    "happy path, non-zero exit passthrough, PEM leak absence, and socket folder cleanup",
     async () => {
-      const rootDir = makeTrackedFolder("ssh-sshd-");
+      const rootDir = makeTrackedFolder("ssh-happy-");
       const workDir = join(rootDir, "work");
       const callerDir = join(rootDir, "caller");
       mkdirSync(workDir, { recursive: true, mode: 0o700 });
       mkdirSync(callerDir, { recursive: true, mode: 0o700 });
 
       const client = generateEd25519Pair();
-      const gateScript = join(rootDir, "gate.sh");
-      writeFileSync(
+      const gateScript = writeLoopbackGateScript(rootDir);
+      const goodSshd = await startTrackedSshd(
+        rootDir,
+        "good",
+        client.publicKeyOpenSsh,
         gateScript,
-        '#!/bin/sh\nprintf "GATE_OK %s\\n" "$SSH_ORIGINAL_COMMAND"\n',
-        { mode: 0o755 },
       );
-      chmodSync(gateScript, 0o755);
-
-      const goodPort = await allocateLoopbackPort();
-      const roguePort = await allocateLoopbackPort();
-      const goodSshd = await startLoopbackSshd({
-        sshdPath,
-        sshKeygenPath,
-        baseDir: rootDir,
-        name: "good",
-        port: goodPort,
-        clientPublicKeyOpenSsh: client.publicKeyOpenSsh,
-        gateScriptPath: gateScript,
-      });
-      cleanupPids.push(goodSshd.pid);
-      const rogueSshd = await startLoopbackSshd({
-        sshdPath,
-        sshKeygenPath,
-        baseDir: rootDir,
-        name: "rogue",
-        port: roguePort,
-        clientPublicKeyOpenSsh: client.publicKeyOpenSsh,
-        gateScriptPath: gateScript,
-      });
-      cleanupPids.push(rogueSshd.pid);
 
       const currentUser = userInfo().username;
       const sshRule = {
@@ -371,12 +145,14 @@ describe("credentials ssh walking skeleton", () => {
         scope: "test-vault",
         reference: "memory://test-vault/ssh-key",
         host: "127.0.0.1",
-        port: goodPort,
+        port: goodSshd.port,
         user: currentUser,
         hostKey: goodSshd.hostKeyOpenSsh,
         cwd: workDir,
         timeoutMs: 15_000,
       };
+      const socketParentDir = dirname(rootDir);
+      const beforeDirs = new Set(listSigningSocketDirs(socketParentDir));
       const happy = runSshFixtureSubprocess({
         configPath: join(rootDir, "happy-run.json"),
         cwd: callerDir,
@@ -389,26 +165,77 @@ describe("credentials ssh walking skeleton", () => {
         },
         argv: ["ssh", "--label", "mini-ssh", "--", "mini-check", "ac-43"],
       });
-      expect(happy.exitCode).toBe(0);
-      expect(happy.stdout).toContain("GATE_OK mini-check ac-43");
+      const pemFragment = extractPemBodyFragment(client.privateKeyPem);
+      const remainingDirs = listSigningSocketDirs(socketParentDir).filter(
+        (entry) => !beforeDirs.has(entry),
+      );
 
-      const endpoint = requireSshEndpoint("127.0.0.1", goodPort, currentUser);
+      expect(happy.exitCode).toBe(0);
+      expect(happy.stdout).toBe("GATE_OK mini-check ac-43\n");
+      expect(happy.stderr).toBe("");
+      expect(happy.stdout).not.toContain("BEGIN PRIVATE KEY");
+      expect(happy.stderr).not.toContain("BEGIN PRIVATE KEY");
+      expect(happy.stdout).not.toContain(pemFragment);
+      expect(happy.stderr).not.toContain(pemFragment);
+      expect(remainingDirs).toEqual([]);
+
+      const exit7 = runSshFixtureSubprocess({
+        configPath: join(rootDir, "exit-7-run.json"),
+        cwd: callerDir,
+        fixture: {
+          rootDir,
+          workingFolder: workDir,
+          callerFolder: callerDir,
+          sshRules: [sshRule],
+          secrets: { "memory://test-vault/ssh-key": client.privateKeyPem },
+        },
+        argv: ["ssh", "--label", "mini-ssh", "--", "exit-7"],
+      });
+      expect(exit7.exitCode).toBe(7);
+      expect(exit7.stdout).toBe("FAIL_7\n");
+      expect(exit7.stderr).toBe("");
+    },
+  );
+
+  test.if(existsSync(sshdPath))(
+    "rejects rogue host via session-bind before signing",
+    async () => {
+      const rootDir = makeTrackedFolder("ssh-rogue-");
+      const client = generateEd25519Pair();
+      const gateScript = writeLoopbackGateScript(rootDir);
+      const goodSshd = await startTrackedSshd(
+        rootDir,
+        "good",
+        client.publicKeyOpenSsh,
+        gateScript,
+      );
+      const rogueSshd = await startTrackedSshd(
+        rootDir,
+        "rogue",
+        client.publicKeyOpenSsh,
+        gateScript,
+      );
+
+      const currentUser = userInfo().username;
+      const endpoint = requireSshEndpoint(
+        "127.0.0.1",
+        goodSshd.port,
+        currentUser,
+      );
       const parsedGoodHostKey = readSshHostKey(goodSshd.hostKeyOpenSsh);
       if (parsedGoodHostKey === undefined) {
         throw new Error("Expected valid SSH loopback host key.");
       }
-      const socketBase = {
+      const rogueSocket = await startSshSigningSocket({
         privateKey: client.privateKey,
         publicKeyBlob: client.publicKeyBlob,
         ...endpoint,
         hostKey: parsedGoodHostKey,
-      };
-
-      const rogueSocket = await startSshSigningSocket(socketBase);
+      });
       const rogueKh = join(rootDir, "rogue_kh");
       writeFileSync(
         rogueKh,
-        `[127.0.0.1]:${String(roguePort)} ${rogueSshd.hostKeyOpenSsh}\n`,
+        `[127.0.0.1]:${String(rogueSshd.port)} ${rogueSshd.hostKeyOpenSsh}\n`,
         { mode: 0o600 },
       );
       try {
@@ -416,7 +243,7 @@ describe("credentials ssh walking skeleton", () => {
           sshPath,
           socketPath: rogueSocket.socketPath.value,
           knownHostsPath: rogueKh,
-          port: roguePort,
+          port: rogueSshd.port,
           user: currentUser,
           remoteArgs: ["mini-check", "rogue"],
         });
@@ -426,8 +253,38 @@ describe("credentials ssh walking skeleton", () => {
       } finally {
         await rogueSocket.close();
       }
+    },
+  );
 
-      const capSocket = await startSshSigningSocket(socketBase);
+  test.if(existsSync(sshdPath))(
+    "enforces 1-sign cap per signing socket",
+    async () => {
+      const rootDir = makeTrackedFolder("ssh-cap-");
+      const client = generateEd25519Pair();
+      const gateScript = writeLoopbackGateScript(rootDir);
+      const goodSshd = await startTrackedSshd(
+        rootDir,
+        "good",
+        client.publicKeyOpenSsh,
+        gateScript,
+      );
+
+      const currentUser = userInfo().username;
+      const endpoint = requireSshEndpoint(
+        "127.0.0.1",
+        goodSshd.port,
+        currentUser,
+      );
+      const parsedGoodHostKey = readSshHostKey(goodSshd.hostKeyOpenSsh);
+      if (parsedGoodHostKey === undefined) {
+        throw new Error("Expected valid SSH loopback host key.");
+      }
+      const capSocket = await startSshSigningSocket({
+        privateKey: client.privateKey,
+        publicKeyBlob: client.publicKeyBlob,
+        ...endpoint,
+        hostKey: parsedGoodHostKey,
+      });
       try {
         const argv = buildSshCommandArgv(endpoint, capSocket.knownHostsPath, [
           "mini-check",
@@ -453,28 +310,139 @@ describe("credentials ssh walking skeleton", () => {
       } finally {
         await capSocket.close();
       }
+    },
+  );
+
+  test.if(existsSync(sshdPath))(
+    "refuses remote forwarding on sshd and ClearAllForwardings=yes strips forwarding before sshd",
+    async () => {
+      const rootDir = makeTrackedFolder("ssh-fwd-");
+      const client = generateEd25519Pair();
+      const gateScript = writeLoopbackGateScript(rootDir);
+      const goodSshd = await startTrackedSshd(
+        rootDir,
+        "good",
+        client.publicKeyOpenSsh,
+        gateScript,
+      );
+
+      const currentUser = userInfo().username;
+      const endpoint = requireSshEndpoint(
+        "127.0.0.1",
+        goodSshd.port,
+        currentUser,
+      );
+      const parsedGoodHostKey = readSshHostKey(goodSshd.hostKeyOpenSsh);
+      if (parsedGoodHostKey === undefined) {
+        throw new Error("Expected valid SSH loopback host key.");
+      }
+      const socketBase = {
+        privateKey: client.privateKey,
+        publicKeyBlob: client.publicKeyBlob,
+        ...endpoint,
+        hostKey: parsedGoodHostKey,
+      };
+      const remoteForwardSpec = `127.0.0.1:0:127.0.0.1:${String(goodSshd.port)}`;
 
       const fwdSocket = await startSshSigningSocket(socketBase);
       try {
-        const fwdPort = await allocateLoopbackPort();
         const fwdRun = await runDirectSsh({
           sshPath,
           socketPath: fwdSocket.socketPath.value,
           knownHostsPath: fwdSocket.knownHostsPath.value,
-          port: goodPort,
+          port: goodSshd.port,
           user: currentUser,
           remoteArgs: ["mini-check", "fwd"],
           extraFlags: [
             "-o",
             "ExitOnForwardFailure=yes",
-            "-L",
-            `127.0.0.1:${String(fwdPort)}:127.0.0.1:${String(goodPort)}`,
+            "-R",
+            remoteForwardSpec,
           ],
         });
         expect(fwdRun.exitCode).toBe(255);
       } finally {
         await fwdSocket.close();
       }
+
+      const ncSocket = await startSshSigningSocket(socketBase);
+      try {
+        const lockedArgv = buildSshCommandArgv(
+          endpoint,
+          ncSocket.knownHostsPath,
+          ["mini-check", "nc-fwd"],
+        );
+        const ncRun = await runAsyncCommand(
+          [
+            sshPath,
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-R",
+            remoteForwardSpec,
+            ...lockedArgv,
+          ],
+          {
+            env: {
+              PATH: minimalPath,
+              SSH_AUTH_SOCK: ncSocket.socketPath.value,
+            },
+          },
+        );
+        expect(ncRun.exitCode).toBe(0);
+        expect(ncRun.stdout).toBe("GATE_OK mini-check nc-fwd\n");
+      } finally {
+        await ncSocket.close();
+      }
+    },
+  );
+
+  test.if(existsSync(sshdPath))(
+    "runReleaseCli executes credentials ssh end-to-end with raw passthrough",
+    async () => {
+      const rootDir = makeTrackedFolder("ssh-release-");
+      const workDir = join(rootDir, "work");
+      const callerDir = join(rootDir, "caller");
+      mkdirSync(workDir, { recursive: true, mode: 0o700 });
+      mkdirSync(callerDir, { recursive: true, mode: 0o700 });
+
+      const client = generateEd25519Pair();
+      const gateScript = writeLoopbackGateScript(rootDir);
+      const goodSshd = await startTrackedSshd(
+        rootDir,
+        "good",
+        client.publicKeyOpenSsh,
+        gateScript,
+      );
+
+      const currentUser = userInfo().username;
+      const releaseRun = runSshFixtureSubprocess({
+        configPath: join(rootDir, "release-run.json"),
+        cwd: callerDir,
+        mode: "release-cli",
+        fixture: {
+          rootDir,
+          workingFolder: workDir,
+          callerFolder: callerDir,
+          sshRules: [
+            {
+              label: "mini-ssh",
+              scope: "test-vault",
+              reference: "memory://test-vault/ssh-key",
+              host: "127.0.0.1",
+              port: goodSshd.port,
+              user: currentUser,
+              hostKey: goodSshd.hostKeyOpenSsh,
+              cwd: workDir,
+              timeoutMs: 15_000,
+            },
+          ],
+          secrets: { "memory://test-vault/ssh-key": client.privateKeyPem },
+        },
+        argv: ["ssh", "--label", "mini-ssh", "--", "mini-check", "release"],
+      });
+      expect(releaseRun.exitCode).toBe(0);
+      expect(releaseRun.stdout).toBe("GATE_OK mini-check release\n");
+      expect(releaseRun.stderr).toBe("");
     },
   );
 });

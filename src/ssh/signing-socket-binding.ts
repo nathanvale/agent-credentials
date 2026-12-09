@@ -233,7 +233,7 @@ function parseSignRequestBody(
   if (
     keyBlob === undefined ||
     data === undefined ||
-    flags === undefined ||
+    flags !== 0 ||
     !isAtEnd(cursor)
   ) {
     return undefined;
@@ -264,6 +264,9 @@ export function runSigningSocketRequest(
   const opcode = frame[0];
   const body = frame.subarray(1);
   if (opcode === sshAgentRequestIdentities) {
+    if (body.length !== 0) {
+      return buildFailureReply();
+    }
     return buildIdentitiesReply(context.publicKeyBlob);
   }
   if (opcode === sshAgentExtension) {

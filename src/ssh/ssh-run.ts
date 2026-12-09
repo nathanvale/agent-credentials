@@ -21,6 +21,7 @@ import {
   type BuildSettings,
   buildChildEnvironment,
   checkProgramResult,
+  checkProgramTimeout,
 } from "../shared/host-seam.ts";
 import {
   type AbsolutePath,
@@ -119,6 +120,14 @@ export async function matchSshRule(
   rawLabel: string,
   programs: ProgramsCapability,
 ): Promise<PreparedSsh> {
+  if (settings.policyMode === "linux-broker") {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+      message:
+        "SSH signing delivery over the Linux credential broker is not yet enabled.",
+    };
+  }
   const label = readSecretLabel(rawLabel);
   if (label === undefined) {
     return {
@@ -148,31 +157,29 @@ export async function matchSshRule(
       message: "No SSH access rule approves this label.",
     };
   }
-  if (settings.policyMode !== "linux-broker") {
-    let callerFolder: string;
-    try {
-      callerFolder = settings.host.callerFolder();
-    } catch {
-      return {
-        ok: false,
-        causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
-        message:
-          "The caller folder could not be resolved. Repair: run credentials from an existing folder outside the SSH access rule's working folder.",
-      };
-    }
-    const tripwire = policySeam.checkTripwire(
-      callerFolder,
-      rule.workingFolder,
-      settings.host.userHome,
-    );
-    if (!tripwire.ok) {
-      return {
-        ok: false,
-        causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
-        message:
-          "The caller folder conflicts with the SSH access rule working folder.",
-      };
-    }
+  let callerFolder: string;
+  try {
+    callerFolder = settings.host.callerFolder();
+  } catch {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
+      message:
+        "The caller folder could not be resolved. Repair: run credentials from an existing folder outside the SSH access rule's working folder.",
+    };
+  }
+  const tripwire = policySeam.checkTripwire(
+    callerFolder,
+    rule.workingFolder,
+    settings.host.userHome,
+  );
+  if (!tripwire.ok) {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
+      message:
+        "The caller folder conflicts with the SSH access rule working folder.",
+    };
   }
   const resolvedAdapter = matchScopeAdapter(
     loaded.policy,
@@ -303,7 +310,7 @@ export async function runSshRule(
             }),
           (result) => {
             const confirmed = checkProgramResult(result, context.signal);
-            if (!confirmed) {
+            if (!confirmed && checkProgramTimeout(result, context.signal)) {
               timedOut = true;
             }
             return Promise.resolve(confirmed);
