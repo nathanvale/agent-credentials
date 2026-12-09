@@ -391,6 +391,9 @@ describe("credentials ssh signing socket and argv hardening", () => {
             resolve();
           });
         });
+        conn.on("error", () => {
+          return;
+        });
         conn.pause();
         conn.once("readable", () => {
           conn.resume();

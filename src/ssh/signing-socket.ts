@@ -217,19 +217,21 @@ function validateSigningSocketPaths(
   readonly socketPath: AbsolutePath;
   readonly knownHostsPath: AbsolutePath;
 } {
+  const socketPath = requireAbsolutePath(rawSocketPath, "socketPath");
+  const knownHostsPath = requireAbsolutePath(
+    rawKnownHostsPath,
+    "knownHostsPath",
+  );
   if (
-    Buffer.byteLength(rawSocketPath, "utf8") + unixSocketHeaderBytes >=
+    Buffer.byteLength(socketPath.value, "utf8") + unixSocketHeaderBytes >=
     unixSocketSunLenLimit
   ) {
     throw new Error("Signing socket path exceeds Unix socket length bound.");
   }
-  if (rawKnownHostsPath.includes('"')) {
+  if (knownHostsPath.value.includes('"')) {
     throw new Error("Signing socket knownHostsPath must not contain quotes.");
   }
-  return {
-    socketPath: requireAbsolutePath(rawSocketPath, "socketPath"),
-    knownHostsPath: requireAbsolutePath(rawKnownHostsPath, "knownHostsPath"),
-  };
+  return { socketPath, knownHostsPath };
 }
 
 export async function startSshSigningSocket(
