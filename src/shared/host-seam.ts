@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { AdapterRegistry } from "./credential-adapter.ts";
 import {
   type AbsolutePath,
+  type PolicyDigest,
   requireAbsolutePath,
   type SafeEnvVarName,
 } from "./secret-references.ts";
@@ -23,6 +24,7 @@ export type BuildSettings = {
   readonly adapters: AdapterRegistry;
   readonly host: HostSeam;
   readonly policyMode?: "root-chain" | "direct-live-fixture";
+  readonly expectedPolicyDigest?: PolicyDigest;
 };
 
 export function buildChildEnvironment(

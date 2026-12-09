@@ -41,9 +41,14 @@ export function credentialsCli(
         policyPath,
         settings.adapters,
         settings.host,
-        settings.policyMode === undefined
-          ? undefined
-          : { policyMode: settings.policyMode },
+        settings.policyMode === "direct-live-fixture"
+          ? { policyMode: "direct-live-fixture" }
+          : {
+              policyMode: "root-chain",
+              ...(settings.expectedPolicyDigest === undefined
+                ? {}
+                : { expectedDigest: settings.expectedPolicyDigest }),
+            },
       ),
     match: policyOverrides?.match ?? matchAccessRule,
     checkTripwire: policyOverrides?.checkTripwire ?? checkCallerFolderTripwire,

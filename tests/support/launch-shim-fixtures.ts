@@ -236,12 +236,12 @@ export function createCheck5Workspace(
     rules: [],
   };
   const fakeHomePolicyPath = writePolicyFile(
-    join(fakeHome, ".config", "my-agent-dojo", "agent-credentials"),
+    join(fakeHome, ".config", "agent-credentials"),
     "policy.json",
     fakePolicy,
   );
   const fakeXdgPolicyPath = writePolicyFile(
-    join(fakeXdg, "my-agent-dojo", "agent-credentials"),
+    join(fakeXdg, "agent-credentials"),
     "policy.json",
     fakePolicy,
   );

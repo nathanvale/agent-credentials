@@ -1,21 +1,50 @@
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   command,
   contractFor,
   emptyInput,
+  type RunSetup,
   runProcess,
   station,
   stationDefaults,
   unchangedEffects,
 } from "agent-cli-kernel";
-import type { credentialsCli } from "../commands.ts";
+import { type CredentialsCli, credentialsCli } from "../commands.ts";
+import {
+  releaseTrustAnchorPath,
+  type TrustAnchorRefusalReason,
+} from "../policy/trust-anchor.ts";
 import {
   credentialCauses,
   credentialsCliName,
 } from "../shared/credential-causes.ts";
-import type { AbsolutePath } from "../shared/secret-references.ts";
+import { buildHostSeam, type HostSeam } from "../shared/host-seam.ts";
+import {
+  type AbsolutePath,
+  requireAbsolutePath,
+} from "../shared/secret-references.ts";
 
 const unavailableCommandName = "credentials.unavailable" as const;
+const unconfiguredCommandName = "credentials.unconfigured" as const;
+
+const discoverySwitches = new Set([
+  "--help",
+  "-h",
+  "--version",
+  "--discover",
+  "--discover-all",
+  "--discover-command",
+]);
+
+export type TrustAnchorBuildResult =
+  | { readonly ok: true; readonly cli: CredentialsCli }
+  | { readonly ok: false; readonly reason: TrustAnchorRefusalReason };
+
+type ResolvedBuildRun = {
+  readonly contract: ReturnType<typeof contractFor>;
+  readonly setup: RunSetup | undefined;
+  readonly argv: readonly string[];
+};
 
 function escapeShellSingleQuoted(value: string): string {
   return value.replaceAll("'", "'\\''");
@@ -25,6 +54,29 @@ export function buildLaunchShim(binaryPath: AbsolutePath): string {
   const envBinary = join("/", "usr", "bin", "env");
   const escaped = escapeShellSingleQuoted(binaryPath.value);
   return `#!/bin/zsh -f\nexec ${envBinary} -i -- '${escaped}' "$@"\n`;
+}
+
+function isDiscoveryInvocation(argv: readonly string[]): boolean {
+  for (const token of argv) {
+    if (token === "--") return false;
+    if (
+      discoverySwitches.has(token) ||
+      token.startsWith("--discover-command=")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildDiscoveryCli(host: HostSeam): CredentialsCli {
+  const anchorPath = releaseTrustAnchorPath();
+  return credentialsCli({
+    policyPath: anchorPath,
+    stateRoot: requireAbsolutePath(dirname(anchorPath.value), "stateRoot"),
+    adapters: new Map(),
+    host,
+  });
 }
 
 function nonEmptyEnvironmentRefusalContract() {
@@ -76,8 +128,125 @@ function nonEmptyEnvironmentRefusalContract() {
   });
 }
 
-export async function runBuild(
-  build: () => ReturnType<typeof credentialsCli>,
+function unconfiguredRefusalCopy(reason: TrustAnchorRefusalReason): {
+  readonly trigger: string;
+  readonly message: string;
+  readonly repair: string;
+} {
+  if (reason === "unsupported-platform") {
+    return {
+      trigger:
+        "The macOS release build was invoked on an unsupported platform.",
+      message: "This credentials release build supports macOS only.",
+      repair: "repair-custody: run this release build on macOS.",
+    };
+  }
+  const anchorPath = releaseTrustAnchorPath().value;
+  const anchorFolder = dirname(anchorPath);
+  const repair = `repair-custody: create root-owned ${anchorPath} (kind "local-macos") with: sudo mkdir -p ${anchorFolder} && sudo chown root:wheel ${anchorFolder} && sudo chmod 0755 ${anchorFolder} && sudo chown root:wheel ${anchorPath} && sudo chmod 0644 ${anchorPath}`;
+  if (reason === "anchor-unreadable") {
+    return {
+      trigger:
+        "The macOS trust anchor file is missing or failed root-chain custody checks.",
+      message: `Trust anchor at ${anchorPath} is missing or failed root-chain custody checks.`,
+      repair,
+    };
+  }
+  return {
+    trigger: "The macOS trust anchor file contains invalid settings.",
+    message: `Trust anchor at ${anchorPath} is invalid.`,
+    repair,
+  };
+}
+
+function unconfiguredRefusalContract(reason: TrustAnchorRefusalReason) {
+  const copy = unconfiguredRefusalCopy(reason);
+  const refuse = command({
+    identity: unconfiguredCommandName,
+    route: ["unconfigured"],
+    summary:
+      "Refuse operational commands when the macOS trust anchor is missing, invalid, or unsupported.",
+    input: emptyInput,
+    capabilities: {},
+    stations: [
+      station(credentialCauses, {
+        ...stationDefaults,
+        commandIdentity: unconfiguredCommandName,
+        causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
+        trigger: copy.trigger,
+        guidance: {
+          next: {
+            kind: "instruction",
+            text: copy.repair,
+          },
+        },
+        repairAction: copy.repair,
+        independentObservable: `${unconfiguredCommandName}:${reason}`,
+      }),
+    ],
+    run: (_input, context) =>
+      context.result(
+        {
+          commandIdentity: unconfiguredCommandName,
+          causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
+        },
+        {
+          message: copy.message,
+          data: null,
+          effects: unchangedEffects,
+        },
+      ),
+  });
+
+  return contractFor({
+    cli: credentialsCliName,
+    commands: [refuse],
+    causes: credentialCauses,
+    installedAddons: [],
+  });
+}
+
+export function buildTrustAnchorRun(
+  argv: readonly string[],
+  build: () => TrustAnchorBuildResult,
+  host: HostSeam = buildHostSeam(),
+): ResolvedBuildRun {
+  if (isDiscoveryInvocation(argv)) {
+    const discovery = buildDiscoveryCli(host);
+    return {
+      contract: discovery.contract,
+      setup: discovery.setup,
+      argv,
+    };
+  }
+  const built = build();
+  if (!built.ok) {
+    return {
+      contract: unconfiguredRefusalContract(built.reason),
+      setup: undefined,
+      argv: argv.includes("--json")
+        ? ["unconfigured", "--json"]
+        : ["unconfigured"],
+    };
+  }
+  return {
+    contract: built.cli.contract,
+    setup: built.cli.setup,
+    argv,
+  };
+}
+
+export async function runTrustAnchorCli(
+  argv: readonly string[],
+  build: () => TrustAnchorBuildResult,
+  host: HostSeam = buildHostSeam(),
+): Promise<void> {
+  const resolved = buildTrustAnchorRun(argv, build, host);
+  await runProcess(resolved.contract, resolved.setup)(resolved.argv);
+}
+
+export async function runBuildProcess(
+  run: (argv: readonly string[]) => Promise<void>,
 ): Promise<void> {
   if (Object.keys(process.env).length > 0) {
     const argv = process.argv.includes("--json")
@@ -86,6 +255,12 @@ export async function runBuild(
     await runProcess(nonEmptyEnvironmentRefusalContract())(argv);
     return;
   }
-  const { contract, setup } = build();
-  await runProcess(contract, setup)(process.argv.slice(2));
+  await run(process.argv.slice(2));
+}
+
+export async function runBuild(build: () => CredentialsCli): Promise<void> {
+  await runBuildProcess(async (argv) => {
+    const { contract, setup } = build();
+    await runProcess(contract, setup)(argv);
+  });
 }

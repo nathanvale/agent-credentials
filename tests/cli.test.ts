@@ -25,3 +25,37 @@ test("credentials --help reports check, exec, and pending from any folder", () =
     rmSync(elsewhere, { recursive: true, force: true });
   }
 });
+
+test("credentials discovery and version flags exit 0 unconfigured while check refuses credentials.unconfigured", () => {
+  const elsewhere = testFolder("cli-unconfigured-");
+  try {
+    for (const args of [
+      ["--version"],
+      ["--discover"],
+      ["--discover-all"],
+      ["--discover-command", "credentials.check"],
+    ]) {
+      const child = Bun.spawnSync([process.execPath, "run", cli, ...args], {
+        cwd: elsewhere,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(child.exitCode).toBe(0);
+    }
+
+    const operational = Bun.spawnSync(
+      [process.execPath, "run", cli, "check", "--json"],
+      {
+        cwd: elsewhere,
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    expect(operational.exitCode).toBe(3);
+    const stdout = operational.stdout.toString();
+    expect(stdout).toContain("credentials.unconfigured");
+    expect(stdout).toContain("DOMAIN_CREDENTIALS_POLICY_INVALID");
+  } finally {
+    rmSync(elsewhere, { recursive: true, force: true });
+  }
+});
