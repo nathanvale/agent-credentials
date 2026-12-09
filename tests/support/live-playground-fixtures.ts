@@ -103,6 +103,14 @@ export function readPlaygroundToken(userHome: string): string {
   return token;
 }
 
+export function normalizeSignalCode(
+  signalCode: string | number | null | undefined,
+): string | null {
+  return signalCode === undefined || signalCode === null
+    ? null
+    : String(signalCode);
+}
+
 export function runPlaygroundOp(
   args: readonly string[],
   userHome: string,
@@ -132,8 +140,7 @@ export function runPlaygroundOp(
   }
   return {
     exitCode: result.exitCode,
-    signalCode:
-      result.signalCode === undefined ? null : String(result.signalCode),
+    signalCode: normalizeSignalCode(result.signalCode),
     stdout: result.stdout.toString(),
     stderr: result.stderr.toString(),
   };

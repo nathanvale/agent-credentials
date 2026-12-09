@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { normalizeSignalCode } from "../support/live-playground-fixtures.ts";
 import {
   type RateLimitRequestCount,
   runWithServiceAccountRateLimitCheck,
@@ -467,4 +468,15 @@ describe("spec check 1: Service-account rate limit check before live Playground 
       expect(JSON.stringify([result, seam.lines])).not.toContain(fixtureToken);
     },
   );
+});
+
+describe("signal code of a finished op process", () => {
+  test.each([
+    ["null as null", null, null],
+    ["undefined as null", undefined, null],
+    ["the signal name SIGKILL as the text SIGKILL", "SIGKILL", "SIGKILL"],
+    ["the signal number 9 as the text 9", 9, "9"],
+  ] as const)("normalizeSignalCode reads %s", (_name, signalCode, expected) => {
+    expect(normalizeSignalCode(signalCode)).toBe(expected);
+  });
 });
