@@ -147,6 +147,7 @@ const sshHostPattern = /^[A-Za-z0-9._:-]{1,253}$/;
 const sshUserPattern = /^[A-Za-z_][A-Za-z0-9._-]{0,63}$/;
 const base64Pattern = /^[A-Za-z0-9+/]+={0,2}$/;
 const ed25519KeyType = "ssh-ed25519";
+const ed25519KeyTypeBytes = Buffer.from(ed25519KeyType, "ascii");
 const ed25519PublicKeyBlobLength = 51;
 const ed25519RawPublicKeyLength = 32;
 
@@ -246,9 +247,9 @@ export function readSshHostKey(raw: unknown): SshHostKey | undefined {
   )
     return undefined;
   const typeLength = decoded.readUInt32BE(0);
-  if (typeLength !== ed25519KeyType.length) return undefined;
-  const typeText = decoded.subarray(4, 4 + typeLength).toString("ascii");
-  if (typeText !== ed25519KeyType) return undefined;
+  if (typeLength !== ed25519KeyTypeBytes.length) return undefined;
+  if (!decoded.subarray(4, 4 + typeLength).equals(ed25519KeyTypeBytes))
+    return undefined;
   const keyLengthOffset = 4 + typeLength;
   const keyLength = decoded.readUInt32BE(keyLengthOffset);
   if (keyLength !== ed25519RawPublicKeyLength) return undefined;

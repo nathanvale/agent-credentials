@@ -1,9 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { randomBytes, verify } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   readSshHost,
+  readSshHostKey,
   readSshHostService,
   readSshUser,
   requireAbsolutePath,
@@ -289,6 +296,109 @@ describe("credentials ssh signing socket and argv hardening", () => {
         );
         expect(Array.from(nonZeroFlagsReply)).toEqual([5]);
         expect(socket.stats().signRejected).toBe(2);
+        expect(socket.stats().signCount).toBe(0);
+      } finally {
+        conn.destroy();
+      }
+    } finally {
+      await socket.close();
+    }
+  });
+
+  test("readSshHostKey rejects non-ASCII high-bit Ed25519 key type bytes", () => {
+    const hostPair = generateEd25519Pair();
+    const corrupted = Buffer.from(hostPair.publicKeyBlob);
+    corrupted[4] = 0xf3;
+    expect(
+      readSshHostKey(`ssh-ed25519 ${corrupted.toString("base64")}`),
+    ).toBeUndefined();
+  });
+
+  test("startSshSigningSocket rejects pre-aborted signal and newline socketRoot without leaking folders", async () => {
+    const client = generateEd25519Pair();
+    const goodHost = generateEd25519Pair();
+    const endpoint = requireSshEndpoint("127.0.0.1", 2222, "agent");
+
+    const abortedRoot = makeTrackedFolder("ssh-aborted-");
+    const abortController = new AbortController();
+    abortController.abort();
+    const abortedError = await startSshSigningSocket({
+      privateKey: client.privateKey,
+      publicKeyBlob: client.publicKeyBlob,
+      ...endpoint,
+      hostKey: goodHost.hostKey,
+      socketRoot: abortedRoot,
+      signal: abortController.signal,
+    }).catch((error: unknown) => error);
+    expect(abortedError instanceof Error ? abortedError.message : "").toBe(
+      "Signing socket startup was aborted.",
+    );
+    expect(readdirSync(abortedRoot)).toEqual([]);
+
+    const newlineRoot = join(makeTrackedFolder("ssh-newline-"), "line1\nline2");
+    mkdirSync(newlineRoot, { recursive: true, mode: 0o700 });
+    const newlineError = await startSshSigningSocket({
+      privateKey: client.privateKey,
+      publicKeyBlob: client.publicKeyBlob,
+      ...endpoint,
+      hostKey: goodHost.hostKey,
+      socketRoot: newlineRoot,
+    }).catch((error: unknown) => error);
+    expect(newlineError instanceof Error ? newlineError.message : "").toBe(
+      "Invalid absolute path for socketPath.",
+    );
+    expect(readdirSync(newlineRoot)).toEqual([]);
+  });
+
+  test("signing socket stops draining buffered frames after backpressure destroys socket without consuming sign cap", async () => {
+    const client = generateEd25519Pair();
+    const goodHost = generateEd25519Pair();
+    const endpoint = requireSshEndpoint("127.0.0.1", 2222, "agent");
+    const socket = await startSshSigningSocket({
+      privateKey: client.privateKey,
+      publicKeyBlob: client.publicKeyBlob,
+      ...endpoint,
+      hostKey: goodHost.hostKey,
+    });
+
+    try {
+      const conn = await connectUnixSocket(socket.socketPath.value);
+      try {
+        const sessionId = randomBytes(32);
+        const bindReply = await sendAgentFrame(
+          conn,
+          buildSessionBindFrame(
+            goodHost.publicKeyBlob,
+            goodHost.privateKey,
+            sessionId,
+          ),
+        );
+        expect(Array.from(bindReply)).toEqual([6]);
+
+        const identitiesFrame = frameAgentPayload(Buffer.from([11]));
+        const signFrame = buildUserauthSignFrame(
+          client.publicKeyBlob,
+          sessionId,
+          "agent",
+        );
+        const floodChunk = Buffer.concat([
+          ...Array.from({ length: 15_000 }, () => identitiesFrame),
+          signFrame,
+        ]);
+
+        const closed = new Promise<void>((resolve) => {
+          conn.once("close", () => {
+            resolve();
+          });
+        });
+        conn.pause();
+        conn.once("readable", () => {
+          conn.resume();
+        });
+        conn.write(floodChunk);
+        await closed;
+
+        expect(socket.stats().boundOk).toBe(1);
         expect(socket.stats().signCount).toBe(0);
       } finally {
         conn.destroy();

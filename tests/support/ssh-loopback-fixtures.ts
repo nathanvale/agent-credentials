@@ -205,15 +205,27 @@ async function drainStreamQuietly(reader: ByteStreamReader): Promise<void> {
   }
 }
 
+const sshdReadyTimeoutMilliseconds = 10_000;
+
 async function waitForSshdListening(
   stream: ReadableStream<Uint8Array>,
 ): Promise<void> {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let output = "";
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timeoutHandle = setTimeout(() => {
+      reject(
+        new Error(
+          `sshd did not start listening within ${String(sshdReadyTimeoutMilliseconds)}ms: ${output}`,
+        ),
+      );
+    }, sshdReadyTimeoutMilliseconds);
+  });
   try {
     for (;;) {
-      const chunk = await reader.read();
+      const chunk = await Promise.race([reader.read(), timeoutPromise]);
       if (chunk.done) {
         throw new Error(`sshd exited before listening: ${output}`);
       }
@@ -224,8 +236,13 @@ async function waitForSshdListening(
       }
     }
   } catch (error) {
+    await reader.cancel().catch(() => {});
     reader.releaseLock();
     throw error;
+  } finally {
+    if (timeoutHandle !== undefined) {
+      clearTimeout(timeoutHandle);
+    }
   }
 }
 
@@ -285,7 +302,13 @@ export async function startLoopbackSshd(options: {
     stdout: "ignore",
     stderr: "pipe",
   });
-  await waitForSshdListening(child.stderr);
+  try {
+    await waitForSshdListening(child.stderr);
+  } catch (error) {
+    child.kill("SIGKILL");
+    await child.exited;
+    throw error;
+  }
   return { hostKeyOpenSsh, pid: child.pid };
 }
 

@@ -120,7 +120,7 @@ function drainConnectionFrames(
   options: SshSigningSocketOptions,
   pinnedHostKeyObject: KeyObject,
 ): void {
-  while (connection.buffer.length >= 4) {
+  while (!socket.destroyed && connection.buffer.length >= 4) {
     const frameLength = connection.buffer.readUInt32BE(0);
     if (frameLength === 0 || frameLength > maxFrameBytes) {
       socket.destroy();
@@ -137,6 +137,7 @@ function drainConnectionFrames(
       pinnedHostKeyObject,
     });
     writeReply(socket, reply);
+    if (socket.destroyed) return;
   }
 }
 
@@ -209,9 +210,34 @@ function listenServer(server: Server, socketPath: string): Promise<void> {
   });
 }
 
+function validateSigningSocketPaths(
+  rawSocketPath: string,
+  rawKnownHostsPath: string,
+): {
+  readonly socketPath: AbsolutePath;
+  readonly knownHostsPath: AbsolutePath;
+} {
+  if (
+    Buffer.byteLength(rawSocketPath, "utf8") + unixSocketHeaderBytes >=
+    unixSocketSunLenLimit
+  ) {
+    throw new Error("Signing socket path exceeds Unix socket length bound.");
+  }
+  if (rawKnownHostsPath.includes('"')) {
+    throw new Error("Signing socket knownHostsPath must not contain quotes.");
+  }
+  return {
+    socketPath: requireAbsolutePath(rawSocketPath, "socketPath"),
+    knownHostsPath: requireAbsolutePath(rawKnownHostsPath, "knownHostsPath"),
+  };
+}
+
 export async function startSshSigningSocket(
   options: SshSigningSocketOptions,
 ): Promise<SshSigningSocket> {
+  if (options.signal?.aborted) {
+    throw new Error("Signing socket startup was aborted.");
+  }
   const pinnedHostKeyObject = readSshHostPublicKey(
     options.hostKey.publicKeyBlob,
   );
@@ -224,13 +250,6 @@ export async function startSshSigningSocket(
   chmodSync(directory, 0o700);
   const rawSocketPath = join(directory, "s");
   const rawKnownHostsPath = join(directory, "kh");
-  if (
-    Buffer.byteLength(rawSocketPath, "utf8") + unixSocketHeaderBytes >=
-    unixSocketSunLenLimit
-  ) {
-    rmSync(directory, { recursive: true, force: true });
-    throw new Error("Signing socket path exceeds Unix socket length bound.");
-  }
 
   const state: SocketMutableState = {
     lifecycle: "starting",
@@ -260,15 +279,24 @@ export async function startSshSigningSocket(
     rmSync(directory, { recursive: true, force: true });
   };
 
+  let socketPath: AbsolutePath;
+  let knownHostsPath: AbsolutePath;
   try {
-    writeFileSync(
+    ({ socketPath, knownHostsPath } = validateSigningSocketPaths(
+      rawSocketPath,
       rawKnownHostsPath,
+    ));
+    writeFileSync(
+      knownHostsPath.value,
       formatSshHostKey(options.host, options.port, options.hostKey),
       { mode: 0o600 },
     );
-    chmodSync(rawKnownHostsPath, 0o600);
-    await listenServer(server, rawSocketPath);
-    chmodSync(rawSocketPath, options.socketMode ?? 0o600);
+    chmodSync(knownHostsPath.value, 0o600);
+    await listenServer(server, socketPath.value);
+    chmodSync(socketPath.value, options.socketMode ?? 0o600);
+    if (options.signal?.aborted) {
+      throw new Error("Signing socket startup was aborted.");
+    }
   } catch (error) {
     cleanupSync();
     throw error;
@@ -283,11 +311,7 @@ export async function startSshSigningSocket(
     cleanupSync();
   };
   if (options.signal !== undefined) {
-    if (options.signal.aborted) {
-      cleanupSync();
-    } else {
-      options.signal.addEventListener("abort", onAbort, { once: true });
-    }
+    options.signal.addEventListener("abort", onAbort, { once: true });
   }
 
   const close = async (): Promise<void> => {
@@ -310,8 +334,8 @@ export async function startSshSigningSocket(
   };
 
   return {
-    socketPath: requireAbsolutePath(rawSocketPath, "socketPath"),
-    knownHostsPath: requireAbsolutePath(rawKnownHostsPath, "knownHostsPath"),
+    socketPath,
+    knownHostsPath,
     stats: () => ({
       signCount: state.signCount,
       signRejected: state.signRejected,

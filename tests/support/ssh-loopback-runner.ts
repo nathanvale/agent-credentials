@@ -60,17 +60,21 @@ function readRuleRecords(raw: unknown): Record<string, unknown>[] {
   const ruleList: Record<string, unknown>[] = [];
   for (const item of raw) {
     const entry = readRecordMap(item);
-    if (entry !== undefined) ruleList.push(Object.fromEntries(entry));
+    if (entry === undefined) throw new Error("Invalid sshRules entry.");
+    ruleList.push(Object.fromEntries(entry));
   }
   return ruleList;
 }
 
 function readStringMap(raw: unknown): Record<string, string> {
   const map = readRecordMap(raw);
+  if (map === undefined) throw new Error("Invalid secrets field.");
   const result: Record<string, string> = {};
-  if (map === undefined) return result;
   for (const [key, value] of map) {
-    if (typeof value === "string") result[key] = value;
+    if (typeof value !== "string") {
+      throw new Error(`Invalid secret value for key: ${key}`);
+    }
+    result[key] = value;
   }
   return result;
 }
@@ -79,9 +83,16 @@ function readStringList(raw: unknown): string[] {
   if (!Array.isArray(raw)) throw new Error("Invalid argv field.");
   const list: string[] = [];
   for (const item of raw) {
-    if (typeof item === "string") list.push(item);
+    if (typeof item !== "string") throw new Error("Invalid argv entry.");
+    list.push(item);
   }
   return list;
+}
+
+function readRunnerMode(raw: unknown): "process" | "release-cli" {
+  if (raw === undefined || raw === "process") return "process";
+  if (raw === "release-cli") return "release-cli";
+  throw new Error("Invalid runner mode.");
 }
 
 function requireStringField(
@@ -113,10 +124,7 @@ function parseRunnerPayload(configPath: string) {
     throw new Error("Invalid runner payload.");
   }
   return {
-    mode:
-      config.get("mode") === "release-cli"
-        ? ("release-cli" as const)
-        : ("process" as const),
+    mode: readRunnerMode(config.get("mode")),
     rootDir: requireStringField(fields, "rootDir"),
     workingFolder: requireStringField(fields, "workingFolder"),
     callerFolder: requireStringField(fields, "callerFolder"),

@@ -202,7 +202,8 @@ export function buildSshCommand(
         guidance: pendingHandoff(
           "The SSH command timed out or did not confirm termination.",
         ),
-        repairAction: "none",
+        repairAction:
+          "repair-custody: run credentials pending to inspect the timed-out SSH run and confirm its remote outcome before retrying.",
         independentObservable: `${sshCommandName}:timed-out`,
       }),
       station(credentialCauses, {

@@ -85,6 +85,9 @@ export function buildSshCommandArgv(
   remoteArgs: readonly string[],
 ): readonly string[] {
   const nullDevice = join("/", "dev", "null");
+  const knownHostsOption = /\s/.test(knownHostsPath.value)
+    ? `UserKnownHostsFile="${knownHostsPath.value}"`
+    : `UserKnownHostsFile=${knownHostsPath.value}`;
   return [
     "-F",
     nullDevice,
@@ -114,7 +117,7 @@ export function buildSshCommandArgv(
     "-o",
     `GlobalKnownHostsFile=${nullDevice}`,
     "-o",
-    `UserKnownHostsFile=${knownHostsPath.value}`,
+    knownHostsOption,
     "-p",
     String(rule.port.value),
     "--",
