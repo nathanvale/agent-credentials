@@ -210,6 +210,10 @@ describe("spec 4 ticket 3: Linux broker harness and systemd unit template", () =
     expect(content).toContain("sudo -l -U agent");
     expect(content).toContain("exit 130");
     expect(content).toContain("exit 143");
+    expect(content).toContain('[ ! -L "$existing_path" ]');
+    expect(content).toContain("verify-agent-caps");
+    expect(content).toContain("verify-broker-caps");
+    expect(content).toContain("verify-hang-signal");
     expect(content).toContain(
       "--no-compile-autoload-bunfig --no-compile-autoload-dotenv",
     );
@@ -217,6 +221,8 @@ describe("spec 4 ticket 3: Linux broker harness and systemd unit template", () =
     expect(helperContent).toContain("policy.json");
     expect(helperContent).toContain("broker-manifest.json");
     expect(helperContent).toContain("broker.log");
+    expect(helperContent).toContain("hang-signal.json");
+    expect(helperContent).toContain("(1 << 5) | (1 << 6) | (1 << 7)");
 
     expect(combined).not.toContain("setfacl");
     expect(combined).not.toContain("pkill");

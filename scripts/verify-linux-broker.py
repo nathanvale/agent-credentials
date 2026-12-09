@@ -123,9 +123,22 @@ with open({var_dir + "/runner-proof/probe.json"!r}, "w", encoding="utf-8") as ha
 """
 
     hang_src = f"""#!/usr/bin/python3
+import json
 import os
+import signal
 import time
 
+
+def on_sigterm(_signum, _frame):
+    payload = {{"signal": "SIGTERM", "pid": os.getpid(), "pgid": os.getpgrp()}}
+    with open({var_dir + "/runner-proof/hang-signal.json"!r}, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle)
+        handle.flush()
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+signal.signal(signal.SIGTERM, on_sigterm)
 with open({var_dir + "/runner-proof/hang.pid"!r}, "w", encoding="utf-8") as handle:
     handle.write(str(os.getpid()))
     handle.flush()
@@ -315,6 +328,56 @@ def cmd_verify_agent_attacks(args: list[str]) -> None:
     )
 
 
+def read_proc_status(path: str) -> dict[str, str]:
+    status: dict[str, str] = {}
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            if ":" in line:
+                key, value = line.split(":", 1)
+                status[key.strip()] = value.strip()
+    return status
+
+
+def cmd_verify_agent_caps(_args: list[str]) -> None:
+    status = read_proc_status("/proc/self/status")
+    for cap in CAP_KEYS:
+        val = status.get(cap)
+        assert val == ZERO_CAP, f"agent expected {cap}={ZERO_CAP}, got {val}"
+
+
+def cmd_verify_broker_caps(args: list[str]) -> None:
+    broker_pid = int(args[0])
+    status = read_proc_status(f"/proc/{broker_pid}/status")
+    for cap in ("CapAmb", "CapInh"):
+        val = status.get(cap)
+        assert val == ZERO_CAP, f"broker expected {cap}={ZERO_CAP}, got {val}"
+    required_mask = (1 << 5) | (1 << 6) | (1 << 7)
+    for cap in ("CapPrm", "CapEff"):
+        raw = status.get(cap, "")
+        assert raw, f"broker missing {cap} in /proc/{broker_pid}/status"
+        bits = int(raw, 16)
+        assert (bits & required_mask) == required_mask, (
+            f"broker {cap}={raw} missing required caps mask {required_mask:#x}"
+        )
+
+
+def cmd_verify_hang_signal(args: list[str]) -> None:
+    var_dir, hang_pid_raw = args
+    hang_pid = int(hang_pid_raw)
+    path = f"{var_dir}/runner-proof/hang-signal.json"
+    assert os.path.isfile(path), f"Expected hang-signal.json missing: {path}"
+    payload = json.load(open(path, encoding="utf-8"))
+    assert payload.get("signal") == "SIGTERM", (
+        f"Expected signal=SIGTERM, got {payload.get('signal')}"
+    )
+    assert payload.get("pid") == hang_pid, (
+        f"Expected pid={hang_pid}, got {payload.get('pid')}"
+    )
+    assert payload.get("pgid") == hang_pid, (
+        f"Expected pgid={hang_pid}, got {payload.get('pgid')}"
+    )
+
+
 def cmd_verify_no_hang_child(_args: list[str]) -> None:
     me = os.getpid()
     for path in glob.glob("/proc/[0-9]*/cmdline"):
@@ -376,8 +439,11 @@ def cmd_scan_leaks(args: list[str]) -> None:
 
 COMMANDS = {
     "write-fixtures": cmd_write_fixtures,
+    "verify-agent-caps": cmd_verify_agent_caps,
+    "verify-broker-caps": cmd_verify_broker_caps,
     "verify-proofs": cmd_verify_proofs,
     "verify-agent-attacks": cmd_verify_agent_attacks,
+    "verify-hang-signal": cmd_verify_hang_signal,
     "verify-no-hang-child": cmd_verify_no_hang_child,
     "write-nc2": cmd_write_nc2,
     "scan-leaks": cmd_scan_leaks,

@@ -103,9 +103,10 @@ run_in_container() {
   [ "$(id -u)" = "0" ] || die "Requires root" "Run container as root."
   [ -f "$PY_HELPER" ] || die "Missing helper ${PY_HELPER}" "Mount repository scripts."
 
+  local E=/etc/agent-credentials V=/var/lib/agent-credentials O=/opt/agent-credentials R=/run/agent-credentials L=/usr/local/libexec/agent-credentials
   local existing_path
-  for existing_path in /etc/agent-credentials /var/lib/agent-credentials/token /usr/local/libexec/agent-credentials; do
-    [ ! -e "$existing_path" ] || die "Refusing to overwrite existing custody path: ${existing_path}" "Run in a clean throwaway container."
+  for existing_path in "$E" "$V" "$O" "$R" "$L" /usr/local/bin/credentials; do
+    [ ! -e "$existing_path" ] && [ ! -L "$existing_path" ] || die "Refusing to overwrite existing custody path: ${existing_path}" "Run in a clean throwaway container."
   done
 
   export PATH="${PATH}:/usr/local/sbin:/usr/sbin:/sbin"
@@ -153,9 +154,8 @@ run_in_container() {
       die "agent has sudo privileges or unexpected sudo -l output: ${sudo_out}" "Remove agent from sudoers."
     fi
   fi
-  [ "$(as_agent awk '/^CapEff:/{print $2}' /proc/self/status)" = "$Z" ] || die "agent CapEff non-zero" "Drop caps."
+  as_agent python3 "$PY_HELPER" verify-agent-caps || die "agent capability sets non-zero" "Drop all capabilities on agent."
 
-  local E=/etc/agent-credentials V=/var/lib/agent-credentials O=/opt/agent-credentials R=/run/agent-credentials L=/usr/local/libexec/agent-credentials
   WORK_TMP="$(mktemp -d /tmp/verify-linux-broker.XXXXXX)"
   mkdir -p "${WORK_TMP}/repo"
   [ -d /src/src ] || die "No /src" "Mount /src:ro."
@@ -197,7 +197,7 @@ run_in_container() {
   [ -S "${R}/broker.sock" ] || die "broker.sock timeout." "Check broker.log."
   [ "$(awk '/^Uid:/{print $2}' "/proc/${BROKER_PID}/status")" = "2001" ] || die "Broker UID mismatch" "Check setpriv launch."
   [ "$(awk '/^NoNewPrivs:/{print $2}' "/proc/${BROKER_PID}/status")" = "1" ] || die "Broker NoNewPrivs not 1" "Launch broker with --no-new-privs."
-  [ "$(awk '/^CapAmb:/{print $2}' "/proc/${BROKER_PID}/status")" = "$Z" ] && [ "$(awk '/^CapInh:/{print $2}' "/proc/${BROKER_PID}/status")" = "$Z" ] || die "Broker caps non-zero" "Check hardenLinuxBrokerProcess()."
+  python3 "$PY_HELPER" verify-broker-caps "$BROKER_PID" || die "Broker capability check failed" "Check hardenLinuxBrokerProcess() and setpriv launch."
 
   log "Proof 1 & 2: agent check + exec probe-rule"
   run_cred check --json >"${WORK_TMP}/c.out" 2>"${WORK_TMP}/c.err"
@@ -209,7 +209,7 @@ run_in_container() {
   as_agent python3 "$PY_HELPER" verify-agent-attacks "$BROKER_PID" "$E" "$V"
 
   log "Proof 4: hanging child timeout"
-  rm -f "${V}/runner-proof/hang.pid"
+  rm -f "${V}/runner-proof/hang.pid" "${V}/runner-proof/hang-signal.json"
   local t0 t1 hrc=0; t0="$(date +%s)"; set +e
   run_cred exec --label hang-rule --program "${O}/bin/hang-child" --json >"${WORK_TMP}/h.out" 2>"${WORK_TMP}/h.err"; hrc=$?; set -e
   t1="$(date +%s)"
@@ -219,6 +219,7 @@ run_in_container() {
   hang_pid="$(cat "${V}/runner-proof/hang.pid")"
   wait_gone "$hang_pid" 30
   ! kill -0 "$hang_pid" 2>/dev/null || die "hang-child still alive (pid=${hang_pid})" "Check process-group kill."
+  python3 "$PY_HELPER" verify-hang-signal "$V" "$hang_pid"
   python3 "$PY_HELPER" verify-no-hang-child
   run_cred pending --json >/dev/null; run_cred check --json >/dev/null
 
