@@ -1,5 +1,5 @@
 import { chmodSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { buildLaunchShim } from "../../src/builds/launch-shim.ts";
 import { readAbsolutePath } from "../../src/shared/secret-references.ts";
 
@@ -8,11 +8,11 @@ const repoRoot = join(import.meta.dir, "../..");
 type LiveTrustAnchorPaths = {
   readonly trustAnchorPath: string;
   readonly defaultCanaryPath: string;
-  readonly defaultNegativeControlAnchorPath: string;
+  readonly defaultNegativeControlTrustAnchorPath: string;
   readonly launchShimPath: string;
   readonly compiledBinaryPath: string;
   readonly legacyShimPath: string;
-  readonly defaultNegativeControlPolicyPath: string;
+  readonly defaultNegativeControlCredentialPolicyPath: string;
 };
 
 export function liveTrustAnchorPaths(userHome: string): LiveTrustAnchorPaths {
@@ -20,7 +20,7 @@ export function liveTrustAnchorPaths(userHome: string): LiveTrustAnchorPaths {
   return {
     trustAnchorPath: join(trustAnchorFolder, "trust-anchor.json"),
     defaultCanaryPath: join(trustAnchorFolder, "canary.txt"),
-    defaultNegativeControlAnchorPath: join(
+    defaultNegativeControlTrustAnchorPath: join(
       trustAnchorFolder,
       "nc-user-policy-anchor.json",
     ),
@@ -34,7 +34,7 @@ export function liveTrustAnchorPaths(userHome: string): LiveTrustAnchorPaths {
       "credentials-bin",
     ),
     legacyShimPath: join(userHome, ".local", "bin", "credentials"),
-    defaultNegativeControlPolicyPath: join(
+    defaultNegativeControlCredentialPolicyPath: join(
       userHome,
       ".config",
       "agent-credentials",
@@ -104,8 +104,14 @@ export function isPathInsideUserConfig(
   filePath: string,
   userHome: string,
 ): boolean {
-  const configPrefix = `${join(userHome, ".config")}/`;
-  return filePath.startsWith(configPrefix);
+  const configRoot = resolve(join(userHome, ".config"));
+  const resolvedTarget = resolve(filePath);
+  const relativePath = relative(configRoot, resolvedTarget);
+  return (
+    relativePath.length > 0 &&
+    !relativePath.startsWith("..") &&
+    !isAbsolute(relativePath)
+  );
 }
 
 export function captureErrorCode(action: () => void): string | undefined {
