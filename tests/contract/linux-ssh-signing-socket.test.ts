@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -78,8 +79,27 @@ describe("spec 5 check 5: Linux three-UID Signing socket harness", () => {
       .map((filePath) => readFileSync(filePath, "utf8"))
       .join("\n");
 
-    expect(combined).not.toContain(userInfo().username);
-    expect(combined).not.toContain(userInfo().homedir);
+    const documentedAccounts = ["cred-runner", "cred-broker", "agent", "root"];
+    const hostedCheckAccount = {
+      username: "runner",
+      homedir: join("/", "home", "runner"),
+    };
+    for (const { username, homedir } of [userInfo(), hostedCheckAccount]) {
+      const personalNames = [username].filter(
+        (name) => !documentedAccounts.some((account) => account.includes(name)),
+      );
+      for (const personalName of personalNames) {
+        expect(combined).not.toContain(personalName);
+      }
+      expect(combined).not.toContain(homedir);
+      expect(combined).not.toContain(join("/", "Users", username));
+      expect(combined).not.toMatch(
+        new RegExp(
+          `${RegExp.escape(join("/", "home", username))}(?![A-Za-z0-9._-])`,
+          "u",
+        ),
+      );
+    }
     expect(combined).not.toMatch(/\/Users\/|\/home\/(?!cred-runner)/u);
     expect(combined).not.toContain("op://");
     expect(combined).not.toMatch(
@@ -219,6 +239,52 @@ describe("spec 5 check 5: Linux three-UID Signing socket harness", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("the helper refuses an extra or missing positional argument in every mode with a Repair and starts nothing", () => {
+    const root = testFolder("linux-ssh-arity-");
+    try {
+      const privateKeyFile = join(root, "client-key");
+      const hostKeyFile = join(root, "host-key.pub");
+      const stateFolder = join(root, "state");
+      mkdirSync(stateFolder, { mode: 0o700 });
+      writeFileSync(privateKeyFile, generateEd25519Pair().privateKeyPem, {
+        mode: 0o600,
+      });
+      writeFileSync(hostKeyFile, `${generateEd25519Pair().publicKeyOpenSsh}\n`);
+      const serveArgs = [
+        "serve",
+        stateFolder,
+        root,
+        privateKeyFile,
+        hostKeyFile,
+        "2222",
+        "cred-runner",
+        String(process.getgid?.() ?? 0),
+      ];
+
+      for (const args of [
+        ["connect", join(root, "absent"), "extra"],
+        ["connect"],
+        ["leak-needles", privateKeyFile, "extra"],
+        ["leak-needles"],
+        [...serveArgs, "extra"],
+        serveArgs.slice(0, -1),
+      ]) {
+        const refused = spawnSync(process.execPath, [helperPath, ...args], {
+          cwd: repositoryRoot,
+          encoding: "utf8",
+          timeout: 15_000,
+        });
+        expect(refused.status).toBe(1);
+        expect(refused.stdout).toBe("");
+        expect(refused.stderr).toContain("Usage:");
+        expect(refused.stderr).toContain("Repair:");
+      }
+      expect(readdirSync(stateFolder)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 120_000);
 
   test("the helper serves a group-owned Signing socket, answers a connect probe, and on SIGTERM removes its folder and exits 0 by itself", async () => {
     const root = testFolder("linux-ssh-helper-");

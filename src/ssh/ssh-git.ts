@@ -21,8 +21,11 @@ type SshEndpoint = Pick<SshAccessRule, "host" | "port" | "user">;
 type GitOptions = {
   readonly probe: boolean;
   readonly sendEnvGitProtocol: boolean;
+  readonly portChecked: boolean;
   readonly addressFamily: SshAddressFamily | undefined;
 };
+
+type GitOnceOption = "probe" | "sendEnvGitProtocol";
 
 type GitOptionStep =
   | {
@@ -34,6 +37,7 @@ type GitOptionStep =
   | { readonly kind: "refused"; readonly message: string };
 
 const sendEnvGitProtocolOption = "SendEnv=GIT_PROTOCOL";
+const sendEnvOptionShown = `-o ${sendEnvGitProtocolOption}`;
 const gitProtocolVariable = "GIT_PROTOCOL";
 const gitProtocolPattern = /^version=[12]$/;
 const portPattern = /^[1-9][0-9]{0,4}$/;
@@ -55,6 +59,17 @@ function consume(count: number, options: GitOptions): GitOptionStep {
   return { kind: "consumed", count, options };
 }
 
+function consumeOnce(
+  once: GitOnceOption,
+  shown: string,
+  count: number,
+  options: GitOptions,
+): GitOptionStep {
+  return options[once]
+    ? refuse(`The --git arguments repeat ${shown}.`)
+    : consume(count, { ...options, [once]: true });
+}
+
 function readAddressFamily(
   token: SshAddressFamily,
   options: GitOptions,
@@ -70,6 +85,7 @@ function readPortOption(
   options: GitOptions,
   rule: SshEndpoint,
 ): GitOptionStep {
+  if (options.portChecked) return refuse("The --git arguments repeat -p.");
   if (
     raw === undefined ||
     !portPattern.test(raw) ||
@@ -79,7 +95,7 @@ function readPortOption(
       "The --git port does not match the SSH access rule's pinned port.",
     );
   }
-  return consume(count, options);
+  return consume(count, { ...options, portChecked: true });
 }
 
 function readGitOption(
@@ -90,15 +106,15 @@ function readGitOption(
 ): GitOptionStep {
   const token = tokens[index];
   if (token === undefined || !token.startsWith("-")) return { kind: "target" };
-  if (token === "-G") return consume(1, { ...options, probe: true });
+  if (token === "-G") return consumeOnce("probe", "-G", 1, options);
   if (token === "-4" || token === "-6") {
     return readAddressFamily(token, options);
   }
   if (token === `-o${sendEnvGitProtocolOption}`) {
-    return consume(1, { ...options, sendEnvGitProtocol: true });
+    return consumeOnce("sendEnvGitProtocol", sendEnvOptionShown, 1, options);
   }
   if (token === "-o" && tokens[index + 1] === sendEnvGitProtocolOption) {
-    return consume(2, { ...options, sendEnvGitProtocol: true });
+    return consumeOnce("sendEnvGitProtocol", sendEnvOptionShown, 2, options);
   }
   if (token === "-p")
     return readPortOption(tokens[index + 1], 2, options, rule);
@@ -164,6 +180,7 @@ function readGitInvocation(
   let options: GitOptions = {
     probe: false,
     sendEnvGitProtocol: false,
+    portChecked: false,
     addressFamily: undefined,
   };
   let index = 0;

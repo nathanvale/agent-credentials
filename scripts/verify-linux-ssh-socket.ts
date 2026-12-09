@@ -20,6 +20,23 @@ function fail(cause: string): never {
   );
 }
 
+function checkArgumentCount(
+  mode: string,
+  args: readonly string[],
+  expected: number,
+): void {
+  if (args.length !== expected) {
+    fail(
+      `The ${mode} mode takes exactly ${String(expected)} positional arguments and got ${String(args.length)}. ${usage}`,
+    );
+  }
+}
+
+function readOnlyArgument(mode: string, args: readonly string[]): string {
+  checkArgumentCount(mode, args, 1);
+  return args[0] ?? fail(usage);
+}
+
 function writeAtomic(target: string, content: string): void {
   const staged = `${target}.tmp`;
   writeFileSync(staged, content, { mode: 0o644 });
@@ -41,6 +58,7 @@ function readPinnedHostKey(hostKeyFile: string) {
 }
 
 async function serve(args: readonly string[]): Promise<void> {
+  checkArgumentCount("serve", args, 7);
   const [stateFolder, socketRoot, privateKeyFile, hostKeyFile] = args;
   if (
     stateFolder === undefined ||
@@ -165,11 +183,13 @@ if (import.meta.main) {
       await serve(rest);
       break;
     case "connect":
-      process.stdout.write(`${await connectProbe(rest[0] ?? fail(usage))}\n`);
+      process.stdout.write(
+        `${await connectProbe(readOnlyArgument("connect", rest))}\n`,
+      );
       break;
     case "leak-needles": {
       const needles = readLeakNeedles(
-        readFileSync(rest[0] ?? fail(usage), "utf8"),
+        readFileSync(readOnlyArgument("leak-needles", rest), "utf8"),
       );
       process.stdout.write(`${needles.seedHex}\n${needles.keyLine}\n`);
       break;
