@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -153,8 +154,9 @@ describe("credentials ssh loopback sshd", () => {
       };
       const socketParentDir = dirname(rootDir);
       const beforeDirs = new Set(listSigningSocketDirs(socketParentDir));
+      const happyConfigPath = join(rootDir, "happy-run.json");
       const happy = runSshFixtureSubprocess({
-        configPath: join(rootDir, "happy-run.json"),
+        configPath: happyConfigPath,
         cwd: callerDir,
         fixture: {
           rootDir,
@@ -170,6 +172,9 @@ describe("credentials ssh loopback sshd", () => {
         (entry) => !beforeDirs.has(entry),
       );
 
+      expect(readFileSync(happyConfigPath, "utf8")).not.toContain(
+        "BEGIN PRIVATE KEY",
+      );
       expect(happy.exitCode).toBe(0);
       expect(happy.stdout).toBe("GATE_OK mini-check ac-43\n");
       expect(happy.stderr).toBe("");

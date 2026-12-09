@@ -1,4 +1,3 @@
-import { accessSync, constants, statSync } from "node:fs";
 import type {
   ProgramsCapability,
   StateCapability,
@@ -19,6 +18,7 @@ import {
 import {
   type BuildSettings,
   buildChildEnvironment,
+  checkLaunchTarget,
   checkProgramResult,
 } from "../shared/host-seam.ts";
 import { readSecretLabel } from "../shared/secret-references.ts";
@@ -33,21 +33,6 @@ type ReadFailure =
   | { readonly kind: "missing" }
   | { readonly kind: "unavailable" }
   | { readonly kind: "launch-unavailable" };
-
-function canLaunchTarget(
-  executablePath: string,
-  workingFolderPath: string,
-): boolean {
-  try {
-    if (!statSync(executablePath).isFile()) return false;
-    accessSync(executablePath, constants.X_OK);
-    if (!statSync(workingFolderPath).isDirectory()) return false;
-    accessSync(workingFolderPath, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 type PreparedExec =
   | {
@@ -250,7 +235,7 @@ export async function runExecRule(
     async (transaction, published) => {
       runState.operationId = published.operationId;
       if (
-        !canLaunchTarget(
+        !checkLaunchTarget(
           prepared.rule.program.value,
           prepared.rule.workingFolder.value,
         )

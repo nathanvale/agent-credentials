@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import {
   boundary,
@@ -52,6 +59,67 @@ function makeTrackedFolder(prefix: string): string {
   const dir = testFolder(prefix);
   cleanupDirs.push(dir);
   return dir;
+}
+
+function makeBaseSshRule(hostKey: string, cwd: string) {
+  return {
+    label: "mini-ssh",
+    scope: "test-vault",
+    reference: "memory://test-vault/ssh-key",
+    host: "127.0.0.1",
+    port: 2222,
+    user: "agent",
+    hostKey,
+    cwd,
+    timeoutMs: 15_000,
+  };
+}
+
+function makeSshScenario(
+  prefix: string,
+  options?: {
+    readonly policyMode?: "root-chain" | "linux-broker";
+    readonly programsAddon?: RunAddon<ProgramsCapability>;
+  },
+) {
+  const rootDir = makeTrackedFolder(prefix);
+  const workDir = join(rootDir, "work");
+  const callerDir = join(rootDir, "caller");
+  mkdirSync(workDir, { recursive: true, mode: 0o700 });
+  mkdirSync(callerDir, { recursive: true, mode: 0o700 });
+  const goodHost = generateEd25519Pair();
+  const client = generateEd25519Pair();
+  const fixture = writeSshPolicyFixture({
+    rootDir,
+    workingFolder: workDir,
+    callerFolder: callerDir,
+    sshRules: [makeBaseSshRule(goodHost.hostKey.value, workDir)],
+    secrets: { "memory://test-vault/ssh-key": client.privateKeyPem },
+    ...(options?.policyMode === undefined
+      ? {}
+      : { policyMode: options.policyMode }),
+    ...(options?.programsAddon === undefined
+      ? {}
+      : { programsAddon: options.programsAddon }),
+  });
+  return { rootDir, workDir, callerDir, fixture };
+}
+
+function expectUnavailableWithRepair(
+  ran: Awaited<ReturnType<ReturnType<typeof runInProcess>>>,
+): void {
+  expect(ran).toMatchObject({
+    kind: "envelope",
+    exitCode: 3,
+    envelope: {
+      result: {
+        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+      },
+    },
+  });
+  if (ran.kind === "envelope") {
+    expect(ran.envelope.message).toContain("Repair:");
+  }
 }
 
 function makeLaunchFailureAddon(): RunAddon<ProgramsCapability> {
@@ -121,17 +189,7 @@ describe("credentials ssh policy, broker refusal, and launch failure vs timeout"
     const goodHost = generateEd25519Pair();
     const client = generateEd25519Pair();
 
-    const baseSshRule = {
-      label: "mini-ssh",
-      scope: "test-vault",
-      reference: "memory://test-vault/ssh-key",
-      host: "127.0.0.1",
-      port: 2222,
-      user: "agent",
-      hostKey: goodHost.hostKey.value,
-      cwd: workDir,
-      timeoutMs: 15_000,
-    };
+    const baseSshRule = makeBaseSshRule(goodHost.hostKey.value, workDir);
 
     const validFixture = writeSshPolicyFixture({
       rootDir,
@@ -207,8 +265,9 @@ describe("credentials ssh policy, broker refusal, and launch failure vs timeout"
     });
     expect(tripwireFixture.readCount()).toBe(0);
 
+    const tripwireConfigPath = join(rootDir, "tripwire-run.json");
     const child = runSshFixtureSubprocess({
-      configPath: join(rootDir, "tripwire-run.json"),
+      configPath: tripwireConfigPath,
       cwd: workDir,
       fixture: {
         rootDir,
@@ -219,39 +278,18 @@ describe("credentials ssh policy, broker refusal, and launch failure vs timeout"
       },
       argv: ["ssh", "--label", "mini-ssh", "--", "mini-check", "ac-43"],
     });
+    expect(readFileSync(tripwireConfigPath, "utf8")).not.toContain(
+      "BEGIN PRIVATE KEY",
+    );
     expect(child.exitCode).toBe(3);
     expect(child.stdout).toBe("");
     expect(child.stderr).toContain("working folder");
+    expect(child.stderr).toContain("Repair:");
   });
 
   test("linux-broker policyMode refuses credentials ssh with DOMAIN_CREDENTIALS_UNAVAILABLE, zero secret reads, and no journal side effect", async () => {
-    const rootDir = makeTrackedFolder("ssh-linux-broker-");
-    const workDir = join(rootDir, "work");
-    const callerDir = join(rootDir, "caller");
-    mkdirSync(workDir, { recursive: true, mode: 0o700 });
-    mkdirSync(callerDir, { recursive: true, mode: 0o700 });
-    const goodHost = generateEd25519Pair();
-    const client = generateEd25519Pair();
-
-    const fixture = writeSshPolicyFixture({
-      rootDir,
-      workingFolder: workDir,
-      callerFolder: callerDir,
+    const { fixture } = makeSshScenario("ssh-linux-broker-", {
       policyMode: "linux-broker",
-      sshRules: [
-        {
-          label: "mini-ssh",
-          scope: "test-vault",
-          reference: "memory://test-vault/ssh-key",
-          host: "127.0.0.1",
-          port: 2222,
-          user: "agent",
-          hostKey: goodHost.hostKey.value,
-          cwd: workDir,
-          timeoutMs: 15_000,
-        },
-      ],
-      secrets: { "memory://test-vault/ssh-key": client.privateKeyPem },
     });
 
     const ran = await runInProcess(
@@ -259,45 +297,43 @@ describe("credentials ssh policy, broker refusal, and launch failure vs timeout"
       fixture.cli.setup,
     )(["ssh", "--label", "mini-ssh", "--", "mini-check"]);
 
-    expect(ran).toMatchObject({
-      kind: "envelope",
-      exitCode: 3,
-      envelope: {
-        result: { causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE" },
-      },
-    });
+    expectUnavailableWithRepair(ran);
     expect(fixture.readCount()).toBe(0);
     expect(readdirSync(fixture.stateRoot.value)).toEqual([]);
   });
 
-  test("runSshRule returns DOMAIN_CREDENTIALS_UNAVAILABLE on launch failure and credentials ssh returns DOMAIN_CREDENTIALS_TIMED_OUT on timeout", async () => {
-    const goodHost = generateEd25519Pair();
-    const client = generateEd25519Pair();
+  test("unopenable state journal refuses credentials ssh with DOMAIN_CREDENTIALS_UNAVAILABLE and zero secret reads", async () => {
+    const { fixture } = makeSshScenario("ssh-state-unopenable-");
+    rmSync(fixture.stateRoot.value, { recursive: true, force: true });
+    writeFileSync(fixture.stateRoot.value, "not-a-directory\n");
 
-    const launchRoot = makeTrackedFolder("ssh-launch-fail-");
-    const launchWork = join(launchRoot, "work");
-    const launchCaller = join(launchRoot, "caller");
-    mkdirSync(launchWork, { recursive: true, mode: 0o700 });
-    mkdirSync(launchCaller, { recursive: true, mode: 0o700 });
-    const launchFixture = writeSshPolicyFixture({
-      rootDir: launchRoot,
-      workingFolder: launchWork,
-      callerFolder: launchCaller,
-      sshRules: [
-        {
-          label: "mini-ssh",
-          scope: "test-vault",
-          reference: "memory://test-vault/ssh-key",
-          host: "127.0.0.1",
-          port: 2222,
-          user: "agent",
-          hostKey: goodHost.hostKey.value,
-          cwd: launchWork,
-          timeoutMs: 15_000,
-        },
-      ],
-      secrets: { "memory://test-vault/ssh-key": client.privateKeyPem },
-    });
+    const ran = await runInProcess(
+      fixture.cli.contract,
+      fixture.cli.setup,
+    )(["ssh", "--label", "mini-ssh", "--", "mini-check"]);
+
+    expectUnavailableWithRepair(ran);
+    expect(fixture.readCount()).toBe(0);
+  });
+
+  test("unlaunchable workingFolder refuses credentials ssh with DOMAIN_CREDENTIALS_UNAVAILABLE and zero secret reads", async () => {
+    const { workDir, fixture } = makeSshScenario("ssh-unlaunchable-cwd-");
+    chmodSync(workDir, 0o000);
+    try {
+      const ran = await runInProcess(
+        fixture.cli.contract,
+        fixture.cli.setup,
+      )(["ssh", "--label", "mini-ssh", "--", "mini-check"]);
+
+      expectUnavailableWithRepair(ran);
+      expect(fixture.readCount()).toBe(0);
+    } finally {
+      chmodSync(workDir, 0o700);
+    }
+  });
+
+  test("runSshRule returns DOMAIN_CREDENTIALS_UNAVAILABLE on launch failure and credentials ssh returns DOMAIN_CREDENTIALS_TIMED_OUT on timeout", async () => {
+    const { fixture: launchFixture } = makeSshScenario("ssh-launch-fail-");
     const launchSettings = {
       policyPath: launchFixture.policyPath,
       stateRoot: launchFixture.stateRoot,
@@ -429,32 +465,11 @@ describe("credentials ssh policy, broker refusal, and launch failure vs timeout"
     expect(launchOutcome).toEqual({
       kind: "unchanged",
       causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-      message: "The SSH program could not be launched.",
+      message:
+        "The SSH program could not be launched. Repair: verify that sshPath is executable and cwd is an accessible directory, then rerun.",
     });
 
-    const timeoutRoot = makeTrackedFolder("ssh-timeout-");
-    const timeoutWork = join(timeoutRoot, "work");
-    const timeoutCaller = join(timeoutRoot, "caller");
-    mkdirSync(timeoutWork, { recursive: true, mode: 0o700 });
-    mkdirSync(timeoutCaller, { recursive: true, mode: 0o700 });
-    const timeoutFixture = writeSshPolicyFixture({
-      rootDir: timeoutRoot,
-      workingFolder: timeoutWork,
-      callerFolder: timeoutCaller,
-      sshRules: [
-        {
-          label: "mini-ssh",
-          scope: "test-vault",
-          reference: "memory://test-vault/ssh-key",
-          host: "127.0.0.1",
-          port: 2222,
-          user: "agent",
-          hostKey: goodHost.hostKey.value,
-          cwd: timeoutWork,
-          timeoutMs: 15_000,
-        },
-      ],
-      secrets: { "memory://test-vault/ssh-key": client.privateKeyPem },
+    const { fixture: timeoutFixture } = makeSshScenario("ssh-timeout-", {
       programsAddon: makeTimeoutProgramsAddon(),
     });
 

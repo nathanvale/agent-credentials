@@ -1,3 +1,4 @@
+import { accessSync, constants, statSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import type {
@@ -50,6 +51,21 @@ export function buildChildEnvironment(
     base[delivered.variable.value] = delivered.value;
   }
   return Object.freeze(base);
+}
+
+export function checkLaunchTarget(
+  executablePath: string,
+  workingFolderPath: string,
+): boolean {
+  try {
+    if (!statSync(executablePath).isFile()) return false;
+    accessSync(executablePath, constants.X_OK);
+    if (!statSync(workingFolderPath).isDirectory()) return false;
+    accessSync(workingFolderPath, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function checkProgramResult(

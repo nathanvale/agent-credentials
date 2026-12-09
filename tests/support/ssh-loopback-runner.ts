@@ -27,17 +27,26 @@ export function runSshFixtureSubprocess(options: {
   readonly stdout: string;
   readonly stderr: string;
 } {
+  const { secrets, ...nonSecretFixture } = options.fixture;
   writeFileSync(
     options.configPath,
     JSON.stringify({
       mode: options.mode ?? "process",
-      fixture: options.fixture,
+      fixture: nonSecretFixture,
       argv: options.argv,
     }),
   );
   const child = Bun.spawnSync(
     [process.execPath, "run", sshLoopbackRunnerPath, options.configPath],
-    { cwd: options.cwd, stdout: "pipe", stderr: "pipe" },
+    {
+      cwd: options.cwd,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: {
+        ...process.env,
+        SSH_LOOPBACK_TEST_SECRETS: JSON.stringify(secrets),
+      },
+    },
   );
   return {
     exitCode: child.exitCode,
@@ -86,6 +95,16 @@ function requireStringField(
   return value;
 }
 
+function readSecretsFromEnvironment(): Record<string, string> {
+  const raw = process.env.SSH_LOOPBACK_TEST_SECRETS;
+  delete process.env.SSH_LOOPBACK_TEST_SECRETS;
+  if (raw === undefined) {
+    return {};
+  }
+  const parsed: unknown = JSON.parse(raw);
+  return readStringMap(parsed);
+}
+
 function parseRunnerPayload(configPath: string) {
   const parsed: unknown = JSON.parse(readFileSync(configPath, "utf8"));
   const config = readRecordMap(parsed);
@@ -102,7 +121,7 @@ function parseRunnerPayload(configPath: string) {
     workingFolder: requireStringField(fields, "workingFolder"),
     callerFolder: requireStringField(fields, "callerFolder"),
     sshRules: readRuleRecords(fields.get("sshRules")),
-    secrets: readStringMap(fields.get("secrets")),
+    secrets: readSecretsFromEnvironment(),
     argv: readStringList(config.get("argv")),
   };
 }
