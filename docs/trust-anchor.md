@@ -17,7 +17,7 @@ Replace `<owner>` with your macOS short username (`id -un`). Keep every **Creden
 
 Before the **Trust anchor** exists, `--help`, `--version`, and `--discover*` exit `0` without reading the **Trust anchor** or `stateRoot`. Operational commands (`check`, `exec`, `pending`) refuse through `credentials.unconfigured` (`DOMAIN_CREDENTIALS_POLICY_INVALID`, `repair-custody`) and never fall back to `~/.config/` or `XDG_CONFIG_HOME`.
 
-If you are migrating from an existing `~/.local/bin/credentials` install, complete Section 5 step 1 to drain any **Pending case** records before starting Section 1.
+If you are migrating from an existing `~/.local/bin/credentials` install, complete Section 5 step 1 to stop callers and drain any **Pending case** records before starting Section 1.
 
 ## 1. Compile the Release Build and Launch Shim
 
@@ -101,14 +101,13 @@ Fields accepted by the `local-macos` **Trust anchor**:
 Write `/private/etc/agent-credentials/trust-anchor.json` after verifying `OP_PATH` points to your signed `op` binary (`/opt/homebrew/bin/op` on Apple Silicon or `/usr/local/bin/op` on Intel Macs; Apple Silicon hosts may omit `opPath` to use the `/opt/homebrew/bin/op` default):
 
 ```sh
-OWNER="$(id -un)"
 OP_PATH="$(command -v op)"
 
 cat <<EOF | sudo tee /private/etc/agent-credentials/trust-anchor.json >/dev/null
 {
   "kind": "local-macos",
   "policyPath": "/private/etc/agent-credentials/policy.json",
-  "stateRoot": "/Users/${OWNER}/.local/state/agent-credentials",
+  "stateRoot": "${HOME}/.local/state/agent-credentials",
   "opPath": "${OP_PATH}"
 }
 EOF
@@ -120,7 +119,6 @@ sudo chmod 0644 /private/etc/agent-credentials/trust-anchor.json
 To pin the **Policy digest** as well, compute `POLICY_SHA256` and include `"policySha256"` (never leave `"policySha256"` empty, because an empty string is rejected as invalid):
 
 ```sh
-OWNER="$(id -un)"
 OP_PATH="$(command -v op)"
 POLICY_SHA256="$(sudo shasum -a 256 /private/etc/agent-credentials/policy.json | awk '{print $1}')"
 
@@ -128,7 +126,7 @@ cat <<EOF | sudo tee /private/etc/agent-credentials/trust-anchor.json >/dev/null
 {
   "kind": "local-macos",
   "policyPath": "/private/etc/agent-credentials/policy.json",
-  "stateRoot": "/Users/${OWNER}/.local/state/agent-credentials",
+  "stateRoot": "${HOME}/.local/state/agent-credentials",
   "opPath": "${OP_PATH}",
   "policySha256": "${POLICY_SHA256}"
 }
@@ -144,20 +142,23 @@ Whenever you edit `/private/etc/agent-credentials/policy.json`, recompute `POLIC
 
 Follow this order so no held **Pending case** is orphaned during cutover:
 
-1. **Drain pending cases first** using the existing binary. `pending --json` is read-only and lists both `held` (in-flight) and `unresolved` **Pending case** records:
+1. **Stop callers and drain pending cases first** using the existing binary:
 
-   ```sh
-   ~/.local/bin/credentials pending --json
-   ```
+   - Stop automated callers, scripts, and hooks invoking `~/.local/bin/credentials` before draining, and keep them stopped through cutover until step 3 removes `~/.local/bin/credentials`, so no new run starts after `pending --json` returns empty.
+   - Run `pending --json`, which is read-only and lists both `held` (in-flight) and `unresolved` **Pending case** records:
+
+     ```sh
+     ~/.local/bin/credentials pending --json
+     ```
 
    - For any `held` (in-flight) case, wait for the running command to finish and rerun `pending --json` until no `held` cases remain.
-   - For any `unresolved` case (which stays listed because `pending` is read-only), inspect its record, verify or rerun the underlying command externally, and confirm no unverified side effects remain before cutover. If the **Trust anchor** points at a new `stateRoot`, it does not read legacy case records from a previous state folder.
+   - For any `unresolved` case (which stays listed because `pending` is read-only), inspect its record, verify the underlying command externally, and confirm no unverified side effects remain. Once the owner lease is free, rerunning `exec` for the same **Access rule** supersedes the unresolved case (if `exec` refuses with `DOMAIN_CREDENTIALS_UNRESOLVED`, follow the repair guidance emitted by the CLI), then rerun `pending --json` to confirm the list is empty before cutover. If the **Trust anchor** points at a new `stateRoot`, it does not read previous case records from an earlier state folder.
 
 2. **Install the root-owned binary, Launch shim, Credential policy, and Trust anchor** using sections 1 through 4.
 3. **Remove the legacy user-owned install** so a same-UID process cannot shadow or re-invoke it. If the old shim pointed at a separate user-owned compiled binary, remove that specific binary file as well rather than running `rm -rf` on an unowned folder:
 
    ```sh
-   rm -f "/Users/$(id -un)/.local/bin/credentials"
+   rm -f "$HOME/.local/bin/credentials"
    ```
 
 4. **Invoke `/usr/local/bin/credentials` by absolute path** from every caller, script, and hook instead of relying on `PATH` resolution.
@@ -181,8 +182,6 @@ The attended macOS contract harness (`tests/contract/live-trust-anchor.test.ts`)
 #### Step 1: Provision the Two Temporary Root-Owned Check 3 Fixtures
 
 ```sh
-OWNER="$(id -un)"
-
 printf 'canary\n' | sudo tee /private/etc/agent-credentials/canary.txt >/dev/null
 sudo chown root:wheel /private/etc/agent-credentials/canary.txt
 sudo chmod 0644 /private/etc/agent-credentials/canary.txt
@@ -190,8 +189,8 @@ sudo chmod 0644 /private/etc/agent-credentials/canary.txt
 cat <<EOF | sudo tee /private/etc/agent-credentials/nc-user-policy-anchor.json >/dev/null
 {
   "kind": "local-macos",
-  "policyPath": "/Users/${OWNER}/.config/agent-credentials/nc-live-policy.json",
-  "stateRoot": "/Users/${OWNER}/.local/state/agent-credentials"
+  "policyPath": "${HOME}/.config/agent-credentials/nc-live-policy.json",
+  "stateRoot": "${HOME}/.local/state/agent-credentials"
 }
 EOF
 sudo chown root:wheel /private/etc/agent-credentials/nc-user-policy-anchor.json
