@@ -184,6 +184,7 @@ export async function runPendingWithBacklog(options: {
       commandIdentity: execCommandName,
       runId: `run-${String(idx)}`,
       effects: ["program.exec"],
+      notNeeded: [],
     }),
   );
   const boundedState: ReturnType<typeof stateAddon> = {
