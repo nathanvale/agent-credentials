@@ -28,12 +28,18 @@ import {
   isValidCredentialsCheckEnvelope,
   isValidLaunchShimScript,
   liveTrustAnchorPaths,
+  runLiveCredentialsCheck,
 } from "../support/live-trust-anchor-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
 
 const isLiveTrustAnchor = process.env.AGENT_CREDENTIALS_LIVE === "trust-anchor";
 const trustAnchorAllowedModes = new Set([0o444, 0o644]);
 const lsExecutable = join("/", "bin", "ls");
+
+function assertLiveMacosNonRoot(): void {
+  expect(process.platform).toBe("darwin");
+  expect(process.getuid?.()).not.toBe(0);
+}
 
 function assertRootOwnedFileWithMode(
   filePath: string,
@@ -47,35 +53,27 @@ function assertRootOwnedFileWithMode(
   expect(stat.isFile()).toBe(true);
   expect(stat.isSymbolicLink()).toBe(false);
   expect(stat.uid).toBe(0);
+  expect(stat.gid).toBe(0);
   expect(allowedModes.has(stat.mode & 0o777)).toBe(true);
 }
 
 function readLiveTrustAnchor(trustAnchorPath: string) {
+  if (!existsSync(trustAnchorPath)) {
+    throw new Error(
+      `Missing trust anchor at ${trustAnchorPath}. Create it before running AGENT_CREDENTIALS_LIVE=trust-anchor.`,
+    );
+  }
   const host = buildHostSeam();
   const trustAnchorRead = readTrustAnchor(
     requireAbsolutePath(trustAnchorPath, "trustAnchorPath"),
     host,
   );
-  expect(trustAnchorRead.ok).toBe(true);
-  return trustAnchorRead;
-}
-
-function runLiveCredentialsCheck(shimPath: string): {
-  readonly exitCode: number;
-  readonly stdout: string;
-} {
-  const checked = Bun.spawnSync([shimPath, "check", "--json"], {
-    cwd: "/",
-    env: { PATH: minimalPath, LANG: "C" },
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: 30_000,
-  });
-  expect(checked.exitedDueToTimeout).toBe(false);
-  return {
-    exitCode: checked.exitCode,
-    stdout: checked.stdout.toString(),
-  };
+  if (!trustAnchorRead.ok) {
+    throw new Error(
+      `Invalid or unreadable trust anchor at ${trustAnchorPath} (${trustAnchorRead.reason}).`,
+    );
+  }
+  return trustAnchorRead.anchor;
 }
 
 describe("live trust-anchor helper verification", () => {
@@ -213,27 +211,38 @@ describe("live trust-anchor helper verification", () => {
     }
   });
 
-  test("isValidLaunchShimScript accepts buildLaunchShim output and rejects tampered scripts", () => {
-    const binary = requireAbsolutePath(
-      join(
-        "/",
-        "usr",
-        "local",
-        "libexec",
-        "agent-credentials",
-        "credentials-bin",
-      ),
+  test("isValidLaunchShimScript accepts exact buildLaunchShim output for expected binary and rejects wrong binary or tampered scripts", () => {
+    const paths = liveTrustAnchorPaths(join("/", "Users", "example-owner"));
+    const expectedBinary = requireAbsolutePath(
+      paths.compiledBinaryPath,
       "binaryPath",
     );
-    expect(isValidLaunchShimScript(buildLaunchShim(binary))).toBe(true);
+    const wrongBinary = requireAbsolutePath(
+      join("/", "Users", "example-owner", ".local", "bin", "credentials-bin"),
+      "binaryPath",
+    );
     expect(
       isValidLaunchShimScript(
-        `#!/bin/sh\nexec ${join("/", "usr", "bin", "env")} -i -- '/bin/true' "$@"\n`,
+        buildLaunchShim(expectedBinary),
+        paths.compiledBinaryPath,
+      ),
+    ).toBe(true);
+    expect(
+      isValidLaunchShimScript(
+        buildLaunchShim(wrongBinary),
+        paths.compiledBinaryPath,
       ),
     ).toBe(false);
     expect(
       isValidLaunchShimScript(
-        `#!/bin/zsh -f\nexec ${join("/", "usr", "bin", "env")} -- '/bin/true' "$@"\n`,
+        `#!/bin/sh\nexec ${join("/", "usr", "bin", "env")} -i -- '${paths.compiledBinaryPath}' "$@"\n`,
+        paths.compiledBinaryPath,
+      ),
+    ).toBe(false);
+    expect(
+      isValidLaunchShimScript(
+        `#!/bin/zsh -f\nexec ${join("/", "usr", "bin", "env")} -- '${paths.compiledBinaryPath}' "$@"\n`,
+        paths.compiledBinaryPath,
       ),
     ).toBe(false);
   });
@@ -285,7 +294,7 @@ describe.skipIf(!isLiveTrustAnchor)(
   "spec 3 check 3: attended live macOS trust-anchor custody contract",
   () => {
     test("AGENT_CREDENTIALS_LIVE=trust-anchor: real trust anchor, root-owned 0400 policy with APFS read ACL, and credentials check --json", () => {
-      expect(process.platform).toBe("darwin");
+      assertLiveMacosNonRoot();
       const paths = liveTrustAnchorPaths(homedir());
 
       assertRootOwnedFileWithMode(
@@ -293,10 +302,8 @@ describe.skipIf(!isLiveTrustAnchor)(
         trustAnchorAllowedModes,
       );
 
-      const trustAnchorRead = readLiveTrustAnchor(paths.trustAnchorPath);
-      if (!trustAnchorRead.ok) return;
-
-      const credentialPolicyPath = trustAnchorRead.anchor.policyPath.value;
+      const trustAnchor = readLiveTrustAnchor(paths.trustAnchorPath);
+      const credentialPolicyPath = trustAnchor.policyPath.value;
       assertRootOwnedFileWithMode(credentialPolicyPath, new Set([0o400]));
 
       const lsResult = Bun.spawnSync(
@@ -311,9 +318,13 @@ describe.skipIf(!isLiveTrustAnchor)(
       );
       expect(lsResult.exitedDueToTimeout).toBe(false);
       expect(lsResult.exitCode).toBe(0);
-      expect(
-        hasApfsUserReadAcl(lsResult.stdout.toString(), userInfo().username),
-      ).toBe(true);
+      const username = userInfo().username;
+      const lsOutput = lsResult.stdout.toString();
+      if (!hasApfsUserReadAcl(lsOutput, username)) {
+        throw new Error(
+          `Missing APFS read ACL for user ${username} on ${credentialPolicyPath}. ls -lde output:\n${lsOutput}`,
+        );
+      }
 
       const checked = runLiveCredentialsCheck(paths.launchShimPath);
       expect(checked.exitCode).toBe(0);
@@ -321,7 +332,7 @@ describe.skipIf(!isLiveTrustAnchor)(
     }, 60_000);
 
     test("AGENT_CREDENTIALS_LIVE=trust-anchor: /usr/local launch shim and compiled binary custody and legacy removal", () => {
-      expect(process.platform).toBe("darwin");
+      assertLiveMacosNonRoot();
       const paths = liveTrustAnchorPaths(homedir());
       const executableModes = new Set([0o755]);
 
@@ -329,7 +340,9 @@ describe.skipIf(!isLiveTrustAnchor)(
       assertRootOwnedFileWithMode(paths.compiledBinaryPath, executableModes);
 
       const shimContent = readFileSync(paths.launchShimPath, "utf8");
-      expect(isValidLaunchShimScript(shimContent)).toBe(true);
+      expect(
+        isValidLaunchShimScript(shimContent, paths.compiledBinaryPath),
+      ).toBe(true);
       expect(existsSync(paths.legacyShimPath)).toBe(false);
       expect(captureErrorCode(() => lstatSync(paths.legacyShimPath))).toBe(
         "ENOENT",
@@ -337,16 +350,23 @@ describe.skipIf(!isLiveTrustAnchor)(
     });
 
     test("AGENT_CREDENTIALS_LIVE=trust-anchor: non-root rename and unlink on root-owned canary refuse with EACCES without touching live policy", () => {
-      expect(process.platform).toBe("darwin");
+      assertLiveMacosNonRoot();
       const paths = liveTrustAnchorPaths(homedir());
-      const trustAnchorRead = readLiveTrustAnchor(paths.trustAnchorPath);
-      if (!trustAnchorRead.ok) return;
-
-      const credentialPolicyPath = trustAnchorRead.anchor.policyPath.value;
+      const trustAnchor = readLiveTrustAnchor(paths.trustAnchorPath);
+      const credentialPolicyPath = trustAnchor.policyPath.value;
       const canaryPath =
         process.env.AGENT_CREDENTIALS_LIVE_CANARY_PATH ??
         paths.defaultCanaryPath;
-      expect(existsSync(canaryPath)).toBe(true);
+      if (!existsSync(canaryPath)) {
+        throw new Error(
+          `Missing root-owned canary file at ${canaryPath}. Create it or set AGENT_CREDENTIALS_LIVE_CANARY_PATH before running AGENT_CREDENTIALS_LIVE=trust-anchor.`,
+        );
+      }
+      expect(dirname(canaryPath)).toBe(dirname(paths.trustAnchorPath));
+      expect(canaryPath).not.toBe(paths.trustAnchorPath);
+      expect(realpathSync.native(canaryPath)).not.toBe(
+        realpathSync.native(paths.trustAnchorPath),
+      );
       expect(canaryPath).not.toBe(credentialPolicyPath);
       expect(realpathSync.native(canaryPath)).not.toBe(
         realpathSync.native(credentialPolicyPath),
@@ -356,6 +376,7 @@ describe.skipIf(!isLiveTrustAnchor)(
       expect(canaryStat.isFile()).toBe(true);
       expect(canaryStat.isSymbolicLink()).toBe(false);
       expect(canaryStat.uid).toBe(0);
+      expect(canaryStat.gid).toBe(0);
 
       const siblingTarget = join(
         dirname(canaryPath),
@@ -369,7 +390,7 @@ describe.skipIf(!isLiveTrustAnchor)(
     });
 
     test("AGENT_CREDENTIALS_LIVE=trust-anchor: non-root APFS hardlink to trust anchor does not break credentials check --json", () => {
-      expect(process.platform).toBe("darwin");
+      assertLiveMacosNonRoot();
       const paths = liveTrustAnchorPaths(homedir());
       const tempDir = testFolder("live-trust-anchor-ln-");
       try {
@@ -388,20 +409,23 @@ describe.skipIf(!isLiveTrustAnchor)(
     }, 60_000);
 
     test("AGENT_CREDENTIALS_LIVE=trust-anchor: negative control compiled live build refuses user-owned ~/.config policy with DOMAIN_CREDENTIALS_POLICY_INVALID", () => {
-      expect(process.platform).toBe("darwin");
+      assertLiveMacosNonRoot();
       const userHome = homedir();
       const paths = liveTrustAnchorPaths(userHome);
       const negativeControlTrustAnchorPath =
         process.env.AGENT_CREDENTIALS_LIVE_NC_ANCHOR_PATH ??
         paths.defaultNegativeControlTrustAnchorPath;
+      if (!existsSync(negativeControlTrustAnchorPath)) {
+        throw new Error(
+          `Missing negative-control trust anchor at ${negativeControlTrustAnchorPath}. Create it or set AGENT_CREDENTIALS_LIVE_NC_ANCHOR_PATH before running AGENT_CREDENTIALS_LIVE=trust-anchor.`,
+        );
+      }
 
-      const negativeControlTrustAnchorRead = readLiveTrustAnchor(
+      const negativeControlTrustAnchor = readLiveTrustAnchor(
         negativeControlTrustAnchorPath,
       );
-      if (!negativeControlTrustAnchorRead.ok) return;
-
       const negativeControlCredentialPolicyPath =
-        negativeControlTrustAnchorRead.anchor.policyPath.value;
+        negativeControlTrustAnchor.policyPath.value;
       expect(
         isPathInsideUserConfig(negativeControlCredentialPolicyPath, userHome),
       ).toBe(true);
@@ -428,11 +452,24 @@ describe.skipIf(!isLiveTrustAnchor)(
         }
         expect(existsSync(negativeControlCredentialPolicyPath)).toBe(true);
 
-        const shimPath = compileLiveTrustAnchorBuildWithShim(
-          tempDir,
+        const positiveDir = join(tempDir, "positive-control");
+        const negativeDir = join(tempDir, "negative-control");
+        mkdirSync(positiveDir, { mode: 0o700 });
+        mkdirSync(negativeDir, { mode: 0o700 });
+
+        const positiveShimPath = compileLiveTrustAnchorBuildWithShim(
+          positiveDir,
+          paths.trustAnchorPath,
+        );
+        const positiveRan = runLiveCredentialsCheck(positiveShimPath);
+        expect(positiveRan.exitCode).toBe(0);
+        expect(isValidCredentialsCheckEnvelope(positiveRan.stdout)).toBe(true);
+
+        const negativeShimPath = compileLiveTrustAnchorBuildWithShim(
+          negativeDir,
           negativeControlTrustAnchorPath,
         );
-        const ran = runLiveCredentialsCheck(shimPath);
+        const ran = runLiveCredentialsCheck(negativeShimPath);
         expect(ran.exitCode).toBe(3);
         expect(ran.stdout).toContain("DOMAIN_CREDENTIALS_POLICY_INVALID");
         expect(ran.stdout).not.toContain("credentials.unconfigured");
@@ -442,6 +479,6 @@ describe.skipIf(!isLiveTrustAnchor)(
           rmSync(negativeControlCredentialPolicyPath, { force: true });
         }
       }
-    }, 90_000);
+    }, 120_000);
   },
 );

@@ -1,7 +1,11 @@
 import { chmodSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { buildLaunchShim } from "../../src/builds/launch-shim.ts";
-import { readAbsolutePath } from "../../src/shared/secret-references.ts";
+import {
+  readAbsolutePath,
+  requireAbsolutePath,
+} from "../../src/shared/secret-references.ts";
+import { minimalPath } from "./live-playground-fixtures.ts";
 
 const repoRoot = join(import.meta.dir, "../..");
 
@@ -92,11 +96,13 @@ export function isValidCredentialsCheckEnvelope(rawJson: string): boolean {
   return Array.isArray(readObjectField(data, "scopes"));
 }
 
-export function isValidLaunchShimScript(scriptContent: string): boolean {
-  const envReset = `${join("/", "usr", "bin", "env")} -i`;
+export function isValidLaunchShimScript(
+  scriptContent: string,
+  expectedBinaryPath: string,
+): boolean {
   return (
-    scriptContent.startsWith("#!/bin/zsh -f\n") &&
-    scriptContent.includes(envReset)
+    scriptContent ===
+    buildLaunchShim(requireAbsolutePath(expectedBinaryPath, "binaryPath"))
   );
 }
 
@@ -167,4 +173,24 @@ export function compileLiveTrustAnchorBuildWithShim(
   writeFileSync(shimPath, buildLaunchShim(absoluteBinary), { mode: 0o700 });
   chmodSync(shimPath, 0o700);
   return shimPath;
+}
+
+export function runLiveCredentialsCheck(shimPath: string): {
+  readonly exitCode: number;
+  readonly stdout: string;
+} {
+  const checked = Bun.spawnSync([shimPath, "check", "--json"], {
+    cwd: "/",
+    env: { PATH: minimalPath, LANG: "C" },
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 30_000,
+  });
+  if (checked.exitedDueToTimeout) {
+    throw new Error(`Timed out running ${shimPath} check --json.`);
+  }
+  return {
+    exitCode: checked.exitCode,
+    stdout: checked.stdout.toString(),
+  };
 }
