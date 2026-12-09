@@ -212,7 +212,6 @@ export function writeFixtureChild(
       : ["HOME", "LANG", "PATH", envVariable].sort(),
   );
   const code = `#!${process.execPath}
-import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 
