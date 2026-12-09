@@ -350,7 +350,10 @@ function unlinkSocketOnExit(socketPath: AbsolutePath): void {
   }
 }
 
-async function runBrokerSignalLoop(server: BrokerSocket): Promise<void> {
+async function runBrokerSignalLoop(
+  server: BrokerSocket,
+  onReady?: () => void,
+): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     let stopping = false;
     const onExit = (): void => {
@@ -380,6 +383,7 @@ async function runBrokerSignalLoop(server: BrokerSocket): Promise<void> {
     process.on("SIGTERM", stop);
     process.on("SIGINT", stop);
     process.once("exit", onExit);
+    onReady?.();
   });
   process.exitCode = 0;
 }
@@ -395,8 +399,7 @@ export async function runBrokerSeamProcess(
     ...options,
     manifestPath,
   });
-  options.onReady?.();
-  await runBrokerSignalLoop(server);
+  await runBrokerSignalLoop(server, options.onReady);
 }
 
 async function runCredentialBrokerProcess(
