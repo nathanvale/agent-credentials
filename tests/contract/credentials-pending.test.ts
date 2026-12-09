@@ -20,6 +20,7 @@ import {
   readSecretLabel,
 } from "../../src/shared/secret-references.ts";
 import {
+  expectAdapterVerificationRefusal,
   independentRuleDigestOracle,
   makeFixtureId,
   makeFixtureOpReference,
@@ -353,11 +354,7 @@ describe("credentials pending, journal, discovery, and design contract", () => {
         "two",
         "--json",
       ]);
-      expect(refused).toMatchObject({
-        kind: "envelope",
-        exitCode: 3,
-        envelope: { result: { causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE" } },
-      });
+      expectAdapterVerificationRefusal(refused, "service-account");
       expect(existsSync(recordFile)).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });

@@ -5,7 +5,7 @@ import {
   type RunAddon,
   type RunSetup,
 } from "agent-cli-kernel";
-import packageJson from "../package.json" with { type: "json" };
+import { version } from "../package.json" with { type: "json" };
 import { diagnosticsAddon } from "agent-cli-kernel/addons/diagnostics";
 import { programsAddon } from "agent-cli-kernel/addons/programs";
 import { stateAddon } from "agent-cli-kernel/addons/state";
@@ -37,39 +37,41 @@ const shutdownSettleMilliseconds = 500;
 
 const credentialsHelp = {
   summary:
-    "Run approved programs and SSH commands by secret label while secret values and key files stay with the host. exec reports a result envelope and withholds program stdout; ssh streams raw stdout and stderr, with refusals on stderr.",
+    "Deliver policy-approved secrets by label. Use exec for JSON results with withheld stdout, or ssh for raw passthrough streams with stderr refusals.",
   agentStart: {
     note: "Probe readiness with check first, then run exec or ssh with an approved secret label. After a timed-out run, inspect pending before retrying. Run <command> --help for the full flag contract.",
     commands: [
       {
         command: "credentials check --json",
         summary:
-          "Start here: confirm every secret scope is ready before a delivery command.",
+          "Before first use: inspects configured secret scopes and vault readiness.",
       },
       {
         command: "credentials check --label <label> --json",
         summary:
-          "Confirm one approved secret label is ready; the secret itself stays unread.",
+          "Before one delivery: confirms that one approved label resolves.",
       },
       {
-        command: "credentials exec --label <label> --program <path>",
+        command:
+          "credentials exec --label <label> --program <path> [--arg <value>]... --json",
         summary:
-          "Deliver a secret into one approved program; read the exit status from the result envelope.",
+          "When a rule approves a program: returns the exit status in JSON with stdout withheld.",
       },
       {
         command: "credentials ssh --label <label> -- <args...>",
         summary:
-          "Run one approved SSH command through a single-use signing socket with raw stdio passthrough.",
+          "When a rule approves an SSH host: streams the remote command's output.",
       },
       {
-        command: "credentials ssh --label <label> --git -- <args...>",
+        command:
+          'GIT_SSH_VARIANT=ssh GIT_SSH_COMMAND="credentials ssh --label <label> --git --" git fetch',
         summary:
-          "Set GIT_SSH_VARIANT=ssh and use this as GIT_SSH_COMMAND for approved Git fetches and pushes.",
+          "When fetching or pushing an approved Git repository: Git appends its SSH arguments after --.",
       },
       {
         command: "credentials pending --json",
         summary:
-          "After a held lock or timed-out run, list the pending cases before retrying.",
+          "After a timeout or held lock: lists active or unresolved cases before retrying.",
       },
     ],
   },
@@ -166,7 +168,7 @@ export function credentialsCli(
 
   const contract = contractFor({
     cli: credentialsCliName,
-    version: packageJson.version,
+    version,
     help: credentialsHelp,
     commands: [check, exec, pending, ssh],
     causes: credentialCauses,

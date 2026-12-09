@@ -1,11 +1,22 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
-import packageJson from "../../package.json" with { type: "json" };
+import { version } from "../../package.json" with { type: "json" };
 import { buildCliContract } from "../../src/builds/launch-shim.ts";
+import { testBuild } from "../../src/builds/test.ts";
 import { buildHostSeam } from "../../src/shared/host-seam.ts";
+import {
+  expectAdapterVerificationRefusal,
+  makeFixtureId,
+  makeFixtureOpReference,
+  rootChainHostForPolicy,
+  writeOpDouble,
+  writePolicyFile,
+} from "../support/credentials-fixtures.ts";
+import { generateEd25519Pair } from "../support/ssh-loopback-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
+import { declaredWorkflowCommands } from "../support/trust-anchor-fixtures.ts";
 
 const cli = join(import.meta.dir, "../../src/cli.ts");
 const forbiddenCharacters = /[–—\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
@@ -18,14 +29,7 @@ const groupOfEveryRoute = {
   exec: deliveryHeading,
   ssh: deliveryHeading,
 };
-const workflowCommands = [
-  "credentials check --json",
-  "credentials check --label <label> --json",
-  "credentials exec --label <label> --program <path>",
-  "credentials ssh --label <label> -- <args...>",
-  "credentials ssh --label <label> --git -- <args...>",
-  "credentials pending --json",
-];
+const workflowCommands = [...declaredWorkflowCommands];
 const elsewhere = testFolder("cli-agent-start-");
 
 afterAll(() => {
@@ -130,6 +134,7 @@ describe("credentials help: summary, Agent start block, Help groups, and version
     );
     expectHelpLine(declared.summary, 240);
     expect(declared.summary).not.toBe("Commands for credentials.");
+    expect(declared.summary).not.toMatch(negationWords);
     expectHelpLine(declared.note, 240);
     expect(declared.note).not.toMatch(negationWords);
     expect(declared.commands.map((entry) => entry.command)).toEqual(
@@ -148,7 +153,7 @@ describe("credentials help: summary, Agent start block, Help groups, and version
   test("the buildCliContract discovery contract reports the package.json version", async () => {
     expect(await discoveryRun(["--version", "--json"])).toEqual({
       cli: "credentials",
-      version: packageJson.version,
+      version,
     });
   });
 
@@ -189,7 +194,7 @@ describe("credentials help: summary, Agent start block, Help groups, and version
   test("credentials --version and --version --json report the package.json version", () => {
     const plain = realCli(["--version"]);
     expect(plain.exitCode).toBe(0);
-    expect(plain.stdout).toStartWith(`credentials ${packageJson.version} (`);
+    expect(plain.stdout).toStartWith(`credentials ${version} (`);
     expect(plain.stdout).not.toContain("version not declared");
 
     const json = realCli(["--version", "--json"]);
@@ -197,7 +202,7 @@ describe("credentials help: summary, Agent start block, Help groups, and version
     expect(json.stdout).not.toContain("version not declared");
     expect(resultData(json.stdout)).toEqual({
       cli: "credentials",
-      version: packageJson.version,
+      version,
     });
   });
 
@@ -215,7 +220,74 @@ describe("credentials help: summary, Agent start block, Help groups, and version
       }
     }
     expect(realCli(["exec", "--help"]).stdout).toContain(
-      "The credential adapter, adapter verifier, token source, or state journal is unavailable.",
+      "The credential adapter, its program check, token source, or state journal is unavailable.",
     );
+  });
+
+  test("ssh bad adapter verification refuses with provider-neutral message naming the adapter", async () => {
+    const root = testFolder("ac54-ssh-bad-verifier-");
+    try {
+      const userHome = join(root, "home");
+      const workingFolder = join(root, "work");
+      const callerFolder = join(root, "caller");
+      const stateRoot = join(root, "state");
+      mkdirSync(userHome, { recursive: true });
+      mkdirSync(workingFolder, { recursive: true });
+      mkdirSync(callerFolder, { recursive: true });
+
+      const tokenPath = join(root, "sa-token");
+      writeFileSync(tokenPath, "tok-ssh\n", { mode: 0o600 });
+      const recordFile = join(root, "op-should-not-run.json");
+      const opDouble = writeOpDouble(root, {
+        recordFile,
+        secretValue: "unused-key",
+      });
+      const hostKeyPair = generateEd25519Pair();
+      const policyPath = writePolicyFile(
+        join(root, "policy-dir"),
+        "policy.json",
+        {
+          scopes: {
+            "ssh-scope": {
+              adapter: "service-account",
+              vaultId: makeFixtureId("a"),
+              tokenSource: { kind: "host-secret-file", path: tokenPath },
+            },
+          },
+          rules: [],
+          sshRules: [
+            {
+              label: "verified-ssh",
+              scope: "ssh-scope",
+              reference: makeFixtureOpReference("a", "b", "ssh-key"),
+              host: "127.0.0.1",
+              port: 2222,
+              user: "agent",
+              hostKey: hostKeyPair.publicKeyOpenSsh,
+              cwd: workingFolder,
+              timeoutMs: 15_000,
+            },
+          ],
+        },
+      );
+
+      const built = testBuild({
+        policyPath,
+        stateRoot,
+        opPath: opDouble.path,
+        opSha256: "f".repeat(64),
+        userHome,
+        callerFolder: () => callerFolder,
+        ...rootChainHostForPolicy(policyPath),
+      });
+      const refused = await runInProcess(
+        built.contract,
+        built.setup,
+      )(["ssh", "--label", "verified-ssh", "--", "echo", "hi"]);
+      expectAdapterVerificationRefusal(refused, "service-account");
+      expect(existsSync(recordFile)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -165,7 +165,7 @@ export function buildExecCommand(
         commandIdentity: execCommandName,
         causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
         trigger:
-          "The credential adapter, adapter verifier, token source, or state journal is unavailable.",
+          "The credential adapter, its program check, token source, or state journal is unavailable.",
         guidance: {
           next: {
             kind: "instruction",

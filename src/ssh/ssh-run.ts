@@ -12,7 +12,7 @@ import type {
   SecretScopeSettings,
 } from "../shared/credential-adapter.ts";
 import {
-  adapterVerificationRefusal,
+  formatAdapterVerificationRefusal,
   sshCommandName,
 } from "../shared/credential-causes.ts";
 import {
@@ -216,7 +216,7 @@ export async function matchSshRule(
     return {
       ok: false,
       causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-      message: adapterVerificationRefusal,
+      message: formatAdapterVerificationRefusal(adapter.name),
     };
   }
   return { ok: true, rule, scopeSettings, adapter };

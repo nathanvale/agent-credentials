@@ -29,8 +29,9 @@ export const checkCommandName = "credentials.check" as const;
 export const execCommandName = "credentials.exec" as const;
 export const pendingCommandName = "credentials.pending" as const;
 export const sshCommandName = "credentials.ssh" as const;
-export const adapterVerificationRefusal =
-  "The credential adapter failed verification. Repair: verify that the program the credential adapter runs is installed, executable, and properly owned, then rerun." as const;
+export function formatAdapterVerificationRefusal(adapterName: string): string {
+  return `The ${adapterName} credential adapter failed verification. Repair: verify that the program required by ${adapterName} is installed, executable, and properly owned, then rerun.`;
+}
 
 const refusedNextRow = {
   outcome: "refused",

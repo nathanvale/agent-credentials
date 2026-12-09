@@ -8,7 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { buildLaunchShim } from "../../src/builds/launch-shim.ts";
 import { liveBuild, liveTrustAnchorBuild } from "../../src/builds/live.ts";
@@ -29,27 +29,9 @@ import {
   makeRandomFixtureService,
 } from "../support/keychain-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
+import { collectReachableFiles } from "../support/trust-anchor-fixtures.ts";
 
 const repoRoot = join(import.meta.dir, "../..");
-
-const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
-
-function collectReachableFiles(entryFile: string): Set<string> {
-  const visited = new Set<string>();
-  const queue = [resolve(entryFile)];
-  while (queue.length > 0) {
-    const current = queue.pop();
-    if (current === undefined || visited.has(current)) continue;
-    visited.add(current);
-    const source = readFileSync(current, "utf8");
-    for (const scanned of tsTranspiler.scanImports(source)) {
-      if (scanned.path.startsWith(".") && scanned.path.endsWith(".ts")) {
-        queue.push(resolve(dirname(current), scanned.path));
-      }
-    }
-  }
-  return visited;
-}
 
 describe("release build isolation and compiled binary guards", () => {
   test("src/builds/release.ts and src/builds/live.ts cannot statically reach in-memory-test-adapter.ts", () => {
@@ -97,6 +79,30 @@ describe("release build isolation and compiled binary guards", () => {
       expect(collectReachableFiles(plantedStatic).has(forbidden)).toBe(true);
       expect(collectReachableFiles(plantedDynamic).has(forbidden)).toBe(true);
       expect(collectReachableFiles(plantedBare).has(forbidden)).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("negative control: Bun.Transpiler import scan catches planted extensionless import of in-memory-test-adapter", () => {
+    const root = testFolder("ac5-transpiler-extensionless-");
+    try {
+      const forbidden = resolve(
+        repoRoot,
+        "src/adapters/in-memory-test-adapter.ts",
+      );
+      const rawRelative = relative(root, forbidden).replace(/\.ts$/, "");
+      const extensionlessSpecifier = rawRelative.startsWith(".")
+        ? rawRelative
+        : `./${rawRelative}`;
+      const plantedExtensionless = join(root, "planted-extensionless.ts");
+      writeFileSync(
+        plantedExtensionless,
+        `import { buildInMemoryTestAdapter } from ${JSON.stringify(extensionlessSpecifier)};\nexport const x = buildInMemoryTestAdapter;\n`,
+      );
+      expect(collectReachableFiles(plantedExtensionless).has(forbidden)).toBe(
+        true,
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

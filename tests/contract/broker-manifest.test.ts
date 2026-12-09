@@ -6,7 +6,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { buildSha256Verifier } from "../../src/adapters/one-password-cli.ts";
 import { buildServiceAccountAdapter } from "../../src/adapters/service-account-adapter.ts";
 import { readBrokerManifest } from "../../src/broker/broker-manifest.ts";
@@ -30,29 +30,14 @@ import {
   makeFixtureId,
   makeFixtureOpReference,
 } from "../support/credentials-fixtures.ts";
-import { collectTsFiles } from "../support/trust-anchor-fixtures.ts";
+import {
+  collectReachableFiles,
+  collectTsFiles,
+} from "../support/trust-anchor-fixtures.ts";
 
 const repoRoot = join(import.meta.dir, "../..");
-const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const activeServers: BrokerSocket[] = [];
 const cleanupRoots: string[] = [];
-
-function collectReachableFiles(entryFile: string): Set<string> {
-  const visited = new Set<string>();
-  const queue = [resolve(entryFile)];
-  while (queue.length > 0) {
-    const current = queue.pop();
-    if (current === undefined || visited.has(current)) continue;
-    visited.add(current);
-    const source = readFileSync(current, "utf8");
-    for (const scanned of tsTranspiler.scanImports(source)) {
-      if (scanned.path.startsWith(".") && scanned.path.endsWith(".ts")) {
-        queue.push(resolve(dirname(current), scanned.path));
-      }
-    }
-  }
-  return visited;
-}
 
 function trackServer(server: BrokerSocket): BrokerSocket {
   activeServers.push(server);
