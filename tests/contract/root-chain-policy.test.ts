@@ -243,7 +243,19 @@ describe("root chain policy custody contracts (spec 3 check 2)", () => {
     }
   });
 
-  test("accepts matching PolicyDigest and refuses 1-byte tamper on same fd", () => {
+  test("accepts matching PolicyDigest, refuses 1-byte tamper, and rejects invalid PolicyDigest inputs", () => {
+    for (const badDigest of [
+      "",
+      "a".repeat(63),
+      "a".repeat(65),
+      "A".repeat(64),
+      `${"a".repeat(63)}g`,
+      123,
+      null,
+      undefined,
+    ]) {
+      expect(readPolicyDigest(badDigest)).toBeUndefined();
+    }
     const fx = createRootChainFixture("ac26-digest-");
     try {
       const exactBytes = readFileSync(fx.policyPath);

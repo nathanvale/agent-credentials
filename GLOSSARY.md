@@ -119,7 +119,7 @@ A private holder for one secret value that yields its bytes at most once, clears
 _Avoid_: one-shot secret, single-use secret
 
 **Release build**:
-The compiled `credentials` binary that reads the fixed macOS **Trust anchor**, permits an anchor-declared `op` path verified by the **Codesign verifier**, and excludes the **In-memory test adapter**; see also **Live build** and **Test build**.
+The compiled `credentials` binary that reads the fixed macOS **Trust anchor**, permits a **Trust anchor**-declared `op` path verified by the **Codesign verifier**, and excludes the **In-memory test adapter**; see also **Live build** and **Test build**.
 _Avoid_: prod build, production build
 
 **Live build**:

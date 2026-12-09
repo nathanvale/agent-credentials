@@ -28,7 +28,6 @@ declare const BUILD_SECURITY_PATH: string | undefined;
 declare const BUILD_KEYCHAIN_SECRET_VALUE: string | undefined;
 declare const BUILD_KEYCHAIN_RECORD_FILE: string | undefined;
 declare const BUILD_CHAIN_TOP: string | undefined;
-declare const BUILD_PLATFORM: NodeJS.Platform | undefined;
 
 type TestBuildSettings = {
   readonly policyPath: string;
@@ -230,7 +229,6 @@ function compiledTestSettings(): TestBuildSettings {
           ),
         }
       : {}),
-    ...(typeof BUILD_PLATFORM === "string" ? { platform: BUILD_PLATFORM } : {}),
     ...(typeof BUILD_SECURITY_PATH === "string"
       ? { securityPath: BUILD_SECURITY_PATH }
       : {}),
