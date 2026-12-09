@@ -1,0 +1,225 @@
+# macOS Trust Anchor Setup and Migration Guide
+
+This guide configures the public macOS **Release build** of `credentials` behind a fixed **Root-owned** **Trust anchor** at `/private/etc/agent-credentials/trust-anchor.json`, migrates an existing user-owned `~/.local/bin/credentials` install, and verifies custody live.
+
+Replace `<owner>` with your macOS short username (`id -un`). Keep every **Credential policy** and **Tool secret map** host-owned outside git.
+
+## Security Model and Custody Layout
+
+| Path | Owner | Mode | Role |
+| --- | --- | --- | --- |
+| `/usr/local/libexec/agent-credentials/credentials-bin` | `root:wheel` | `0755` | Compiled **Release build** binary (`--no-compile-autoload-bunfig --no-compile-autoload-dotenv`) |
+| `/usr/local/bin/credentials` | `root:wheel` | `0755` | `#!/bin/zsh -f` **Launch shim** invoking the compiled binary under `/usr/bin/env -i` |
+| `/private/etc/agent-credentials/` | `root:wheel` | `0755` | Ancestor folder in the **Root chain** holding the **Trust anchor** and **Credential policy** |
+| `/private/etc/agent-credentials/policy.json` | `root:wheel` | `0400` + APFS read ACL | Host-owned **Credential policy** (max 256 KiB; outside git) |
+| `/private/etc/agent-credentials/trust-anchor.json` | `root:wheel` | `0644` (or `0444`) | Fixed `local-macos` **Trust anchor** (max 64 KiB; outside git) |
+| `/Users/<owner>/.local/state/agent-credentials` | `<owner>` | `0700` | Runtime `stateRoot` for **Journal** and **Pending case** records |
+
+Before the **Trust anchor** exists, `--help`, `--version`, and `--discover*` exit `0` without reading the **Trust anchor** or `stateRoot`. Operational commands (`check`, `exec`, `pending`) refuse through `credentials.unconfigured` (`DOMAIN_CREDENTIALS_POLICY_INVALID`, `repair-custody`) and never fall back to `~/.config/` or `XDG_CONFIG_HOME`.
+
+If you are migrating from an existing `~/.local/bin/credentials` install, complete Section 5 step 1 to stop callers and drain any **Pending case** records before starting Section 1.
+
+## 1. Compile the Release Build and Launch Shim
+
+Run these commands from the repository root after `bun install`. Compile `src/builds/release.ts` with both `--no-compile-autoload-bunfig` and `--no-compile-autoload-dotenv` so a `.env` or `bunfig.toml` in the **Caller folder** can never load environment variables or preload code into the compiled binary.
+
+```sh
+BUILD_DIR="$(mktemp -d)"
+
+bun build --compile \
+  --no-compile-autoload-bunfig \
+  --no-compile-autoload-dotenv \
+  src/builds/release.ts \
+  --outfile "${BUILD_DIR}/credentials-bin"
+
+cat <<'EOF' > "${BUILD_DIR}/credentials"
+#!/bin/zsh -f
+exec /usr/bin/env -i -- '/usr/local/libexec/agent-credentials/credentials-bin' "$@"
+EOF
+```
+
+Keep the exact `#!/bin/zsh -f` shebang and `/usr/bin/env -i` invocation (matching `buildLaunchShim` in `src/builds/launch-shim.ts` and [ADR 0001](2026-12-09-root-trust-anchor.md)). On macOS, `/bin/sh` invokes Bash 3.2 where inherited `SHELLOPTS=xtrace` and `PS4` execute commands before the script body runs; `#!/bin/zsh -f` avoids that vector, and `/usr/bin/env -i` starts the binary with an empty environment.
+
+## 2. Install Root-Owned Binary and Launch Shim
+
+Install both files as `0755 root:wheel` under `/usr/local/` and remove the temporary build folder. Every ancestor folder (`/`, `/usr`, `/usr/local`, `/usr/local/bin`, `/usr/local/libexec`, `/usr/local/libexec/agent-credentials`) must be **Root-owned** (`uid 0`) and not group-writable or world-writable (`(mode & 0o022) === 0`).
+
+> **Note:** `sudo install -d -o root -g wheel -m 0755 /usr/local/bin` changes existing folder ownership. On Intel Macs where Homebrew owns `/usr/local/bin`, inspect `ls -ld /usr/local/bin` first, because the **Root chain** requires **Root-owned** `/usr/local/bin`.
+
+```sh
+sudo install -d -o root -g wheel -m 0755 \
+  /usr/local/bin \
+  /usr/local/libexec \
+  /usr/local/libexec/agent-credentials
+
+sudo install -o root -g wheel -m 0755 \
+  "${BUILD_DIR}/credentials-bin" \
+  /usr/local/libexec/agent-credentials/credentials-bin
+
+sudo install -o root -g wheel -m 0755 \
+  "${BUILD_DIR}/credentials" \
+  /usr/local/bin/credentials
+
+rm -rf "${BUILD_DIR}"
+```
+
+## 3. Install the Credential Policy with an APFS Read ACL
+
+Create `/private/etc/agent-credentials/` (`0755 root:wheel`), install your host-owned `policy.json` (`0400 root:wheel`), clear any stale ACL entries (`chmod -N`), and grant `<owner>` a read-only APFS ACL.
+
+```sh
+OWNER="$(id -un)"
+
+sudo install -d -o root -g wheel -m 0755 /private/etc/agent-credentials
+
+sudo install -o root -g wheel -m 0400 \
+  /path/to/staged/policy.json \
+  /private/etc/agent-credentials/policy.json
+
+sudo chmod -N /private/etc/agent-credentials/policy.json
+sudo chmod +a "user:${OWNER} allow read" /private/etc/agent-credentials/policy.json
+
+ls -lde /private/etc/agent-credentials/policy.json
+```
+
+The **Root chain** reader accepts modes `0400`, `0600`, `0440`, and `0640` on `policy.json`, but `0400 root:wheel` with a single per-user APFS `allow read` entry keeps the file readable by `<owner>` while blocking writes from same-UID processes.
+
+> **Warning:** Never grant `write`, `append`, `delete`, `writeattr`, `writeextattr`, `writesecurity`, or `chown` to `<owner>`, `everyone`, or `group:everyone` on `/private/etc/agent-credentials/policy.json`. Any of those permissions breaks **Credential policy** immutability and fails the live custody check.
+
+## 4. Write the Trust Anchor (with Optional Policy Digest Pinning)
+
+Create `/private/etc/agent-credentials/trust-anchor.json` (`0644 root:wheel` or `0444 root:wheel`, max 64 KiB).
+
+Fields accepted by the `local-macos` **Trust anchor**:
+
+- `kind` (required): must be `"local-macos"`.
+- `policyPath` (required): absolute path to the **Root-owned** **Credential policy** inside a **Root chain** (for example `/private/etc/agent-credentials/policy.json`).
+- `stateRoot` (required): absolute path to the owner's runtime state folder (for example `/Users/<owner>/.local/state/agent-credentials`).
+- `opPath` (optional): absolute path to the signed 1Password CLI binary, verified at runtime by the **Codesign verifier**. Defaults to `/opt/homebrew/bin/op` (Homebrew on Apple Silicon); on Intel Macs, Homebrew installs `op` at `/usr/local/bin/op`, so Intel hosts must set `opPath` explicitly (or resolve it with `command -v op`).
+- `policySha256` (optional): 64-character lowercase hex **Policy digest** verified against the exact bytes read from `policy.json`'s `O_NOFOLLOW` file descriptor.
+
+Write `/private/etc/agent-credentials/trust-anchor.json` after verifying `OP_PATH` points to your signed `op` binary (`/opt/homebrew/bin/op` on Apple Silicon or `/usr/local/bin/op` on Intel Macs; Apple Silicon hosts may omit `opPath` to use the `/opt/homebrew/bin/op` default):
+
+```sh
+OP_PATH="$(command -v op)"
+
+cat <<EOF | sudo tee /private/etc/agent-credentials/trust-anchor.json >/dev/null
+{
+  "kind": "local-macos",
+  "policyPath": "/private/etc/agent-credentials/policy.json",
+  "stateRoot": "${HOME}/.local/state/agent-credentials",
+  "opPath": "${OP_PATH}"
+}
+EOF
+
+sudo chown root:wheel /private/etc/agent-credentials/trust-anchor.json
+sudo chmod 0644 /private/etc/agent-credentials/trust-anchor.json
+```
+
+To pin the **Policy digest** as well, compute `POLICY_SHA256` and include `"policySha256"` (never leave `"policySha256"` empty, because an empty string is rejected as invalid):
+
+```sh
+OP_PATH="$(command -v op)"
+POLICY_SHA256="$(sudo shasum -a 256 /private/etc/agent-credentials/policy.json | awk '{print $1}')"
+
+cat <<EOF | sudo tee /private/etc/agent-credentials/trust-anchor.json >/dev/null
+{
+  "kind": "local-macos",
+  "policyPath": "/private/etc/agent-credentials/policy.json",
+  "stateRoot": "${HOME}/.local/state/agent-credentials",
+  "opPath": "${OP_PATH}",
+  "policySha256": "${POLICY_SHA256}"
+}
+EOF
+
+sudo chown root:wheel /private/etc/agent-credentials/trust-anchor.json
+sudo chmod 0644 /private/etc/agent-credentials/trust-anchor.json
+```
+
+Whenever you edit `/private/etc/agent-credentials/policy.json`, recompute `POLICY_SHA256` and update `policySha256` in `/private/etc/agent-credentials/trust-anchor.json`.
+
+## 5. Migrate from a User-Owned `~/.local/bin/credentials` Install
+
+Follow this order so no held **Pending case** is orphaned during cutover:
+
+1. **Stop callers and drain pending cases first** using the existing binary:
+
+   - Stop automated callers, scripts, and hooks invoking `~/.local/bin/credentials` before draining, and keep them stopped through cutover until step 3 removes `~/.local/bin/credentials`, so no new run starts after `pending --json` returns empty.
+   - Run `pending --json`, which is read-only and lists both `held` (in-flight) and `unresolved` **Pending case** records:
+
+     ```sh
+     ~/.local/bin/credentials pending --json
+     ```
+
+   - For any `held` (in-flight) case, wait for the running command to finish and rerun `pending --json` until no `held` cases remain.
+   - For any `unresolved` case (which stays listed because `pending` is read-only), inspect its record, verify the underlying command externally, and confirm no unverified side effects remain. Once the owner lease is free, rerunning `exec` for the same **Access rule** supersedes the unresolved case (if `exec` refuses with `DOMAIN_CREDENTIALS_UNRESOLVED`, follow the repair guidance emitted by the CLI), then rerun `pending --json` to confirm the list is empty before cutover. If the **Trust anchor** points at a new `stateRoot`, it does not read previous case records from an earlier state folder.
+
+2. **Install the root-owned binary, Launch shim, Credential policy, and Trust anchor** using sections 1 through 4.
+3. **Remove the legacy user-owned install** so a same-UID process cannot shadow or re-invoke it. If the old shim pointed at a separate user-owned compiled binary, remove that specific binary file as well rather than running `rm -rf` on an unowned folder:
+
+   ```sh
+   rm -f "$HOME/.local/bin/credentials"
+   ```
+
+4. **Invoke `/usr/local/bin/credentials` by absolute path** from every caller, script, and hook instead of relying on `PATH` resolution.
+
+## 6. Verify Live
+
+### Smoke-Check Readiness
+
+Run `check --json` through the installed **Launch shim** as your normal non-root user:
+
+```sh
+/usr/local/bin/credentials check --json
+```
+
+Confirm exit code `0` and `"causeCode": "SUCCESS_UNCHANGED"` with the expected **Secret scope** **Readiness** entries.
+
+### Run the Attended Check 3 Custody Contract
+
+The attended macOS contract harness (`tests/contract/live-trust-anchor.test.ts`) proves real `/private/etc/agent-credentials/` **Root chain** custody, the APFS per-user read ACL, `EACCES` on non-root rename/unlink of a root-owned canary, APFS hardlink non-DoS, `/usr/local/` binary and **Launch shim** custody, absence of `~/.local/bin/credentials`, and a negative control proving a user-owned `~/.config/` policy is refused with `DOMAIN_CREDENTIALS_POLICY_INVALID`.
+
+#### Step 1: Provision the Two Temporary Root-Owned Check 3 Fixtures
+
+```sh
+printf 'canary\n' | sudo tee /private/etc/agent-credentials/canary.txt >/dev/null
+sudo chown root:wheel /private/etc/agent-credentials/canary.txt
+sudo chmod 0644 /private/etc/agent-credentials/canary.txt
+
+cat <<EOF | sudo tee /private/etc/agent-credentials/nc-user-policy-anchor.json >/dev/null
+{
+  "kind": "local-macos",
+  "policyPath": "${HOME}/.config/agent-credentials/nc-live-policy.json",
+  "stateRoot": "${HOME}/.local/state/agent-credentials"
+}
+EOF
+sudo chown root:wheel /private/etc/agent-credentials/nc-user-policy-anchor.json
+sudo chmod 0644 /private/etc/agent-credentials/nc-user-policy-anchor.json
+```
+
+If `/Users/<owner>/.config/agent-credentials/nc-live-policy.json` does not exist, the test creates a minimal `0600` user-owned fixture for the negative control and removes it in `finally`.
+
+#### Step 2: Run Check 3 as the Non-Root User
+
+Run from the repository root as `<owner>`:
+
+```sh
+AGENT_CREDENTIALS_LIVE=trust-anchor bun run test tests/contract/live-trust-anchor.test.ts
+```
+
+#### Step 3: Clean Up Both Temporary Fixtures
+
+```sh
+sudo rm -f \
+  /private/etc/agent-credentials/canary.txt \
+  /private/etc/agent-credentials/nc-user-policy-anchor.json
+```
+
+## 7. Accepted Residual Risks (`local-macos` Same-UID)
+
+The `local-macos` **Trust anchor** hardens **Credential policy** custody and binary placement against same-UID agents, but it operates inside the logged-in macOS user session. The following residual risks remain by design:
+
+- **Owner-writable `stateRoot`:** Touch ID and the macOS login Keychain require the logged-in user session, so `stateRoot` remains writable by `<owner>`.
+- **Same-UID token access:** User-owned `host-secret-file` tokens and `/usr/bin/security -w` Keychain tokens used by the **Service-account adapter** remain reachable by same-UID processes.
+- **Writable approved programs and Working folders:** User-owned approved programs and **Working folders** remain writable by same-UID processes unless they are **Root-owned** (`validateProgramCustody` accepts `uid 0`). Install approved programs under a **Root-owned** folder where possible.
+- **No cryptographic binary binding:** The **Trust anchor** does not cryptographically bind one compiled binary; **Root-owned** `/usr/local/` custody prevents casual swap by a same-UID process.
