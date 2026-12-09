@@ -12,6 +12,13 @@ ZERO_CAP = "0" * 16
 CAP_KEYS = ("CapInh", "CapPrm", "CapEff", "CapAmb")
 
 
+def check(condition: bool, message: str) -> None:
+    if not condition:
+        raise SystemExit(
+            f"ERROR: {message}\nRepair: Inspect broker diagnostics and fix the failing check."
+        )
+
+
 def write_owned(path: str, text: str, uid: int, gid: int, mode: int) -> None:
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
@@ -211,18 +218,21 @@ time.sleep(60)
 
     for path in (f"{etc_dir}/policy.json", f"{etc_dir}/broker-manifest.json"):
         st = os.lstat(path)
-        assert stat.S_IMODE(st.st_mode) == 0o440, (
-            f"Expected 0440 on {path}, got {oct(stat.S_IMODE(st.st_mode))}"
+        check(
+            stat.S_IMODE(st.st_mode) == 0o440,
+            f"Expected 0440 on {path}, got {oct(stat.S_IMODE(st.st_mode))}",
         )
-        assert st.st_uid == 0 and st.st_gid == 2001, (
-            f"Expected 0:2001 on {path}, got {st.st_uid}:{st.st_gid}"
+        check(
+            st.st_uid == 0 and st.st_gid == 2001,
+            f"Expected 0:2001 on {path}, got {st.st_uid}:{st.st_gid}",
         )
         try:
             xattrs = os.listxattr(path)
         except OSError:
             xattrs = []
-        assert "system.posix_acl_access" not in xattrs, (
-            f"Unexpected POSIX ACL xattr on {path}: {xattrs}"
+        check(
+            "system.posix_acl_access" not in xattrs,
+            f"Unexpected POSIX ACL xattr on {path}: {xattrs}",
         )
 
 
@@ -231,68 +241,83 @@ def cmd_verify_proofs(args: list[str]) -> None:
 
     for name in ("c.out", "c.err", "e.out", "e.err"):
         text = open(f"{work_tmp}/{name}", encoding="utf-8").read()
-        assert secret not in text, f"Secret leaked in {name}"
-        assert token not in text, f"Service-account token leaked in {name}"
+        check(secret not in text, f"Secret leaked in {name}")
+        check(token not in text, f"Service-account token leaked in {name}")
         if name.endswith(".out"):
             parsed = json.loads(text)
-            assert "result" in parsed, f"Missing result envelope in {name}: {parsed}"
+            check("result" in parsed, f"Missing result envelope in {name}: {parsed}")
 
     probe = json.load(open(f"{var_dir}/runner-proof/probe.json", encoding="utf-8"))
-    assert probe["secretSha256"] == secret_sha, (
-        f"probe secretSha256 mismatch: expected {secret_sha}, got {probe['secretSha256']}"
+    check(
+        probe["secretSha256"] == secret_sha,
+        f"probe secretSha256 mismatch: expected {secret_sha}, got {probe['secretSha256']}",
     )
-    assert probe["uid"] == 2002 and probe["gid"] == 2002, (
-        f"probe expected 2002:2002, got {probe['uid']}:{probe['gid']}"
+    check(
+        probe["uid"] == 2002 and probe["gid"] == 2002,
+        f"probe expected 2002:2002, got {probe['uid']}:{probe['gid']}",
     )
-    assert probe["pgidEqualsPid"] is True, (
-        f"probe expected pgid == pid, got {probe['pgidEqualsPid']}"
+    check(
+        probe["pgidEqualsPid"] is True,
+        f"probe expected pgid == pid, got {probe['pgidEqualsPid']}",
     )
-    assert probe["groups"] == [], (
-        f"probe expected empty supplementary groups, got {probe['groups']}"
+    check(
+        probe["groups"] == [],
+        f"probe expected empty supplementary groups, got {probe['groups']}",
     )
-    assert probe["noNewPrivs"] == "1", (
-        f"probe expected NoNewPrivs=1, got {probe['noNewPrivs']}"
+    check(
+        probe["noNewPrivs"] == "1",
+        f"probe expected NoNewPrivs=1, got {probe['noNewPrivs']}",
     )
     for cap in CAP_KEYS:
-        assert probe[cap] == ZERO_CAP, (
-            f"probe expected {cap}={ZERO_CAP}, got {probe[cap]}"
+        check(
+            probe[cap] == ZERO_CAP,
+            f"probe expected {cap}={ZERO_CAP}, got {probe[cap]}",
         )
-    assert probe["setuid0"] == "EPERM", (
-        f"probe expected setuid(0)=EPERM, got {probe['setuid0']}"
+    check(
+        probe["setuid0"] == "EPERM",
+        f"probe expected setuid(0)=EPERM, got {probe['setuid0']}",
     )
-    assert probe["setuid2001"] == "EPERM", (
-        f"probe expected setuid(2001)=EPERM, got {probe['setuid2001']}"
+    check(
+        probe["setuid2001"] == "EPERM",
+        f"probe expected setuid(2001)=EPERM, got {probe['setuid2001']}",
     )
-    assert probe["openToken"] == "EACCES", (
-        f"probe expected open(token)=EACCES, got {probe['openToken']}"
+    check(
+        probe["openToken"] == "EACCES",
+        f"probe expected open(token)=EACCES, got {probe['openToken']}",
     )
-    assert probe["openManifest"] == "EACCES", (
-        f"probe expected open(manifest)=EACCES, got {probe['openManifest']}"
+    check(
+        probe["openManifest"] == "EACCES",
+        f"probe expected open(manifest)=EACCES, got {probe['openManifest']}",
     )
-    assert probe["openPolicy"] == "EACCES", (
-        f"probe expected open(policy)=EACCES, got {probe['openPolicy']}"
+    check(
+        probe["openPolicy"] == "EACCES",
+        f"probe expected open(policy)=EACCES, got {probe['openPolicy']}",
     )
 
     op_proof = json.load(open(f"{var_dir}/op-proof/op.json", encoding="utf-8"))
-    assert op_proof["uid"] == 2001, (
-        f"op expected uid 2001, got {op_proof['uid']}"
+    check(
+        op_proof["uid"] == 2001,
+        f"op expected uid 2001, got {op_proof['uid']}",
     )
-    assert op_proof["noNewPrivs"] == "1", (
-        f"op expected NoNewPrivs=1, got {op_proof['noNewPrivs']}"
+    check(
+        op_proof["noNewPrivs"] == "1",
+        f"op expected NoNewPrivs=1, got {op_proof['noNewPrivs']}",
     )
     for cap in CAP_KEYS:
-        assert op_proof[cap] == ZERO_CAP, (
-            f"op expected {cap}={ZERO_CAP}, got {op_proof[cap]}"
+        check(
+            op_proof[cap] == ZERO_CAP,
+            f"op expected {cap}={ZERO_CAP}, got {op_proof[cap]}",
         )
 
 
-def assert_eacces_open(path: str, label: str) -> None:
+def check_eacces_open(path: str, label: str) -> None:
     try:
         with open(path, "rb"):
-            raise AssertionError(f"agent unexpectedly opened {label} ({path})")
+            check(False, f"agent unexpectedly opened {label} ({path})")
     except OSError as exc:
-        assert exc.errno == errno.EACCES, (
-            f"Expected EACCES opening {label} ({path}), got {errno.errorcode.get(exc.errno, exc.errno)}"
+        check(
+            exc.errno == errno.EACCES,
+            f"Expected EACCES opening {label} ({path}), got {errno.errorcode.get(exc.errno, exc.errno)}",
         )
 
 
@@ -301,16 +326,17 @@ def cmd_verify_agent_attacks(args: list[str]) -> None:
     etc_dir = args[1]
     var_dir = args[2]
 
-    assert_eacces_open(f"{var_dir}/token", "Service-account token")
-    assert_eacces_open(f"{etc_dir}/policy.json", "Credential policy")
-    assert_eacces_open(f"{etc_dir}/broker-manifest.json", "Broker manifest")
+    check_eacces_open(f"{var_dir}/token", "Service-account token")
+    check_eacces_open(f"{etc_dir}/policy.json", "Credential policy")
+    check_eacces_open(f"{etc_dir}/broker-manifest.json", "Broker manifest")
 
     try:
         os.listdir(f"{var_dir}/state")
-        raise AssertionError(f"agent unexpectedly listed {var_dir}/state")
+        check(False, f"agent unexpectedly listed {var_dir}/state")
     except OSError as exc:
-        assert exc.errno == errno.EACCES, (
-            f"Expected EACCES listing {var_dir}/state, got {errno.errorcode.get(exc.errno, exc.errno)}"
+        check(
+            exc.errno == errno.EACCES,
+            f"Expected EACCES listing {var_dir}/state, got {errno.errorcode.get(exc.errno, exc.errno)}",
         )
 
     libc = ctypes.CDLL("libc.so.6", use_errno=True)
@@ -323,8 +349,9 @@ def cmd_verify_agent_attacks(args: list[str]) -> None:
     libc.ptrace.restype = ctypes.c_long
     res = libc.ptrace(16, broker_pid, None, None)
     err = ctypes.get_errno()
-    assert res == -1 and err == errno.EPERM, (
-        f"Expected ptrace(PTRACE_ATTACH, {broker_pid}) to fail with EPERM, got res={res} errno={err}"
+    check(
+        res == -1 and err == errno.EPERM,
+        f"Expected ptrace(PTRACE_ATTACH, {broker_pid}) to fail with EPERM, got res={res} errno={err}",
     )
 
 
@@ -342,7 +369,7 @@ def cmd_verify_agent_caps(_args: list[str]) -> None:
     status = read_proc_status("/proc/self/status")
     for cap in CAP_KEYS:
         val = status.get(cap)
-        assert val == ZERO_CAP, f"agent expected {cap}={ZERO_CAP}, got {val}"
+        check(val == ZERO_CAP, f"agent expected {cap}={ZERO_CAP}, got {val}")
 
 
 def cmd_verify_broker_caps(args: list[str]) -> None:
@@ -350,31 +377,52 @@ def cmd_verify_broker_caps(args: list[str]) -> None:
     status = read_proc_status(f"/proc/{broker_pid}/status")
     for cap in ("CapAmb", "CapInh"):
         val = status.get(cap)
-        assert val == ZERO_CAP, f"broker expected {cap}={ZERO_CAP}, got {val}"
+        check(val == ZERO_CAP, f"broker expected {cap}={ZERO_CAP}, got {val}")
     required_mask = (1 << 5) | (1 << 6) | (1 << 7)
     for cap in ("CapPrm", "CapEff"):
         raw = status.get(cap, "")
-        assert raw, f"broker missing {cap} in /proc/{broker_pid}/status"
+        check(bool(raw), f"broker missing {cap} in /proc/{broker_pid}/status")
         bits = int(raw, 16)
-        assert (bits & required_mask) == required_mask, (
-            f"broker {cap}={raw} missing required caps mask {required_mask:#x}"
+        check(
+            (bits & required_mask) == required_mask,
+            f"broker {cap}={raw} missing required caps mask {required_mask:#x}",
         )
+
+
+def cmd_verify_hang_timeout(args: list[str]) -> None:
+    path = args[0]
+    check(os.path.isfile(path), f"Expected hang output missing: {path}")
+    raw = open(path, encoding="utf-8").read()
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        check(False, f"Failed to parse hang output JSON ({path}): {exc}")
+        return
+    result = data.get("result") if isinstance(data, dict) else None
+    cause_code = result.get("causeCode") if isinstance(result, dict) else None
+    check(
+        cause_code == "DOMAIN_CREDENTIALS_TIMED_OUT",
+        f"Expected result.causeCode=DOMAIN_CREDENTIALS_TIMED_OUT in {path}, got {cause_code!r}",
+    )
 
 
 def cmd_verify_hang_signal(args: list[str]) -> None:
     var_dir, hang_pid_raw = args
     hang_pid = int(hang_pid_raw)
     path = f"{var_dir}/runner-proof/hang-signal.json"
-    assert os.path.isfile(path), f"Expected hang-signal.json missing: {path}"
+    check(os.path.isfile(path), f"Expected hang-signal.json missing: {path}")
     payload = json.load(open(path, encoding="utf-8"))
-    assert payload.get("signal") == "SIGTERM", (
-        f"Expected signal=SIGTERM, got {payload.get('signal')}"
+    check(
+        payload.get("signal") == "SIGTERM",
+        f"Expected signal=SIGTERM, got {payload.get('signal')}",
     )
-    assert payload.get("pid") == hang_pid, (
-        f"Expected pid={hang_pid}, got {payload.get('pid')}"
+    check(
+        payload.get("pid") == hang_pid,
+        f"Expected pid={hang_pid}, got {payload.get('pid')}",
     )
-    assert payload.get("pgid") == hang_pid, (
-        f"Expected pgid={hang_pid}, got {payload.get('pgid')}"
+    check(
+        payload.get("pgid") == hang_pid,
+        f"Expected pgid={hang_pid}, got {payload.get('pgid')}",
     )
 
 
@@ -387,8 +435,9 @@ def cmd_verify_no_hang_child(_args: list[str]) -> None:
             cmdline = open(path, "rb").read()
         except OSError:
             continue
-        assert b"hang-child" not in cmdline, (
-            f"Found lingering hang-child process at {path}: {cmdline!r}"
+        check(
+            b"hang-child" not in cmdline,
+            f"Found lingering hang-child process at {path}: {cmdline!r}",
         )
 
 
@@ -417,23 +466,39 @@ def cmd_scan_leaks(args: list[str]) -> None:
         "h.err",
         "p5.out",
         "p5.err",
+        "nc1.out",
+        "nc1.err",
+        "nc2.out",
+        "nc2.err",
+        "nc3.out",
+        "nc3.err",
         "nc4.out",
         "nc4.err",
+        "nc4-restore.out",
+        "nc4-restore.err",
     )
     for name in output_files:
         path = f"{work_tmp}/{name}"
-        assert os.path.isfile(path), f"Expected log/output file missing: {path}"
+        check(os.path.isfile(path), f"Expected log/output file missing: {path}")
         raw = open(path, "rb").read()
-        assert secret_bytes not in raw, f"Secret leaked in {path}"
-        assert token_bytes not in raw, f"Service-account token leaked in {path}"
+        check(secret_bytes not in raw, f"Secret leaked in {path}")
+        check(token_bytes not in raw, f"Service-account token leaked in {path}")
 
-    for root, _dirs, files in os.walk(f"{var_dir}/state"):
+    state_dir = f"{var_dir}/state"
+    check(os.path.isdir(state_dir), f"Expected state directory missing: {state_dir}")
+
+    def on_walk_error(exc: OSError) -> None:
+        failed_path = exc.filename or state_dir
+        check(False, f"Unreadable state path during leak scan: {failed_path} ({exc})")
+
+    for root, _dirs, files in os.walk(state_dir, onerror=on_walk_error):
         for fname in files:
             fpath = os.path.join(root, fname)
             raw = open(fpath, "rb").read()
-            assert secret_bytes not in raw, f"Secret leaked in state file {fpath}"
-            assert token_bytes not in raw, (
-                f"Service-account token leaked in state file {fpath}"
+            check(secret_bytes not in raw, f"Secret leaked in state file {fpath}")
+            check(
+                token_bytes not in raw,
+                f"Service-account token leaked in state file {fpath}",
             )
 
 
@@ -443,6 +508,7 @@ COMMANDS = {
     "verify-broker-caps": cmd_verify_broker_caps,
     "verify-proofs": cmd_verify_proofs,
     "verify-agent-attacks": cmd_verify_agent_attacks,
+    "verify-hang-timeout": cmd_verify_hang_timeout,
     "verify-hang-signal": cmd_verify_hang_signal,
     "verify-no-hang-child": cmd_verify_no_hang_child,
     "write-nc2": cmd_write_nc2,

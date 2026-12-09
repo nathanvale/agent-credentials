@@ -18,12 +18,13 @@ log() { printf '[verify-linux-broker] %s\n' "$1"; }
 as_agent() { setpriv --reuid="$AGENT_UID" --regid="$AGENT_GID" --init-groups -- "$@"; }
 as_broker() { setpriv --reuid=2001 --regid=2001 --clear-groups "$@"; }
 run_cred() { as_agent /usr/local/bin/credentials "$@"; }
+py() { python3 "$PY_HELPER" "$@"; }
 wait_gone() { local i=0; while [ "$i" -lt "$2" ] && kill -0 "$1" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done; }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --in-container) IN_CONTAINER=1; shift ;;
-    --image) [ "$#" -ge 2 ] && [ -n "${2:-}" ] || die "--image needs ref" "Pass --image <ref>."; IMAGE_REF="$2"; shift 2 ;;
+    --image) [ "$#" -ge 2 ] && [ -n "${2:-}" ] && [[ "${2}" != -* ]] || die "--image needs ref" "Pass --image <ref>."; IMAGE_REF="$2"; shift 2 ;;
     --help|-h) printf 'Usage: %s [--image <ref>] [--in-container]\n' "$0"; exit 0 ;;
     *) die "Unknown arg: $1" "Run $0 --help." ;;
   esac
@@ -48,13 +49,13 @@ dump_diagnostics() {
   DIAG_DUMPED=1
   if [ -n "$WORK_TMP" ] && [ -d "$WORK_TMP" ]; then
     if [ -f "${WORK_TMP}/broker.log" ] && [ -s "${WORK_TMP}/broker.log" ]; then
-      printf '--- broker.log ---\n' >&2
+      printf -- '--- broker.log ---\n' >&2
       cat "${WORK_TMP}/broker.log" >&2 || true
     fi
     local errf
     for errf in "${WORK_TMP}"/*.err; do
       [ -f "$errf" ] && [ -s "$errf" ] || continue
-      printf '--- %s ---\n' "$(basename "$errf")" >&2
+      printf -- '--- %s ---\n' "$(basename "$errf")" >&2
       cat "$errf" >&2 || true
     done
   fi
@@ -182,7 +183,7 @@ run_in_container() {
   printf '%s\n' "$tok" > "${V}/token"; printf '%s' "$sec" > "${V}/fixture-secret"
   chown cred-broker:cred-broker "${V}/token" "${V}/fixture-secret"; chmod 0400 "${V}/token" "${V}/fixture-secret"
 
-  python3 "$PY_HELPER" write-fixtures "$E" "$V" "$O" "$R" "$AGENT_UID"
+  py write-fixtures "$E" "$V" "$O" "$R" "$AGENT_UID"
   if command -v getfacl >/dev/null 2>&1; then
     getfacl -p "${E}/policy.json" "${E}/broker-manifest.json" | grep -qE '^(user|group):[^:]+:' && die "Extended ACL found." "Use plain 0440."
   fi
@@ -197,67 +198,77 @@ run_in_container() {
   [ -S "${R}/broker.sock" ] || die "broker.sock timeout." "Check broker.log."
   [ "$(awk '/^Uid:/{print $2}' "/proc/${BROKER_PID}/status")" = "2001" ] || die "Broker UID mismatch" "Check setpriv launch."
   [ "$(awk '/^NoNewPrivs:/{print $2}' "/proc/${BROKER_PID}/status")" = "1" ] || die "Broker NoNewPrivs not 1" "Launch broker with --no-new-privs."
-  python3 "$PY_HELPER" verify-broker-caps "$BROKER_PID" || die "Broker capability check failed" "Check hardenLinuxBrokerProcess() and setpriv launch."
+  py verify-broker-caps "$BROKER_PID" || die "Broker capability check failed" "Check hardenLinuxBrokerProcess() and setpriv launch."
+
+  run_probe() { run_cred exec --label probe-rule --program "${O}/bin/probe-child" --json; }
 
   log "Proof 1 & 2: agent check + exec probe-rule"
   run_cred check --json >"${WORK_TMP}/c.out" 2>"${WORK_TMP}/c.err"
   rm -f "${V}/runner-proof/probe.json" "${V}/op-proof/op.json"
-  run_cred exec --label probe-rule --program "${O}/bin/probe-child" --json >"${WORK_TMP}/e.out" 2>"${WORK_TMP}/e.err"
-  python3 "$PY_HELPER" verify-proofs "$WORK_TMP" "$V" "$sec" "$tok" "$sec_sha"
+  run_probe >"${WORK_TMP}/e.out" 2>"${WORK_TMP}/e.err"
+  py verify-proofs "$WORK_TMP" "$V" "$sec" "$tok" "$sec_sha"
 
   log "Proof 3: agent attacks fail (EACCES/EPERM)"
   as_agent python3 "$PY_HELPER" verify-agent-attacks "$BROKER_PID" "$E" "$V"
 
   log "Proof 4: hanging child timeout"
   rm -f "${V}/runner-proof/hang.pid" "${V}/runner-proof/hang-signal.json"
-  local t0 t1 hrc=0; t0="$(date +%s)"; set +e
-  run_cred exec --label hang-rule --program "${O}/bin/hang-child" --json >"${WORK_TMP}/h.out" 2>"${WORK_TMP}/h.err"; hrc=$?; set -e
+  local t0 t1 rc=0; t0="$(date +%s)"; set +e
+  run_cred exec --label hang-rule --program "${O}/bin/hang-child" --json >"${WORK_TMP}/h.out" 2>"${WORK_TMP}/h.err"; rc=$?; set -e
   t1="$(date +%s)"
-  [ "$hrc" -ne 0 ] && [ $((t1 - t0)) -le 12 ] && grep -q 'DOMAIN_CREDENTIALS_TIMED_OUT' "${WORK_TMP}/h.out" || die "hang-rule failed ($hrc)" "Check timeout/CAP_KILL."
+  [ "$rc" -ne 0 ] && [ $((t1 - t0)) -le 12 ] || die "hang-rule failed ($rc)" "Check timeout/CAP_KILL."
+  py verify-hang-timeout "${WORK_TMP}/h.out"
   [ -f "${V}/runner-proof/hang.pid" ] || die "hang-child did not write hang.pid" "Check hang-child fixture."
   local hang_pid
   hang_pid="$(cat "${V}/runner-proof/hang.pid")"
   wait_gone "$hang_pid" 30
   ! kill -0 "$hang_pid" 2>/dev/null || die "hang-child still alive (pid=${hang_pid})" "Check process-group kill."
-  python3 "$PY_HELPER" verify-hang-signal "$V" "$hang_pid"
-  python3 "$PY_HELPER" verify-no-hang-child
+  py verify-hang-signal "$V" "$hang_pid"
+  py verify-no-hang-child
   run_cred pending --json >/dev/null; run_cred check --json >/dev/null
 
   log "Proof 5: cross-UID SO_PEERCRED refusal as cred-runner"
   rm -f "${V}/op-proof/op.json"
-  local p5_rc=0; set +e
-  setpriv --reuid=2002 --regid=2002 --clear-groups -- /usr/local/bin/credentials check --json >"${WORK_TMP}/p5.out" 2>"${WORK_TMP}/p5.err"; p5_rc=$?; set -e
-  [ "$p5_rc" -eq 3 ] && grep -q 'DOMAIN_CREDENTIALS_UNAVAILABLE' "${WORK_TMP}/p5.out" && [ ! -e "${V}/op-proof/op.json" ] || die "Proof 5 SO_PEERCRED refusal failed (rc=${p5_rc})" "Ensure broker rejects unapproved peer UIDs before running adapters."
+  rc=0; set +e
+  setpriv --reuid=2002 --regid=2002 --clear-groups -- /usr/local/bin/credentials check --json >"${WORK_TMP}/p5.out" 2>"${WORK_TMP}/p5.err"; rc=$?; set -e
+  [ "$rc" -eq 3 ] && grep -q 'DOMAIN_CREDENTIALS_UNAVAILABLE' "${WORK_TMP}/p5.out" && [ ! -e "${V}/op-proof/op.json" ] || die "Proof 5 failed (rc=${rc})" "Reject unapproved peer UIDs."
+  run_cred check --json >/dev/null
 
   log "NC1..NC4 negative controls"
-  local nc1_rc=0; set +e
-  timeout 10 setpriv --reuid="$AGENT_UID" --regid="$AGENT_GID" --init-groups -- "${L}/credential-broker" --manifest "${E}/broker-manifest.json" >"${WORK_TMP}/nc1.out" 2>"${WORK_TMP}/nc1.err"; nc1_rc=$?; set -e
-  [ "$nc1_rc" -ne 0 ] && [ "$nc1_rc" -ne 124 ] && grep -q 'manifest-unreadable' "${WORK_TMP}/nc1.err" || die "NC1 failed (rc=${nc1_rc})" "Expected manifest-unreadable refusal when run as agent."
+  rc=0; set +e
+  timeout 10 setpriv --reuid="$AGENT_UID" --regid="$AGENT_GID" --init-groups -- "${L}/credential-broker" --manifest "${E}/broker-manifest.json" >"${WORK_TMP}/nc1.out" 2>"${WORK_TMP}/nc1.err"; rc=$?; set -e
+  [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && grep -q 'manifest-unreadable' "${WORK_TMP}/nc1.err" || die "NC1 failed (rc=${rc})" "Expected manifest-unreadable as agent."
 
-  python3 "$PY_HELPER" write-nc2 "$E"
-  local nc2_rc=0; set +e
-  timeout 10 setpriv --reuid=2001 --regid=2001 --clear-groups -- "${L}/credential-broker" --manifest "${E}/nc2.json" >"${WORK_TMP}/nc2.out" 2>"${WORK_TMP}/nc2.err"; nc2_rc=$?; set -e
+  py write-nc2 "$E"
+  rc=0; set +e
+  timeout 10 setpriv --reuid=2001 --regid=2001 --clear-groups -- "${L}/credential-broker" --manifest "${E}/nc2.json" >"${WORK_TMP}/nc2.out" 2>"${WORK_TMP}/nc2.err"; rc=$?; set -e
   rm -f "${E}/nc2.json"
-  [ "$nc2_rc" -ne 0 ] && [ "$nc2_rc" -ne 124 ] && grep -q 'manifest-invalid' "${WORK_TMP}/nc2.err" || die "NC2 failed (rc=${nc2_rc})" "Expected manifest-invalid refusal when runnerUid equals brokerUid."
+  [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && grep -q 'manifest-invalid' "${WORK_TMP}/nc2.err" || die "NC2 failed (rc=${rc})" "Expected manifest-invalid when runnerUid==brokerUid."
 
-  [ "$(as_broker --inh-caps=+kill --ambient-caps=+kill -- awk '/^CapAmb:/{print $2}' /proc/self/status)" != "$Z" ] || die "NC3 CapAmb sensor failed" "Expected non-zero CapAmb without hardening."
-  local nc3_rc=0; set +e
-  timeout 10 "${L}/credential-broker" --manifest "${E}/broker-manifest.json" >"${WORK_TMP}/nc3.out" 2>"${WORK_TMP}/nc3.err"; nc3_rc=$?; set -e
-  [ "$nc3_rc" -ne 0 ] && [ "$nc3_rc" -ne 124 ] && grep -q 'hardening failed (root-uid)' "${WORK_TMP}/nc3.err" || die "NC3 failed (rc=${nc3_rc})" "Expected hardening failed (root-uid) refusal when run as UID 0."
+  [ "$(as_broker --inh-caps=+kill --ambient-caps=+kill -- awk '/^CapAmb:/{print $2}' /proc/self/status)" != "$Z" ] || die "NC3 CapAmb sensor failed" "Expected non-zero CapAmb."
+  rc=0; set +e
+  timeout 10 "${L}/credential-broker" --manifest "${E}/broker-manifest.json" >"${WORK_TMP}/nc3.out" 2>"${WORK_TMP}/nc3.err"; rc=$?; set -e
+  [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && grep -q 'hardening failed (root-uid)' "${WORK_TMP}/nc3.err" || die "NC3 failed (rc=${rc})" "Expected hardening failed (root-uid) as UID 0."
 
+  cp "${O}/bin/op" "${WORK_TMP}/op.orig"
   printf '\n' >> "${O}/bin/op"; rm -f "${V}/op-proof/op.json"
-  local nc4_rc=0; set +e
-  run_cred exec --label probe-rule --program "${O}/bin/probe-child" --json >"${WORK_TMP}/nc4.out" 2>"${WORK_TMP}/nc4.err"; nc4_rc=$?; set -e
-  [ "$nc4_rc" -eq 3 ] && grep -q 'DOMAIN_CREDENTIALS_UNAVAILABLE' "${WORK_TMP}/nc4.out" && [ ! -e "${V}/op-proof/op.json" ] || die "NC4 failed ($nc4_rc)" "Block tampered op."
+  rc=0; set +e
+  run_probe >"${WORK_TMP}/nc4.out" 2>"${WORK_TMP}/nc4.err"; rc=$?; set -e
+  [ "$rc" -eq 3 ] && grep -q 'DOMAIN_CREDENTIALS_UNAVAILABLE' "${WORK_TMP}/nc4.out" && [ ! -e "${V}/op-proof/op.json" ] || die "NC4 failed ($rc)" "Block tampered op."
+  cp "${WORK_TMP}/op.orig" "${O}/bin/op"
+  chown root:root "${O}/bin/op" && chmod 0755 "${O}/bin/op"
+  rc=0; set +e
+  run_probe >"${WORK_TMP}/nc4-restore.out" 2>"${WORK_TMP}/nc4-restore.err"; rc=$?; set -e
+  [ "$rc" -eq 0 ] && [ -f "${V}/op-proof/op.json" ] || die "NC4 restore failed (rc=${rc})" "Expected exec to succeed after restoring op."
 
   log "Graceful SIGTERM shutdown"
   kill -TERM "$BROKER_PID"; wait_gone "$BROKER_PID" 100
   kill -0 "$BROKER_PID" 2>/dev/null && die "Broker hung" "Check SIGTERM."
-  local trc=0; wait "$BROKER_PID" || trc=$?; BROKER_PID=""
-  ( [ "$trc" -eq 0 ] || [ "$trc" -eq 143 ] ) && [ ! -e "${R}/broker.sock" ] || die "Unclean SIGTERM ($trc)" "Unlink socket."
+  rc=0; wait "$BROKER_PID" || rc=$?; BROKER_PID=""
+  ( [ "$rc" -eq 0 ] || [ "$rc" -eq 143 ] ) && [ ! -e "${R}/broker.sock" ] || die "Unclean SIGTERM ($rc)" "Unlink socket."
 
   log "Scanning logs, outputs, and state for secret or token leaks"
-  python3 "$PY_HELPER" scan-leaks "$WORK_TMP" "$V" "$sec" "$tok"
+  py scan-leaks "$WORK_TMP" "$V" "$sec" "$tok"
 
   log "All three-UID Linux broker checks and negative controls passed."
 }

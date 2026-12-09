@@ -174,6 +174,16 @@ describe("spec 4 ticket 3: Linux broker harness and systemd unit template", () =
     expect(bogusRun.status).toBe(1);
     expect(bogusRun.stderr).toContain("Repair:");
 
+    const missingImageValueRun = spawnSync(
+      harnessPath,
+      ["--image", "--in-container"],
+      {
+        encoding: "utf8",
+      },
+    );
+    expect(missingImageValueRun.status).toBe(1);
+    expect(missingImageValueRun.stderr).toContain("Repair:");
+
     const helperStat = statSync(helperPath);
     expect(helperStat.isFile()).toBe(true);
     const pyCompile = spawnSync(
