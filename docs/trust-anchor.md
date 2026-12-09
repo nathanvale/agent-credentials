@@ -95,20 +95,21 @@ Fields accepted by the `local-macos` **Trust anchor**:
 - `kind` (required): must be `"local-macos"`.
 - `policyPath` (required): absolute path to the **Root-owned** **Credential policy** inside a **Root chain** (for example `/private/etc/agent-credentials/policy.json`).
 - `stateRoot` (required): absolute path to the owner's runtime state folder (for example `/Users/<owner>/.local/state/agent-credentials`).
-- `opPath` (optional): absolute path to the 1Password CLI binary; defaults to `/opt/homebrew/bin/op` and is verified at runtime by the **Codesign verifier**.
+- `opPath` (optional): absolute path to the signed 1Password CLI binary, verified at runtime by the **Codesign verifier**. Defaults to `/opt/homebrew/bin/op` (Homebrew on Apple Silicon); on Intel Macs, Homebrew installs `op` at `/usr/local/bin/op`, so Intel hosts must set `opPath` explicitly (or resolve it with `command -v op`).
 - `policySha256` (optional): 64-character lowercase hex **Policy digest** verified against the exact bytes read from `policy.json`'s `O_NOFOLLOW` file descriptor.
 
-Write `/private/etc/agent-credentials/trust-anchor.json` (omit `opPath` to keep the `/opt/homebrew/bin/op` default):
+Write `/private/etc/agent-credentials/trust-anchor.json` after verifying `OP_PATH` points to your signed `op` binary (`/opt/homebrew/bin/op` on Apple Silicon or `/usr/local/bin/op` on Intel Macs; Apple Silicon hosts may omit `opPath` to use the `/opt/homebrew/bin/op` default):
 
 ```sh
 OWNER="$(id -un)"
+OP_PATH="$(command -v op)"
 
 cat <<EOF | sudo tee /private/etc/agent-credentials/trust-anchor.json >/dev/null
 {
   "kind": "local-macos",
   "policyPath": "/private/etc/agent-credentials/policy.json",
   "stateRoot": "/Users/${OWNER}/.local/state/agent-credentials",
-  "opPath": "/opt/homebrew/bin/op"
+  "opPath": "${OP_PATH}"
 }
 EOF
 
@@ -120,6 +121,7 @@ To pin the **Policy digest** as well, compute `POLICY_SHA256` and include `"poli
 
 ```sh
 OWNER="$(id -un)"
+OP_PATH="$(command -v op)"
 POLICY_SHA256="$(sudo shasum -a 256 /private/etc/agent-credentials/policy.json | awk '{print $1}')"
 
 cat <<EOF | sudo tee /private/etc/agent-credentials/trust-anchor.json >/dev/null
@@ -127,7 +129,7 @@ cat <<EOF | sudo tee /private/etc/agent-credentials/trust-anchor.json >/dev/null
   "kind": "local-macos",
   "policyPath": "/private/etc/agent-credentials/policy.json",
   "stateRoot": "/Users/${OWNER}/.local/state/agent-credentials",
-  "opPath": "/opt/homebrew/bin/op",
+  "opPath": "${OP_PATH}",
   "policySha256": "${POLICY_SHA256}"
 }
 EOF
@@ -142,13 +144,14 @@ Whenever you edit `/private/etc/agent-credentials/policy.json`, recompute `POLIC
 
 Follow this order so no held **Pending case** is orphaned during cutover:
 
-1. **Drain pending cases first** using the existing binary and confirm no held or unresolved **Pending case** remains (if any cases are listed, wait for in-flight runs to finish and rerun `pending --json` until the list is empty):
+1. **Drain pending cases first** using the existing binary. `pending --json` is read-only and lists both `held` (in-flight) and `unresolved` **Pending case** records:
 
    ```sh
    ~/.local/bin/credentials pending --json
    ```
 
-   If the **Trust anchor** points at a new `stateRoot`, it does not read legacy case records from a previous state folder.
+   - For any `held` (in-flight) case, wait for the running command to finish and rerun `pending --json` until no `held` cases remain.
+   - For any `unresolved` case (which stays listed because `pending` is read-only), inspect its record, verify or rerun the underlying command externally, and confirm no unverified side effects remain before cutover. If the **Trust anchor** points at a new `stateRoot`, it does not read legacy case records from a previous state folder.
 
 2. **Install the root-owned binary, Launch shim, Credential policy, and Trust anchor** using sections 1 through 4.
 3. **Remove the legacy user-owned install** so a same-UID process cannot shadow or re-invoke it. If the old shim pointed at a separate user-owned compiled binary, remove that specific binary file as well rather than running `rm -rf` on an unowned folder:
