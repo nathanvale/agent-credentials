@@ -9,7 +9,7 @@ You declare what an agent may run in a root-owned credential policy. The agent r
 `agent-credentials` supports two delivery modes, chosen by command and policy rule (`rules` or `sshRules`).
 
 - **Secret delivery (`credentials exec`).** `agent-credentials` reads the secret (for example, an API token) from your provider and delivers it into one approved binary by standard input or one named environment variable, using an allowlisted argument shape. It withholds child stdout so prompt injection cannot print the secret back to the agent.
-- **Proof-of-possession delivery (`credentials ssh`).** No private key bytes enter the child process or touch disk. `agent-credentials` starts a single-use signing socket that holds the key only in memory, binds it to one pinned host key through `session-bind@openssh.com`, signs one login, and passes stdout, stderr, and exit codes straight through.
+- **Proof-of-possession delivery (`credentials ssh`).** No private key bytes enter the child process or touch disk. `agent-credentials` starts a single-use signing socket that holds the key only in memory, binds it to one pinned host key through `session-bind@openssh.com`, signs one login, and passes stdout, stderr, and exit codes straight through. The release build enables `credentials ssh` on macOS; the Linux credential broker path currently refuses it (see [SSH signing delivery](docs/ssh-signing.md)).
 
 ## Security boundaries
 
