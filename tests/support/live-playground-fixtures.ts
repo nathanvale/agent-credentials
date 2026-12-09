@@ -1,8 +1,20 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, watch, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  watch,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { join } from "node:path";
 import { buildLaunchShim } from "../../src/builds/launch-shim.ts";
 import { readAbsolutePath } from "../../src/shared/secret-references.ts";
+import {
+  type OpRateLimitReadResult,
+  type RateLimitRequestCount,
+  runWithServiceAccountRateLimitCheck,
+  type ServiceAccountRateLimitCause,
+} from "./live-playground-rate-limit.ts";
 
 const repoRoot = join(import.meta.dir, "../..");
 export const playgroundKey = "agent-credentials-playground";
@@ -97,6 +109,7 @@ export function runPlaygroundOp(
   token: string,
 ): {
   readonly exitCode: number;
+  readonly signalCode: string | null;
   readonly stdout: string;
   readonly stderr: string;
 } {
@@ -119,9 +132,64 @@ export function runPlaygroundOp(
   }
   return {
     exitCode: result.exitCode,
+    signalCode:
+      result.signalCode === undefined ? null : String(result.signalCode),
     stdout: result.stdout.toString(),
     stderr: result.stderr.toString(),
   };
+}
+
+class ServiceAccountRateLimitError extends Error {
+  readonly rateLimitCause: ServiceAccountRateLimitCause;
+
+  constructor(rateLimitCause: ServiceAccountRateLimitCause, message: string) {
+    super(message);
+    this.name = "ServiceAccountRateLimitError";
+    this.rateLimitCause = rateLimitCause;
+  }
+}
+
+function writeStandardErrorLine(line: string): void {
+  try {
+    writeSync(2, `${line}\n`);
+  } catch (error) {
+    if (Reflect.get(Object(error), "code") !== "EPIPE") throw error;
+  }
+}
+
+function requestCount(value: number): RateLimitRequestCount {
+  return { kind: "request-count", value };
+}
+
+export async function withPlaygroundRateLimitCheck<T>(
+  options: {
+    readonly userHome: string;
+    readonly token: string;
+    readonly rawReserve: string | undefined;
+    readonly expectedReads: number;
+    readonly expectedWrites: number;
+  },
+  run: () => Promise<T>,
+): Promise<T> {
+  const result = await runWithServiceAccountRateLimitCheck(
+    {
+      readRateLimit: (): OpRateLimitReadResult =>
+        runPlaygroundOp(
+          ["service-account", "ratelimit", "--format", "json"],
+          options.userHome,
+          options.token,
+        ),
+      writeLine: writeStandardErrorLine,
+      rawReserve: options.rawReserve,
+      expectedReads: requestCount(options.expectedReads),
+      expectedWrites: requestCount(options.expectedWrites),
+    },
+    run,
+  );
+  if (!result.ok) {
+    throw new ServiceAccountRateLimitError(result.cause, result.message);
+  }
+  return result.value;
 }
 
 export function inspectProcessEnv(pid: number): string {

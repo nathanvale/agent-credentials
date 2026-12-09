@@ -76,7 +76,7 @@ const apfsModifyPermissions = new Set([
   "chown",
 ]);
 
-function readObjectField(value: unknown, field: string): unknown {
+export function readObjectField(value: unknown, field: string): unknown {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return undefined;
   }
