@@ -1,7 +1,7 @@
 import type { KeyObject } from "node:crypto";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -14,12 +14,17 @@ import {
 } from "../shared/secret-references.ts";
 import { runSigningSocketRequest } from "./signing-socket-binding.ts";
 import { readSshHostPublicKey } from "./ssh-key.ts";
+import {
+  signingSocketFolderName,
+  sweepStaleSocketFolders,
+} from "./stale-socket-sweep.ts";
 
 const maxFrameBytes = 65_536;
 const maxBufferBytes = 131_072;
 const maxWriteBufferBytes = 131_072;
 const maxConnections = 4;
 const idleTimeoutMilliseconds = 5_000;
+const staleAgeMilliseconds = 3_600_000;
 const unixSocketHeaderBytes = 2;
 const unixSocketSunLenLimit = 100;
 const defaultSshPort = 22;
@@ -47,6 +52,18 @@ type SshSigningSocketOptions = {
   readonly socketRoot?: string;
   readonly socketMode?: number;
   readonly signal?: AbortSignal;
+  readonly idleTimeoutMs?: number;
+  readonly boundTimeoutMs?: number;
+  readonly waitForIdle?: (ms: number, signal: AbortSignal) => Promise<void>;
+  readonly staleAgeMs?: number;
+  readonly nowMs?: () => number;
+  readonly currentUid?: number;
+};
+
+type IdleTiming = {
+  readonly idleTimeoutMs: number;
+  readonly boundTimeoutMs: number;
+  readonly waitForIdle: (ms: number, signal: AbortSignal) => Promise<void>;
 };
 
 type SshSigningSocket = {
@@ -99,15 +116,43 @@ function writeReply(socket: Socket, reply: Buffer): void {
   }
 }
 
-function startIdleTimer(socket: Socket, connection: ConnectionState): void {
+export function limitPeerBytes(
+  buffered: Buffer,
+  chunk: Buffer,
+): Buffer | undefined {
+  return buffered.length + chunk.length > maxBufferBytes
+    ? undefined
+    : Buffer.concat([buffered, chunk]);
+}
+
+function waitWithTimer(ms: number, signal: AbortSignal): Promise<void> {
+  return delay(ms, undefined, { signal });
+}
+
+function readIdleTiming(options: SshSigningSocketOptions): IdleTiming {
+  const idleTimeoutMs = options.idleTimeoutMs ?? idleTimeoutMilliseconds;
+  return {
+    idleTimeoutMs,
+    boundTimeoutMs: options.boundTimeoutMs ?? idleTimeoutMs,
+    waitForIdle: options.waitForIdle ?? waitWithTimer,
+  };
+}
+
+function startIdleTimer(
+  socket: Socket,
+  connection: ConnectionState,
+  timing: IdleTiming,
+): void {
   connection.idleAbort.abort();
+  if (socket.destroyed) return;
   const controller = new AbortController();
   connection.idleAbort = controller;
-  void delay(idleTimeoutMilliseconds, undefined, {
-    signal: controller.signal,
-  }).then(
+  const awaitsReply =
+    connection.bind.kind === "bound" && connection.buffer.length === 0;
+  const limit = awaitsReply ? timing.boundTimeoutMs : timing.idleTimeoutMs;
+  void timing.waitForIdle(limit, controller.signal).then(
     () => {
-      if (!socket.destroyed) socket.destroy();
+      if (!controller.signal.aborted && !socket.destroyed) socket.destroy();
     },
     () => {},
   );
@@ -147,6 +192,7 @@ function attachSocketConnection(
   state: SocketMutableState,
   options: SshSigningSocketOptions,
   pinnedHostKeyObject: KeyObject,
+  timing: IdleTiming,
 ): void {
   if (state.lifecycle !== "listening" || activeSockets.size >= maxConnections) {
     socket.destroy();
@@ -158,7 +204,7 @@ function attachSocketConnection(
     bind: { kind: "unbound" },
     idleAbort: new AbortController(),
   };
-  startIdleTimer(socket, connection);
+  startIdleTimer(socket, connection, timing);
 
   socket.on("error", () => {
     connection.idleAbort.abort();
@@ -169,13 +215,12 @@ function attachSocketConnection(
     activeSockets.delete(socket);
   });
   socket.on("data", (chunk: Buffer) => {
-    startIdleTimer(socket, connection);
-    const nextLength = connection.buffer.length + chunk.length;
-    if (nextLength > maxBufferBytes) {
+    const buffered = limitPeerBytes(connection.buffer, chunk);
+    if (buffered === undefined) {
       socket.destroy();
       return;
     }
-    connection.buffer = Buffer.concat([connection.buffer, chunk]);
+    connection.buffer = buffered;
     drainConnectionFrames(
       socket,
       connection,
@@ -183,6 +228,7 @@ function attachSocketConnection(
       options,
       pinnedHostKeyObject,
     );
+    startIdleTimer(socket, connection, timing);
   });
 }
 
@@ -248,7 +294,13 @@ export async function startSshSigningSocket(
   }
 
   const root = options.socketRoot ?? tmpdir();
-  const directory = mkdtempSync(join(root, "ac-ssh-"));
+  sweepStaleSocketFolders(root, {
+    currentUid: options.currentUid ?? userInfo().uid,
+    nowMs: (options.nowMs ?? Date.now)(),
+    staleAgeMs: options.staleAgeMs ?? staleAgeMilliseconds,
+  });
+  const timing = readIdleTiming(options);
+  const directory = mkdtempSync(join(root, signingSocketFolderName));
   chmodSync(directory, 0o700);
   const rawSocketPath = join(directory, "s");
   const rawKnownHostsPath = join(directory, "kh");
@@ -268,6 +320,7 @@ export async function startSshSigningSocket(
       state,
       options,
       pinnedHostKeyObject,
+      timing,
     );
   });
 

@@ -9,10 +9,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
-  readSshHost,
   readSshHostKey,
-  readSshHostService,
-  readSshUser,
   requireAbsolutePath,
 } from "../../src/shared/secret-references.ts";
 import {
@@ -28,6 +25,7 @@ import {
   generateEd25519Pair,
   sendAgentFrame,
 } from "../support/ssh-loopback-fixtures.ts";
+import { requireSshEndpoint } from "../support/ssh-signing-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
 
 const cleanupDirs: string[] = [];
@@ -40,16 +38,6 @@ afterEach(() => {
     }
   }
 });
-
-function requireSshEndpoint(hostRaw: string, portRaw: number, userRaw: string) {
-  const host = readSshHost(hostRaw);
-  const port = readSshHostService(portRaw);
-  const user = readSshUser(userRaw);
-  if (host === undefined || port === undefined || user === undefined) {
-    throw new Error("Expected valid SSH host, port, and user.");
-  }
-  return { host, port, user };
-}
 
 function makeTrackedFolder(prefix: string): string {
   const dir = testFolder(prefix);

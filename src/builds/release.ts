@@ -32,6 +32,7 @@ import {
   buildCliContract,
   buildTrustAnchorRefusalContract,
   checkCliCommand,
+  checkJsonOption,
   runBuildProcess,
   type TrustAnchorBuildResult,
 } from "./launch-shim.ts";
@@ -163,7 +164,7 @@ async function runContractWithCapture(
     return typeof process.exitCode === "number" ? process.exitCode : 0;
   }
   const ran = await runInProcess(contract, setup)(argv);
-  const rendered = renderInProcessOutput(ran, argv.includes("--json"));
+  const rendered = renderInProcessOutput(ran, checkJsonOption(argv));
   if (rendered.stdout.length > 0) {
     options.writeStdout(rendered.stdout);
   }
@@ -191,7 +192,7 @@ async function runBrokerClientAnchor(
     ...(options?.signal === undefined ? {} : { signal: options.signal }),
   });
   if (!called.ok) {
-    const refusalArgv = argv.includes("--json")
+    const refusalArgv = checkJsonOption(argv)
       ? ["unavailable", "--json"]
       : ["unavailable"];
     return await runContractWithCapture(
@@ -241,7 +242,7 @@ export async function runReleaseCli(
       : releaseTrustAnchorPath());
   const anchorRead = readTrustAnchor(anchorPath, host);
   if (!anchorRead.ok) {
-    const refusalArgv = argv.includes("--json")
+    const refusalArgv = checkJsonOption(argv)
       ? ["unconfigured", "--json"]
       : ["unconfigured"];
     return await runContractWithCapture(

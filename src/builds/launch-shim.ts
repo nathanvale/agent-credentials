@@ -77,6 +77,14 @@ export function buildLaunchShim(
   }
 }
 
+export function checkJsonOption(argv: readonly string[]): boolean {
+  for (const token of argv) {
+    if (token === "--") return false;
+    if (token === "--json") return true;
+  }
+  return false;
+}
+
 export function checkCliCommand(argv: readonly string[]): boolean {
   if (argv.length === 0) return true;
   for (const token of argv) {
@@ -342,7 +350,7 @@ export function buildTrustAnchorRun(
         built.platform ?? host.platform,
       ),
       setup: undefined,
-      argv: argv.includes("--json")
+      argv: checkJsonOption(argv)
         ? ["unconfigured", "--json"]
         : ["unconfigured"],
     };
@@ -367,7 +375,7 @@ export async function runBuildProcess(
   run: (argv: readonly string[]) => Promise<void>,
 ): Promise<void> {
   if (Object.keys(process.env).length > 0) {
-    const argv = process.argv.includes("--json")
+    const argv = checkJsonOption(process.argv.slice(2))
       ? ["unavailable", "--json"]
       : ["unavailable"];
     await runProcess(nonEmptyEnvironmentRefusalContract())(argv);

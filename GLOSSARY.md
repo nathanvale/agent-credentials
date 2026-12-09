@@ -61,6 +61,10 @@ _Avoid_: ssh agent (for our socket), auth socket, signing daemon
 Cryptographic check in a **Signing socket** that a connection's SSH session identity was signed by the pinned server host key and is not forwarded; see also **Signing socket**.
 _Avoid_: destination binding (unqualified), host pinning
 
+**Stale socket sweep**:
+The removal, when a **Signing socket** starts, of socket folders that earlier runs of the same user left behind and that are older than a safe age; see also **Signing socket**.
+_Avoid_: socket cleanup, folder purge, garbage collection
+
 **Secret delivery**:
 The channel by which an approved program receives a secret from an **Access rule**, either standard input or one named environment variable; see also **Read-once secret**.
 Here Secret delivery means the transfer channel, not software delivery or the runtime event of passing the secret.

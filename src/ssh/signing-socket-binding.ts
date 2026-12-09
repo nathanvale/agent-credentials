@@ -1,4 +1,5 @@
 import { type KeyObject, sign, verify } from "node:crypto";
+import { readSshFields, type SshFieldSource } from "./ssh-fields.ts";
 
 const sshAgentRequestIdentities = 11;
 const sshAgentIdentitiesAnswer = 12;
@@ -7,6 +8,9 @@ const sshAgentSignResponse = 14;
 const sshAgentExtension = 27;
 const sshAgentFailure = 5;
 const sshAgentSuccess = 6;
+const mutatingAgentRequests: ReadonlySet<number> = new Set([
+  17, 18, 19, 20, 21, 22, 23, 25, 26,
+]);
 
 const sessionBindExtension = "session-bind@openssh.com";
 const ed25519Algorithm = "ssh-ed25519";
@@ -17,11 +21,6 @@ const sshMsgUserauthRequest = 50;
 const ed25519SignatureBytes = 64;
 const agentIdentityComment = "agent-credentials";
 const maxSignatures = 1;
-
-type Cursor = {
-  readonly buffer: Buffer;
-  offset: number;
-};
 
 type ConnectionBindState =
   | { readonly kind: "unbound" }
@@ -41,39 +40,6 @@ type SigningSocketRequestContext = {
   readonly pinnedHostKeyBlob: Uint8Array;
   readonly pinnedHostKeyObject: KeyObject;
 };
-
-function readUint8(cursor: Cursor): number | undefined {
-  if (cursor.offset + 1 > cursor.buffer.length) return undefined;
-  const value = cursor.buffer[cursor.offset];
-  cursor.offset += 1;
-  return value;
-}
-
-function readUint32(cursor: Cursor): number | undefined {
-  if (cursor.offset + 4 > cursor.buffer.length) return undefined;
-  const value = cursor.buffer.readUInt32BE(cursor.offset);
-  cursor.offset += 4;
-  return value;
-}
-
-function readSshBytes(cursor: Cursor): Buffer | undefined {
-  const length = readUint32(cursor);
-  if (length === undefined || cursor.offset + length > cursor.buffer.length) {
-    return undefined;
-  }
-  const slice = cursor.buffer.subarray(cursor.offset, cursor.offset + length);
-  cursor.offset += length;
-  return slice;
-}
-
-function readSshUtf8(cursor: Cursor): string | undefined {
-  const bytes = readSshBytes(cursor);
-  return bytes === undefined ? undefined : bytes.toString("utf8");
-}
-
-function isAtEnd(cursor: Cursor): boolean {
-  return cursor.offset === cursor.buffer.length;
-}
 
 function encodeSshBytes(bytes: Uint8Array): Buffer {
   const result = Buffer.alloc(4 + bytes.length);
@@ -112,14 +78,14 @@ function buildIdentitiesReply(publicKeyBlob: Uint8Array): Buffer {
 }
 
 function parseEd25519SignatureBlob(blob: Buffer): Buffer | undefined {
-  const cursor: Cursor = { buffer: blob, offset: 0 };
-  const algorithm = readSshUtf8(cursor);
-  const rawSignature = readSshBytes(cursor);
+  const cursor = readSshFields(blob);
+  const algorithm = cursor.text();
+  const rawSignature = cursor.bytes();
   if (
     algorithm !== ed25519Algorithm ||
     rawSignature === undefined ||
     rawSignature.length !== ed25519SignatureBytes ||
-    !isAtEnd(cursor)
+    !cursor.finished()
   ) {
     return undefined;
   }
@@ -131,12 +97,12 @@ function verifySessionBindBody(
   pinnedHostKeyBlob: Uint8Array,
   pinnedHostKeyObject: KeyObject,
 ): Uint8Array | undefined {
-  const cursor: Cursor = { buffer: body, offset: 0 };
-  const extensionName = readSshUtf8(cursor);
-  const hostKeyBlob = readSshBytes(cursor);
-  const sessionId = readSshBytes(cursor);
-  const signatureBlob = readSshBytes(cursor);
-  const isForwarding = readUint8(cursor);
+  const cursor = readSshFields(body);
+  const extensionName = cursor.text();
+  const hostKeyBlob = cursor.bytes();
+  const sessionId = cursor.bytes();
+  const signatureBlob = cursor.bytes();
+  const isForwarding = cursor.uint8();
   if (
     extensionName !== sessionBindExtension ||
     hostKeyBlob === undefined ||
@@ -144,7 +110,7 @@ function verifySessionBindBody(
     sessionId.length === 0 ||
     signatureBlob === undefined ||
     isForwarding !== 0 ||
-    !isAtEnd(cursor)
+    !cursor.finished()
   ) {
     return undefined;
   }
@@ -162,14 +128,14 @@ function verifySessionBindBody(
 }
 
 function verifyUserauthMethodPayload(
-  cursor: Cursor,
+  cursor: SshFieldSource,
   method: string,
   clientPublicKeyBlob: Uint8Array,
   pinnedHostKeyBlob: Uint8Array,
 ): boolean {
-  const hasSignature = readUint8(cursor);
-  const algorithm = readSshUtf8(cursor);
-  const clientKeyBlob = readSshBytes(cursor);
+  const hasSignature = cursor.uint8();
+  const algorithm = cursor.text();
+  const clientKeyBlob = cursor.bytes();
   if (
     hasSignature !== 1 ||
     algorithm !== ed25519Algorithm ||
@@ -179,14 +145,14 @@ function verifyUserauthMethodPayload(
     return false;
   }
   if (method === publickeyMethod) {
-    return isAtEnd(cursor);
+    return cursor.finished();
   }
   if (method === publickeyHostboundMethod) {
-    const serverHostKeyBlob = readSshBytes(cursor);
+    const serverHostKeyBlob = cursor.bytes();
     return (
       serverHostKeyBlob !== undefined &&
       Buffer.compare(serverHostKeyBlob, pinnedHostKeyBlob) === 0 &&
-      isAtEnd(cursor)
+      cursor.finished()
     );
   }
   return false;
@@ -199,12 +165,12 @@ function verifyUserauthPayload(
   clientPublicKeyBlob: Uint8Array,
   pinnedHostKeyBlob: Uint8Array,
 ): boolean {
-  const cursor: Cursor = { buffer: data, offset: 0 };
-  const sessionId = readSshBytes(cursor);
-  const messageType = readUint8(cursor);
-  const user = readSshUtf8(cursor);
-  const service = readSshUtf8(cursor);
-  const method = readSshUtf8(cursor);
+  const cursor = readSshFields(data);
+  const sessionId = cursor.bytes();
+  const messageType = cursor.uint8();
+  const user = cursor.text();
+  const service = cursor.text();
+  const method = cursor.text();
   if (
     sessionId === undefined ||
     Buffer.compare(sessionId, expectedSessionId) !== 0 ||
@@ -226,15 +192,15 @@ function verifyUserauthPayload(
 function parseSignRequestBody(
   body: Buffer,
 ): { readonly keyBlob: Buffer; readonly data: Buffer } | undefined {
-  const cursor: Cursor = { buffer: body, offset: 0 };
-  const keyBlob = readSshBytes(cursor);
-  const data = readSshBytes(cursor);
-  const flags = readUint32(cursor);
+  const cursor = readSshFields(body);
+  const keyBlob = cursor.bytes();
+  const data = cursor.bytes();
+  const flags = cursor.uint32();
   if (
     keyBlob === undefined ||
     data === undefined ||
     flags !== 0 ||
-    !isAtEnd(cursor)
+    !cursor.finished()
   ) {
     return undefined;
   }
@@ -263,6 +229,9 @@ export function runSigningSocketRequest(
 ): Buffer {
   const opcode = frame[0];
   const body = frame.subarray(1);
+  if (opcode === undefined || mutatingAgentRequests.has(opcode)) {
+    return buildFailureReply();
+  }
   if (opcode === sshAgentRequestIdentities) {
     if (body.length !== 0) {
       return buildFailureReply();
