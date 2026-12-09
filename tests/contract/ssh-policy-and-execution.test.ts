@@ -454,7 +454,7 @@ describe("credentials ssh policy, broker refusal, and launch failure vs timeout"
               launchSettings,
               launchState,
               prepared,
-              ["mini-check"],
+              { kind: "raw", remoteArgs: ["mini-check"] },
               context,
             );
             return context.result(

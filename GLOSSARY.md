@@ -173,6 +173,10 @@ The `credentials exec` changing command that executes an approved program with a
 Streaming command authenticating SSH through a **Signing socket** without exposing private key bytes or wrapping standard output in an envelope; see also **Exec command** and **Signing socket**.
 _Avoid_: ssh exec, ssh proxy
 
+**SSH invocation**:
+The parsed form of the arguments a caller passes after `--` on an **SSH command**: raw remote arguments, a git probe that reads no secret, or one approved git command for the pinned host; see also **SSH command** and **SSH access rule**.
+_Avoid_: ssh request, ssh call, git mode (for the parsed arguments)
+
 **Pending case**:
 A held or unresolved **Credential execution** case reported by `credentials pending`.
 
