@@ -17,6 +17,7 @@ import {
   makeReleaseSecretReference,
   readOpRecords,
   releaseAdapterNames,
+  rootChainHostForPolicy,
   writeOpDouble,
   writePolicyFile,
 } from "../support/credentials-fixtures.ts";
@@ -277,6 +278,7 @@ describe.each(releaseAdapterNames)(
             securityPath: ws.securityDouble.path,
             readKeychainSecret: ws.readKeychainSecret,
             userHome: ws.userHome,
+            ...rootChainHostForPolicy(ws.policyPath),
             callerFolder: () => badCaller,
           });
           const refused = await runInProcess(
@@ -381,6 +383,7 @@ describe.each(releaseAdapterNames)(
           securityPath: groupSecurity.path,
           readKeychainSecret: () => Promise.resolve(`c9-secret-${adapterName}`),
           userHome,
+          ...rootChainHostForPolicy(groupPolicy),
           callerFolder: () => callerFolder,
         });
 

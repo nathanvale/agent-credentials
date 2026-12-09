@@ -8,6 +8,7 @@ import { readSecretReference } from "../../src/shared/secret-references.ts";
 import {
   makeFixtureId,
   makeFixtureOpReference,
+  rootChainHostForPolicy,
   sha256Hex,
   writeFixtureChild,
   writePolicyFile,
@@ -118,6 +119,7 @@ describe("credential policy rule and reference validation (spec check 6)", () =>
         opPath: join(root, "unused-op"),
         opSha256: "0".repeat(64),
         userHome,
+        ...rootChainHostForPolicy(validPolicyPath),
       });
       const validCheck = await runInProcess(
         validBuilt.contract,
@@ -244,6 +246,7 @@ describe("credential policy rule and reference validation (spec check 6)", () =>
           opPath: join(root, "unused-op"),
           opSha256: "0".repeat(64),
           userHome,
+          ...rootChainHostForPolicy(policyPath),
         });
         await expectBothPolicyInvalid(built, childPath);
       }
@@ -313,6 +316,7 @@ describe("credential policy rule and reference validation (spec check 6)", () =>
           opPath: join(root, "unused-op"),
           opSha256: "0".repeat(64),
           userHome,
+          ...rootChainHostForPolicy(vaultNamePolicyPath),
         }),
         childPath,
       );
@@ -323,6 +327,7 @@ describe("credential policy rule and reference validation (spec check 6)", () =>
           opPath: join(root, "unused-op"),
           opSha256: "0".repeat(64),
           userHome,
+          ...rootChainHostForPolicy(itemNamePolicyPath),
         }),
         childPath,
       );
@@ -333,6 +338,7 @@ describe("credential policy rule and reference validation (spec check 6)", () =>
         opPath: join(root, "unused-op"),
         opSha256: "0".repeat(64),
         userHome,
+        ...rootChainHostForPolicy(vaultNamePolicyPath),
         overrideServiceAccountAdapter: (base) => ({
           ...base,
           validateSecretReference: (reference) =>
@@ -352,6 +358,7 @@ describe("credential policy rule and reference validation (spec check 6)", () =>
         opPath: join(root, "unused-op"),
         opSha256: "0".repeat(64),
         userHome,
+        ...rootChainHostForPolicy(itemNamePolicyPath),
         overrideServiceAccountAdapter: (base) => ({
           ...base,
           validateSecretReference: (reference) =>

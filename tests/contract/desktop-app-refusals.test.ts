@@ -9,6 +9,7 @@ import {
   makeFixtureId,
   makeFixtureOpReference,
   readOpRecords,
+  rootChainHostForPolicy,
   writePolicyFile,
 } from "../support/credentials-fixtures.ts";
 import {
@@ -67,6 +68,7 @@ describe("spec 2 check 1: desktop-app refusals and planted faults", () => {
           opPath: ws.opDouble.path,
           opSha256: ws.opDouble.sha256,
           userHome: ws.userHome,
+          ...rootChainHostForPolicy(policyPath),
           callerFolder: () => ws.callerFolder,
         });
         const result = await runInProcess(
@@ -95,6 +97,7 @@ describe("spec 2 check 1: desktop-app refusals and planted faults", () => {
         opPath: ws.opDouble.path,
         opSha256: ws.opDouble.sha256,
         userHome: ws.userHome,
+        ...rootChainHostForPolicy(ws.policyPath),
         callerFolder: () => ws.callerFolder,
       });
       const unknownLabelResult = await runInProcess(
@@ -175,6 +178,7 @@ describe("spec 2 check 1: desktop-app refusals and planted faults", () => {
           opPath: ws.opDouble.path,
           opSha256: ws.opDouble.sha256,
           userHome: ws.userHome,
+          ...rootChainHostForPolicy(policyPath),
           callerFolder: () => ws.callerFolder,
         });
         const result = await runInProcess(
@@ -240,6 +244,7 @@ describe("spec 2 check 1: desktop-app refusals and planted faults", () => {
           opPath: ws.opDouble.path,
           opSha256: ws.opDouble.sha256,
           userHome: ws.userHome,
+          ...rootChainHostForPolicy(ws.policyPath),
           callerFolder: () => ws.callerFolder,
           overrideDesktopAppAdapter: (base) => ({
             ...base,
@@ -277,6 +282,7 @@ describe("spec 2 check 1: desktop-app refusals and planted faults", () => {
         opPath: ws.opDouble.path,
         opSha256: ws.opDouble.sha256,
         userHome: ws.userHome,
+        ...rootChainHostForPolicy(ws.policyPath),
         callerFolder: () => ws.callerFolder,
         overrideDesktopAppAdapter: (base) => ({
           ...base,
@@ -359,6 +365,7 @@ describe("spec 2 check 1: desktop-app refusals and planted faults", () => {
         opPath: emptyWs.opDouble.path,
         opSha256: emptyWs.opDouble.sha256,
         userHome: emptyWs.userHome,
+        ...rootChainHostForPolicy(emptyPolicy),
         callerFolder: () => emptyWs.callerFolder,
       });
       const emptyResult = await runInProcess(

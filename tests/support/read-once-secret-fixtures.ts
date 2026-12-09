@@ -287,9 +287,20 @@ export function writeCliRunner(
   },
 ): string {
   const runnerPath = join(root, config.fileName ?? "run-credentials.ts");
-  const kernelModule = fileURLToPath(import.meta.resolve("agent-cli-kernel"));
-  const testBuildModule = join(process.cwd(), "src", "builds", "test.ts");
-  const extraLines = [
+  const policyDir = join(config.policyPath, "..");
+  const code = `import { writeSync } from "node:fs";
+import { runProcess } from ${JSON.stringify(fileURLToPath(import.meta.resolve("agent-cli-kernel")))};
+import { testBuild } from ${JSON.stringify(join(process.cwd(), "src", "builds", "test.ts"))};
+const built = testBuild({
+  policyPath: ${JSON.stringify(config.policyPath)},
+  stateRoot: ${JSON.stringify(config.stateRoot)},
+  opPath: ${JSON.stringify(config.opPath)},
+  opSha256: ${JSON.stringify(config.opSha256)},
+  userHome: ${JSON.stringify(config.userHome)},
+  chainTop: ${JSON.stringify(policyDir)},
+  ownerUidForPath: (p, u) => (p === ${JSON.stringify(config.policyPath)} || p === ${JSON.stringify(policyDir)} ? 0 : u),
+  environment: { XDG_STATE_HOME: ${JSON.stringify(config.diagnosticsStateHome)} },
+  ${[
     config.securityPath !== undefined
       ? `securityPath: ${JSON.stringify(config.securityPath)},`
       : "",
@@ -298,18 +309,9 @@ export function writeCliRunner(
       : config.keychainSecretValue !== undefined
         ? `readKeychainSecret: () => Promise.resolve(${JSON.stringify(config.keychainSecretValue)}),`
         : "",
-  ].filter((line) => line.length > 0);
-  const code = `import { writeSync } from "node:fs";
-import { runProcess } from ${JSON.stringify(kernelModule)};
-import { testBuild } from ${JSON.stringify(testBuildModule)};
-const built = testBuild({
-  policyPath: ${JSON.stringify(config.policyPath)},
-  stateRoot: ${JSON.stringify(config.stateRoot)},
-  opPath: ${JSON.stringify(config.opPath)},
-  opSha256: ${JSON.stringify(config.opSha256)},
-  userHome: ${JSON.stringify(config.userHome)},
-  environment: { XDG_STATE_HOME: ${JSON.stringify(config.diagnosticsStateHome)} },
-  ${extraLines.join("\n  ")}
+  ]
+    .filter(Boolean)
+    .join("\n  ")}
 });
 const plantedStdout = ${JSON.stringify(config.plantedLeak?.stdout ?? null)};
 const plantedStderr = ${JSON.stringify(config.plantedLeak?.stderr ?? null)};

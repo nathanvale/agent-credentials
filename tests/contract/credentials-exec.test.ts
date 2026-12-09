@@ -8,6 +8,7 @@ import {
   makeFixtureId,
   makeFixtureOpReference,
   readOpRecords,
+  rootChainHostForPolicy,
   sha256Hex,
   writeFixtureChild,
   writeOpDouble,
@@ -102,6 +103,7 @@ describe("credentials exec contract", () => {
         opPath: opDouble.path,
         opSha256: opDouble.sha256,
         userHome,
+        ...rootChainHostForPolicy(policyPath),
       });
 
       const cases = [
@@ -220,6 +222,7 @@ describe("credentials exec contract", () => {
         opPath: opDouble.path,
         opSha256: opDouble.sha256,
         userHome,
+        ...rootChainHostForPolicy(policyPath),
       });
 
       const result = await runInProcess(
@@ -287,6 +290,7 @@ describe("credentials exec contract", () => {
         opPath: join(root, "unused-op"),
         opSha256: "0".repeat(64),
         userHome,
+        ...rootChainHostForPolicy(policyPath),
         inMemorySecrets: new Map([["memory://mem-scope/item-1", secretValue]]),
       });
 
@@ -381,6 +385,7 @@ describe("credentials exec contract", () => {
         opPath: missingOp.path,
         opSha256: missingOp.sha256,
         userHome,
+        ...rootChainHostForPolicy(policyPath),
         inMemorySecrets: new Map([["memory://mem-scope/exit7", secretValue]]),
       });
 

@@ -17,6 +17,7 @@ import {
 } from "../../src/shared/secret-references.ts";
 import {
   makeFixtureOpReference,
+  rootChainHostForPolicy,
   writePolicyFile,
 } from "../support/credentials-fixtures.ts";
 import {
@@ -83,6 +84,7 @@ function buildKeychainTest(
     opSha256: "0".repeat(64),
     securityPath: ws.securityDouble.path,
     userHome: ws.userHome,
+    ...rootChainHostForPolicy(overrides.policyPath ?? ws.policyPath),
     callerFolder: () => ws.callerFolder,
     ...overrides,
   });

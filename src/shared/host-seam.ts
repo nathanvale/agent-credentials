@@ -13,6 +13,8 @@ export type HostSeam = {
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly uid: number;
   readonly ownerUidForPath: (path: string, statUid: number) => number;
+  readonly chainTop: AbsolutePath;
+  readonly platform: NodeJS.Platform;
 };
 
 export type BuildSettings = {
@@ -20,6 +22,7 @@ export type BuildSettings = {
   readonly stateRoot: AbsolutePath;
   readonly adapters: AdapterRegistry;
   readonly host: HostSeam;
+  readonly policyMode?: "root-chain" | "direct-live-fixture";
 };
 
 export function buildChildEnvironment(
@@ -45,5 +48,7 @@ export function buildHostSeam(): HostSeam {
     environment: process.env,
     uid: info.uid,
     ownerUidForPath: (_path: string, statUid: number): number => statUid,
+    chainTop: requireAbsolutePath("/", "chainTop"),
+    platform: process.platform,
   };
 }

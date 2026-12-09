@@ -6,7 +6,8 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { testBuild } from "../../src/builds/test.ts";
 
 type OpCallRecord = {
   readonly argv: readonly string[];
@@ -124,16 +125,58 @@ export function writeExecutableWithSha256(
   return { path: filePath, sha256 };
 }
 
+export function rootChainHostForPolicy(
+  policyPath: string,
+  options?: {
+    readonly chainTop?: string;
+    readonly overrides?: ReadonlyMap<string, number>;
+  },
+): {
+  readonly chainTop: string;
+  readonly ownerUidForPath: (path: string, statUid: number) => number;
+} {
+  const chainTop = options?.chainTop ?? dirname(policyPath);
+  const rootPaths = new Set<string>([policyPath]);
+  let current = dirname(policyPath);
+  for (;;) {
+    rootPaths.add(current);
+    if (current === chainTop) break;
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return {
+    chainTop,
+    ownerUidForPath: (path: string, statUid: number): number => {
+      const override = options?.overrides?.get(path);
+      if (override !== undefined) return override;
+      return rootPaths.has(path) ? 0 : statUid;
+    },
+  };
+}
+
+export function testBuildWithRootChain(
+  settings: Parameters<typeof testBuild>[0],
+): ReturnType<typeof testBuild> {
+  return testBuild({
+    ...rootChainHostForPolicy(settings.policyPath),
+    ...settings,
+  });
+}
+
 export function writePolicyFile(
   folder: string,
   fileName: string,
   policy: unknown,
+  options?: { readonly folderMode?: number; readonly fileMode?: number },
 ): string {
-  mkdirSync(folder, { recursive: true, mode: 0o700 });
-  chmodSync(folder, 0o700);
+  const folderMode = options?.folderMode ?? 0o755;
+  const fileMode = options?.fileMode ?? 0o600;
+  mkdirSync(folder, { recursive: true, mode: folderMode });
+  chmodSync(folder, folderMode);
   const policyPath = join(folder, fileName);
-  writeFileSync(policyPath, JSON.stringify(policy), { mode: 0o600 });
-  chmodSync(policyPath, 0o600);
+  writeFileSync(policyPath, JSON.stringify(policy), { mode: fileMode });
+  chmodSync(policyPath, fileMode);
   return policyPath;
 }
 

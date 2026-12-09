@@ -6,6 +6,7 @@ import { buildServiceAccountAdapter } from "../../src/adapters/service-account-a
 import { testBuild } from "../../src/builds/test.ts";
 import { matchAccessRule } from "../../src/policy/credential-policy.ts";
 import { requireAbsolutePath } from "../../src/shared/secret-references.ts";
+import { rootChainHostForPolicy } from "../support/credentials-fixtures.ts";
 import {
   compileTestBinary,
   createCheck5Workspace,
@@ -141,11 +142,15 @@ const policyFromEnv = join(
   "agent-credentials",
   "policy.json",
 );
+const policyDir = policyFromEnv.slice(0, policyFromEnv.lastIndexOf("/"));
+const rootPaths = new Set([policyFromEnv, policyDir]);
 const { contract, setup } = testBuild({
   policyPath: policyFromEnv,
   stateRoot: BUILD_STATE_ROOT,
   opPath: BUILD_OP_PATH,
   opSha256: BUILD_OP_SHA256,
+  chainTop: policyDir,
+  ownerUidForPath: (path, statUid) => (rootPaths.has(path) ? 0 : statUid),
 });
 await runProcess(contract, setup)(process.argv.slice(2));
 `,
@@ -289,6 +294,7 @@ await runProcess(contract, setup)(process.argv.slice(2));
         stateRoot: ws.stateRoot,
         opPath: ws.opPath,
         opSha256: ws.opSha256,
+        ...rootChainHostForPolicy(ws.policyPath),
         callerFolder: () => ws.callerFolder,
         matchAccessRule: (policy, label, program, args) => {
           const matched = matchAccessRule(policy, label, program, args);
@@ -330,13 +336,18 @@ await runProcess(contract, setup)(process.argv.slice(2));
         stateRoot: ws.stateRoot,
         opPath: ws.fakeOpPath,
         opSha256: ws.opSha256,
+        ...rootChainHostForPolicy(ws.policyPath),
         callerFolder: () => ws.callerFolder,
         overrideServiceAccountAdapter: () =>
           buildServiceAccountAdapter({
             opPath: requireAbsolutePath(ws.fakeOpPath, "opPath"),
             opVerifier: () => Promise.resolve({ ok: true }),
             userHome: requireAbsolutePath(ws.root, "userHome"),
-            hostUid: process.getuid?.() ?? 0,
+            host: {
+              uid: process.getuid?.() ?? 0,
+              ownerUidForPath: (_path: string, statUid: number): number =>
+                statUid,
+            },
           }),
       });
       await runInProcess(

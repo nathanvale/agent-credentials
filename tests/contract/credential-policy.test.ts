@@ -14,6 +14,7 @@ import {
   makeFixtureId,
   makeFixtureOpReference,
   readOpRecords,
+  rootChainHostForPolicy,
   sha256Hex,
   writeFixtureChild,
   writeOpDouble,
@@ -26,7 +27,7 @@ function policyTestBuild(
   policyPath: string,
   stateRoot: string,
   userHome: string,
-  ownerUidForPath?: (path: string, statUid: number) => number,
+  ownerOverrides?: ReadonlyMap<string, number>,
 ): ReturnType<typeof testBuild> {
   return testBuild({
     policyPath,
@@ -34,7 +35,9 @@ function policyTestBuild(
     opPath: join(root, "unused-op"),
     opSha256: "0".repeat(64),
     userHome,
-    ...(ownerUidForPath === undefined ? {} : { ownerUidForPath }),
+    ...rootChainHostForPolicy(policyPath, {
+      ...(ownerOverrides === undefined ? {} : { overrides: ownerOverrides }),
+    }),
   });
 }
 
@@ -145,7 +148,7 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
             goodPolicyPath,
             stateRoot,
             userHome,
-            (path, statUid) => (path === foreignTargetPath ? 999_999 : statUid),
+            new Map([[foreignTargetPath, 999_999]]),
           ),
           childPath,
         );
@@ -156,7 +159,7 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
         goodPolicyPath,
         stateRoot,
         userHome,
-        (path, statUid) => (path === childPath ? 0 : statUid),
+        new Map([[childPath, 0]]),
       );
       expect(
         await runInProcess(
@@ -174,7 +177,7 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
         childPath,
       );
 
-      for (const badPolicyMode of [0o644, 0o640, 0o660]) {
+      for (const badPolicyMode of [0o644, 0o660, 0o664]) {
         const modePolicyPath = writePolicyFile(
           join(root, `policy-mode-${String(badPolicyMode)}`),
           "policy.json",
@@ -193,7 +196,7 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
         "policy.json",
         validPolicy,
       );
-      chmodSync(widePolicyDir, 0o755);
+      chmodSync(widePolicyDir, 0o775);
       await expectBothPolicyInvalid(
         policyTestBuild(root, wideDirPolicy, stateRoot, userHome),
         childPath,
@@ -270,6 +273,7 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
         opPath: absentTokenOp.path,
         opSha256: absentTokenOp.sha256,
         userHome,
+        ...rootChainHostForPolicy(absentTokenPolicy),
       });
       const absentTokenCheck = await runInProcess(
         absentTokenBuilt.contract,
@@ -380,6 +384,7 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
             },
           ],
         },
+        { folderMode: 0o700 },
       );
       const liveBuilt = liveBuild({
         policyPath: liveInMemoryPolicy,

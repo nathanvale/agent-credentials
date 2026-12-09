@@ -3,12 +3,12 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
-import { testBuild } from "../../src/builds/test.ts";
 import {
   makeFixtureId,
   makeFixtureOpReference,
   readOpRecords,
   sha256Hex,
+  testBuildWithRootChain,
   writeFixtureChild,
   writeOpDouble,
   writePolicyFile,
@@ -141,7 +141,7 @@ describe("credentials check contract (spec check 3 and round 4 carried check)", 
         },
       );
 
-      const built = testBuild({
+      const built = testBuildWithRootChain({
         policyPath,
         stateRoot,
         opPath: opDouble.path,
@@ -348,7 +348,7 @@ describe("credentials check contract (spec check 3 and round 4 carried check)", 
         mode: 0o700,
       });
 
-      const tamperedBuilt = testBuild({
+      const tamperedBuilt = testBuildWithRootChain({
         policyPath,
         stateRoot,
         opPath: opDouble.path,
@@ -389,7 +389,7 @@ describe("credentials check contract (spec check 3 and round 4 carried check)", 
         mode: "oversized",
         fileName: "op-oversized.ts",
       });
-      const oversizedBuilt = testBuild({
+      const oversizedBuilt = testBuildWithRootChain({
         policyPath,
         stateRoot,
         opPath: oversizedOp.path,
@@ -462,7 +462,7 @@ describe("credentials check contract (spec check 3 and round 4 carried check)", 
         },
       );
 
-      const plantedBuilt = testBuild({
+      const plantedBuilt = testBuildWithRootChain({
         policyPath,
         stateRoot,
         opPath: opDouble.path,

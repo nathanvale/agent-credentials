@@ -13,6 +13,7 @@ import {
   makeReleaseScopeSettings,
   makeReleaseSecretReference,
   type ReleaseAdapterName,
+  rootChainHostForPolicy,
   writeExecutableWithSha256,
   writePolicyFile,
 } from "./credentials-fixtures.ts";
@@ -256,6 +257,7 @@ export function createStallOperationBuild(options: {
     readKeychainSecret: () => new Promise<string | null>(() => {}),
     userHome: options.userHome,
     callerFolder: () => options.callerFolder,
+    ...rootChainHostForPolicy(policyPath),
   });
   return { built, pidFile };
 }

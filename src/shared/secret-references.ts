@@ -2,6 +2,7 @@ const millisecondsBrand: unique symbol = Symbol("Milliseconds");
 const secretLabelBrand: unique symbol = Symbol("SecretLabel");
 const secretScopeBrand: unique symbol = Symbol("SecretScope");
 const ruleDigestBrand: unique symbol = Symbol("RuleDigest");
+const policyDigestBrand: unique symbol = Symbol("PolicyDigest");
 const absolutePathBrand: unique symbol = Symbol("AbsolutePath");
 const safeEnvVarNameBrand: unique symbol = Symbol("SafeEnvVarName");
 const onePasswordIdBrand: unique symbol = Symbol("OnePasswordId");
@@ -27,6 +28,11 @@ export type SecretScope = {
 
 export type RuleDigest = {
   readonly [ruleDigestBrand]: "RuleDigest";
+  readonly value: string;
+};
+
+export type PolicyDigest = {
+  readonly [policyDigestBrand]: "PolicyDigest";
   readonly value: string;
 };
 
@@ -80,6 +86,7 @@ type KeychainReferenceParts = {
 
 const secretLabelPattern = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const ruleDigestPattern = /^[0-9a-f]{12}$/;
+const policyDigestPattern = /^[0-9a-f]{64}$/;
 const safeEnvVarPattern = /^[A-Z][A-Z0-9_]{0,63}$/;
 const onePasswordIdPattern = /^[a-z2-7]{26}$/;
 const controlCharacterPattern = /[\p{Cc}]/u;
@@ -156,6 +163,15 @@ export function readRuleDigest(raw: unknown): RuleDigest | undefined {
   if (typeof raw !== "string" || !ruleDigestPattern.test(raw)) return undefined;
   return Object.freeze({
     [ruleDigestBrand]: "RuleDigest" as const,
+    value: raw,
+  });
+}
+
+export function readPolicyDigest(raw: unknown): PolicyDigest | undefined {
+  if (typeof raw !== "string" || !policyDigestPattern.test(raw))
+    return undefined;
+  return Object.freeze({
+    [policyDigestBrand]: "PolicyDigest" as const,
     value: raw,
   });
 }

@@ -6,6 +6,7 @@ import { testBuild } from "../../src/builds/test.ts";
 import {
   makeFixtureId,
   makeFixtureOpReference,
+  rootChainHostForPolicy,
   sha256Hex,
   writeFixtureChild,
   writePolicyFile,
@@ -79,6 +80,7 @@ describe("credential policy host launch and macOS letter-case contracts", () => 
         opPath: join(root, "unused-op"),
         opSha256: "0".repeat(64),
         userHome,
+        ...rootChainHostForPolicy(policyPath),
         inMemorySecrets: new Map([["memory://mem-scope/nonexec", "val"]]),
       });
 
@@ -197,6 +199,7 @@ describe("credential policy host launch and macOS letter-case contracts", () => 
               opPath: join(root, "unused-op"),
               opSha256: "0".repeat(64),
               userHome,
+              ...rootChainHostForPolicy(policyPath),
             }),
             targetProgram,
           );

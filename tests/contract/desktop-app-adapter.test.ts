@@ -5,12 +5,14 @@ import { runInProcess } from "agent-cli-kernel";
 import { buildDesktopAppAdapter } from "../../src/adapters/desktop-app-adapter.ts";
 import { buildInMemoryTestAdapter } from "../../src/adapters/in-memory-test-adapter.ts";
 import { buildServiceAccountAdapter } from "../../src/adapters/service-account-adapter.ts";
-import { testBuild } from "../../src/builds/test.ts";
 import {
   readAbsolutePath,
   readMilliseconds,
 } from "../../src/shared/secret-references.ts";
-import { readOpRecords } from "../support/credentials-fixtures.ts";
+import {
+  readOpRecords,
+  testBuildWithRootChain,
+} from "../support/credentials-fixtures.ts";
 import {
   assertDesktopCheckRecord,
   assertDesktopReadRecord,
@@ -35,7 +37,10 @@ describe("spec 2 check 1: desktop-app adapter core contracts", () => {
       opPath,
       opVerifier: noopVerifier,
       userHome,
-      hostUid: 501,
+      host: {
+        uid: 501,
+        ownerUidForPath: (_path: string, statUid: number): number => statUid,
+      },
     });
     const memory = buildInMemoryTestAdapter(new Map());
     expect(desktop.reportsMissingOnCheck).toBe(false);
@@ -47,7 +52,7 @@ describe("spec 2 check 1: desktop-app adapter core contracts", () => {
     const root = testFolder("ac9-desktop-happy-");
     try {
       const ws = createDesktopAppWorkspace(root);
-      const built = testBuild({
+      const built = testBuildWithRootChain({
         policyPath: ws.policyPath,
         stateRoot: ws.stateRoot,
         opPath: ws.opDouble.path,
@@ -158,7 +163,7 @@ describe("spec 2 check 1: desktop-app adapter core contracts", () => {
       const lockedWs = createDesktopAppWorkspace(join(root, "locked"), {
         opMode: "locked",
       });
-      const lockedBuilt = testBuild({
+      const lockedBuilt = testBuildWithRootChain({
         policyPath: lockedWs.policyPath,
         stateRoot: lockedWs.stateRoot,
         opPath: lockedWs.opDouble.path,
@@ -233,7 +238,7 @@ describe("spec 2 check 1: desktop-app adapter core contracts", () => {
       const fastTimeout = readMilliseconds(300);
       expect(fastTimeout).toBeDefined();
       if (fastTimeout === undefined) return;
-      const stallBuilt = testBuild({
+      const stallBuilt = testBuildWithRootChain({
         policyPath: stallWs.policyPath,
         stateRoot: stallWs.stateRoot,
         opPath: stallWs.opDouble.path,
@@ -272,7 +277,7 @@ describe("spec 2 check 1: desktop-app adapter core contracts", () => {
     const root = testFolder("ac9-desktop-missing-tamper-");
     try {
       const ws = createDesktopAppWorkspace(root, { opMode: "missing" });
-      const built = testBuild({
+      const built = testBuildWithRootChain({
         policyPath: ws.policyPath,
         stateRoot: ws.stateRoot,
         opPath: ws.opDouble.path,
@@ -351,7 +356,7 @@ describe("spec 2 check 1: desktop-app adapter core contracts", () => {
       ] as const;
       for (const opMode of faultModes) {
         const ws = createDesktopAppWorkspace(join(root, opMode), { opMode });
-        const built = testBuild({
+        const built = testBuildWithRootChain({
           policyPath: ws.policyPath,
           stateRoot: ws.stateRoot,
           opPath: ws.opDouble.path,
@@ -422,7 +427,7 @@ describe("spec 2 check 1: desktop-app adapter core contracts", () => {
           account: accountValue,
           accountEntries: [{ [field]: accountValue }],
         });
-        const built = testBuild({
+        const built = testBuildWithRootChain({
           policyPath: ws.policyPath,
           stateRoot: ws.stateRoot,
           opPath: ws.opDouble.path,
@@ -467,7 +472,7 @@ describe("spec 2 check 1: desktop-app adapter core contracts", () => {
           },
         ],
       });
-      const unrelatedBuilt = testBuild({
+      const unrelatedBuilt = testBuildWithRootChain({
         policyPath: unrelatedWs.policyPath,
         stateRoot: unrelatedWs.stateRoot,
         opPath: unrelatedWs.opDouble.path,
