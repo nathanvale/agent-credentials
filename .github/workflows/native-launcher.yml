@@ -194,7 +194,7 @@ jobs:
             "prov-reader:com.nathanvale.agent-credentials.provisioner"; do
             bin_name="${pair%%:*}"
             expected_id="${pair#*:}"
-            info="$(codesign -dv "$SIBLING_TMP/$bin_name" 2>&1)"
+            info="$(codesign -dvv "$SIBLING_TMP/$bin_name" 2>&1)"
             printf '%s\n' "$info" | grep -Fx "Identifier=${expected_id}"
             printf '%s\n' "$info" | grep -F "Authority=Agent Credentials CI Ephemeral Code Signer"
             if printf '%s\n' "$info" | grep -q "Signature=adhoc"; then
