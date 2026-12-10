@@ -239,23 +239,19 @@ jobs:
           TEST_TMPDIR: ${{ runner.temp }}/ac-test-tmp
         run: |
           rm -rf "$TEST_TMPDIR" "$SIBLING_TMP" || true
+          search_list_file=""
           if [ -f "$ORIG_SEARCH_LIST" ]; then
-            orig_kcs=()
-            while IFS= read -r kc; do
-              if [ -n "$kc" ]; then
-                orig_kcs+=("$kc")
-              fi
-            done < "$ORIG_SEARCH_LIST"
-            if [ "${#orig_kcs[@]}" -gt 0 ]; then
-              security list-keychains -d user -s "${orig_kcs[@]}" || true
-            fi
+            search_list_file="$ORIG_SEARCH_LIST"
           elif [ -f "$SIBLING_ORIG_SEARCH_LIST" ]; then
+            search_list_file="$SIBLING_ORIG_SEARCH_LIST"
+          fi
+          if [ -n "$search_list_file" ]; then
             orig_kcs=()
             while IFS= read -r kc; do
               if [ -n "$kc" ]; then
                 orig_kcs+=("$kc")
               fi
-            done < "$SIBLING_ORIG_SEARCH_LIST"
+            done < "$search_list_file"
             if [ "${#orig_kcs[@]}" -gt 0 ]; then
               security list-keychains -d user -s "${orig_kcs[@]}" || true
             fi

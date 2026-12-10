@@ -7,11 +7,10 @@ import {
   pinnedSigningIdentifierPrefix,
 } from "../../scripts/release-signing.ts";
 
-const repoRoot = join(import.meta.dir, "../..");
-const workflowsDir = join(repoRoot, ".github", "workflows");
+const workflowsDir = join(import.meta.dir, "../../.github/workflows");
 const releaseWorkflowPath = join(workflowsDir, "release.yml");
 const nativeLauncherWorkflowPath = join(workflowsDir, "native-launcher.yml");
-const contractTestsDir = join(repoRoot, "tests", "contract");
+const contractTestsDir = join(import.meta.dir, ".");
 
 const expectedAppleTeamId = "6428AK7884";
 const expectedSigningPrefix = "com.nathanvale.agent-credentials";
@@ -132,9 +131,7 @@ function checkValidateJob(
     ],
     ["validate-dispatch-ref", script.includes("refs/heads/main")],
   ];
-  return checks
-    .filter(([, ok]) => !ok)
-    .map(([rule]) => finding(rule, `failed ${rule}`));
+  return failedChecks(checks);
 }
 
 function checkSecretScoping(
@@ -153,9 +150,8 @@ function checkSecretScoping(
     }
   }
   for (const secretName of appleSecretNames) {
-    if (!seenInRelease.has(secretName)) {
+    if (!seenInRelease.has(secretName))
       findings.push(finding("secret-missing", `${secretName} missing`));
-    }
   }
   return findings;
 }
@@ -165,28 +161,29 @@ function hasWritePermission(permissions: unknown): boolean {
   return record !== undefined && Object.values(record).includes("write");
 }
 
+function failedChecks(
+  checks: readonly (readonly [string, boolean])[],
+): readonly PolicyFinding[] {
+  return checks
+    .filter(([, ok]) => !ok)
+    .map(([rule]) => finding(rule, `failed ${rule}`));
+}
+
 function checkPublishJob(
   job: WorkflowJob,
   hasAttest: boolean,
 ): readonly PolicyFinding[] {
-  const findings: PolicyFinding[] = [];
   const perms = asRecord(job.permissions) ?? {};
-  if (
-    perms.contents !== "write" ||
-    perms["id-token"] !== "write" ||
-    perms.attestations !== "write"
-  ) {
-    findings.push(
-      finding("publish-permissions", "missing publish write perms"),
-    );
-  }
-  if (!(asString(job.if) ?? "").includes("is_tag == 'true'")) {
-    findings.push(finding("publish-tag-gate", "publish not gated on is_tag"));
-  }
-  if (!hasAttest) {
-    findings.push(finding("attest-tag-only", "publish missing actions/attest"));
-  }
-  return findings;
+  return failedChecks([
+    [
+      "publish-permissions",
+      perms.contents === "write" &&
+        perms["id-token"] === "write" &&
+        perms.attestations === "write",
+    ],
+    ["publish-tag-gate", (asString(job.if) ?? "").includes("is_tag == 'true'")],
+    ["attest-tag-only", hasAttest],
+  ]);
 }
 
 function checkPermissionsAndAttestation(
@@ -203,12 +200,10 @@ function checkPermissionsAndAttestation(
       findings.push(...checkPublishJob(job, hasAttest));
       continue;
     }
-    if (hasWritePermission(job.permissions)) {
+    if (hasWritePermission(job.permissions))
       findings.push(finding("build-permissions", `write perm on ${jobName}`));
-    }
-    if (hasAttest) {
+    if (hasAttest)
       findings.push(finding("attest-tag-only", `attest in ${jobName}`));
-    }
   }
   if (!sawPublish) findings.push(finding("publish-job", "missing publish job"));
   return findings;
@@ -217,13 +212,23 @@ function checkPermissionsAndAttestation(
 function checkSignedBuildGuards(
   document: WorkflowDocument,
   jobsMap: ReadonlyMap<string, WorkflowJob>,
-  rawYaml: string,
 ): readonly PolicyFinding[] {
   const env = asRecord(document.env) ?? {};
+  const topPerms = asRecord(document.permissions);
   const signedJob = jobsMap.get("build-macos-signed");
   const signedScript =
     signedJob === undefined ? "" : jobRunScriptText(signedJob);
+  const hasForbiddenSignedFlag =
+    signedScript.includes("--identifier") ||
+    signedScript.includes("--credentials-bin-path") ||
+    signedScript.includes("--expect-uid");
   const checks: readonly (readonly [string, boolean])[] = [
+    [
+      "top-permissions",
+      topPerms !== undefined &&
+        topPerms.contents === "read" &&
+        !hasWritePermission(topPerms),
+    ],
     ["team-id-sync", asString(env.APPLE_TEAM_ID) === pinnedAppleTeamId.value],
     [
       "prefix-sync",
@@ -244,17 +249,9 @@ function checkSignedBuildGuards(
       signedScript.includes("notarytool submit") &&
         signedScript.includes('"Accepted"'),
     ],
-    [
-      "no-probe-signing",
-      !(
-        rawYaml.includes("--identifier") &&
-        rawYaml.includes(pinnedSigningIdentifierPrefix)
-      ),
-    ],
+    ["no-probe-signing", !hasForbiddenSignedFlag],
   ];
-  return checks
-    .filter(([, ok]) => !ok)
-    .map(([rule]) => finding(rule, `failed ${rule}`));
+  return failedChecks(checks);
 }
 
 function verifyReleaseWorkflow(yamlText: string): readonly PolicyFinding[] {
@@ -267,29 +264,12 @@ function verifyReleaseWorkflow(yamlText: string): readonly PolicyFinding[] {
     ...checkValidateJob(jobsMap),
     ...checkSecretScoping(jobs),
     ...checkPermissionsAndAttestation(jobs),
-    ...checkSignedBuildGuards(parsed.document, jobsMap, yamlText),
+    ...checkSignedBuildGuards(parsed.document, jobsMap),
   ];
 }
 
-function collectDarwinGuardVars(
-  sourceFile: ts.SourceFile,
-): ReadonlySet<string> {
-  const vars = new Set<string>();
-  function visit(node: ts.Node): void {
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer !== undefined
-    ) {
-      const initText = node.initializer.getText(sourceFile);
-      if (initText.includes("darwin") && initText.includes("platform")) {
-        vars.add(node.name.text);
-      }
-    }
-    ts.forEachChild(node, visit);
-  }
-  visit(sourceFile);
-  return vars;
+function verifyRules(yamlText: string): readonly string[] {
+  return verifyReleaseWorkflow(yamlText).map((item) => item.rule);
 }
 
 function isDarwinGateCall(
@@ -330,11 +310,20 @@ function isDarwinGatedTestSource(
     ts.ScriptTarget.Latest,
     true,
   );
-  const darwinVars = collectDarwinGuardVars(sourceFile);
+  const darwinVars = new Set<string>();
   let found = false;
   function visit(node: ts.Node): void {
     if (found) return;
-    if (isDarwinGateCall(node, sourceFile, darwinVars)) {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer !== undefined
+    ) {
+      const initText = node.initializer.getText(sourceFile);
+      if (initText.includes("darwin") && initText.includes("platform")) {
+        darwinVars.add(node.name.text);
+      }
+    } else if (isDarwinGateCall(node, sourceFile, darwinVars)) {
       found = true;
       return;
     }
@@ -377,9 +366,7 @@ describe("release workflow security policy and darwin CI guard", () => {
       "just-a-scalar",
       "name: Release\non: push\n",
     ]) {
-      expect(
-        verifyReleaseWorkflow(badInput).map((item) => item.rule),
-      ).toContain("yaml-syntax");
+      expect(verifyRules(badInput)).toContain("yaml-syntax");
     }
   });
 
@@ -397,9 +384,7 @@ describe("release workflow security policy and darwin CI guard", () => {
     for (const badRef of badRefs) {
       const mutated = baseYaml.replace(checkoutPin, badRef);
       expect(mutated).not.toBe(baseYaml);
-      expect(verifyReleaseWorkflow(mutated).map((item) => item.rule)).toContain(
-        "sha-pinned-action",
-      );
+      expect(verifyRules(mutated)).toContain("sha-pinned-action");
     }
   });
 
@@ -463,9 +448,7 @@ describe("release workflow security policy and darwin CI guard", () => {
     for (const [expectedRule, target, replacement] of mutations) {
       const mutated = baseYaml.replaceAll(target, replacement);
       expect(mutated).not.toBe(baseYaml);
-      expect(verifyReleaseWorkflow(mutated).map((item) => item.rule)).toContain(
-        expectedRule,
-      );
+      expect(verifyRules(mutated)).toContain(expectedRule);
     }
   });
 
@@ -479,18 +462,38 @@ describe("release workflow security policy and darwin CI guard", () => {
           [name, readFileSync(join(contractTestsDir, name), "utf8")] as const,
       );
     const contractFiles = new Map<string, string>(entries);
-
+    const detectedDarwinFiles = [...contractFiles.entries()]
+      .filter(
+        ([name, src]) =>
+          !homebrewOpDarwinAllowlist.has(name) &&
+          isDarwinGatedTestSource(name, src),
+      )
+      .map(([name]) => name);
+    expect(detectedDarwinFiles).toEqual([
+      "credential-policy-host.test.ts",
+      "keychain-pipe-release.test.ts",
+      "native-launcher-pipe.test.ts",
+      "native-launcher.test.ts",
+      "release-signing.test.ts",
+    ]);
     expect(
       findUncoveredDarwinContractTests(contractFiles, nativeLauncherYaml),
     ).toEqual([]);
 
     const withUnlisted = new Map(contractFiles);
     withUnlisted.set(
-      "synthetic-unlisted-darwin.test.ts",
-      'import { describe, test } from "bun:test";\ndescribe.if(process.platform === "darwin")("x", () => { test("y", () => {}); });\n',
+      "synthetic-describe-darwin.test.ts",
+      'describe.if(process.platform === "darwin")("x", () => {});\n',
+    );
+    withUnlisted.set(
+      "synthetic-skipif-darwin.test.ts",
+      'test.skipIf(process.platform !== "darwin")("x", () => {});\n',
     );
     expect(
       findUncoveredDarwinContractTests(withUnlisted, nativeLauncherYaml),
-    ).toEqual(["synthetic-unlisted-darwin.test.ts"]);
+    ).toEqual([
+      "synthetic-describe-darwin.test.ts",
+      "synthetic-skipif-darwin.test.ts",
+    ]);
   });
 });

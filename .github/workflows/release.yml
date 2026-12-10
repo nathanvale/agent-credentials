@@ -42,14 +42,14 @@ jobs:
           set -euo pipefail
           pkg_version="$(node -p 'require("./package.json").version')"
           if [ -z "$pkg_version" ]; then
-            echo "Missing package.json version." >&2
+            echo "Missing package.json version. Repair: set a valid X.Y.Z version in package.json." >&2
             exit 1
           fi
           if [ "$EVENT_NAME" = "push" ]; then
             git merge-base --is-ancestor HEAD origin/main
             expected_tag="v${pkg_version}"
             if [ "$GITHUB_REF_NAME" != "$expected_tag" ]; then
-              echo "Tag ${GITHUB_REF_NAME} does not match package.json version ${expected_tag}." >&2
+              echo "Tag ${GITHUB_REF_NAME} does not match package.json version ${expected_tag}. Repair: tag a main commit whose package.json version matches the tag." >&2
               exit 1
             fi
             echo "version=${pkg_version}" >> "$GITHUB_OUTPUT"
@@ -57,7 +57,7 @@ jobs:
             echo "use_dev_id=true" >> "$GITHUB_OUTPUT"
           elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-              echo "workflow_dispatch is allowed only on refs/heads/main (got ${GITHUB_REF})." >&2
+              echo "workflow_dispatch is allowed only on refs/heads/main (got ${GITHUB_REF}). Repair: re-run workflow_dispatch from main." >&2
               exit 1
             fi
             echo "version=${pkg_version}" >> "$GITHUB_OUTPUT"
@@ -68,7 +68,7 @@ jobs:
               echo "use_dev_id=true" >> "$GITHUB_OUTPUT"
             fi
           else
-            echo "Unsupported trigger event: ${EVENT_NAME}" >&2
+            echo "Unsupported trigger event: ${EVENT_NAME}. Repair: trigger Release via a v*.*.* tag push or workflow_dispatch on main." >&2
             exit 1
           fi
 
@@ -169,7 +169,7 @@ jobs:
           security list-keychains -d user -s "$BUILD_KC" "${existing_kcs[@]}"
           SIGN_IDENTITY="$(security find-identity -v -p codesigning "$BUILD_KC" | sed -n "s/.*\"\(Developer ID Application:.*(${APPLE_TEAM_ID})\)\".*/\1/p" | head -n 1)"
           if [ -z "$SIGN_IDENTITY" ]; then
-            echo "Could not resolve Developer ID Application identity for team ${APPLE_TEAM_ID}." >&2
+            echo "Could not resolve Developer ID Application identity for team ${APPLE_TEAM_ID}. Repair: verify APPLE_DEVELOPER_ID_P12_BASE64 and APPLE_DEVELOPER_ID_P12_PASSWORD in environment release." >&2
             exit 1
           fi
           bun run build:release --out-dir "$BUILD_OUT" --sign "$SIGN_IDENTITY"
@@ -189,7 +189,7 @@ jobs:
                 --key-id "$APPLE_NOTARY_KEY_ID" \
                 --issuer "$APPLE_NOTARY_ISSUER_ID" || true
             fi
-            echo "Notarization failed with status: ${notary_status}" >&2
+            echo "Notarization failed with status: ${notary_status}. Repair: inspect the notarytool log above, fix the signing or packaging defect, and rerun the release." >&2
             exit 1
           fi
           bun run release:archive \
