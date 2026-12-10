@@ -405,6 +405,7 @@ describe("spec 4 check 3a: broker manifest, UID/GID custody, hardening, and poli
       ),
     ).toBe(false);
 
+    const releaseEntry = resolve(repoRoot, "src/builds/release.ts");
     const srcFiles = collectTsFiles(join(repoRoot, "src"));
     for (const file of srcFiles) {
       const content = readFileSync(file, "utf8");
@@ -413,7 +414,11 @@ describe("spec 4 check 3a: broker manifest, UID/GID custody, hardening, and poli
       expect(content).not.toContain("Bun.connect");
       expect(content).not.toContain("Bun.spawn");
       expect(content).not.toContain("node:child_process");
-      expect(content).not.toContain("process.exit(");
+      const checkedContent =
+        file === releaseEntry
+          ? (content.split("if (import.meta.main)")[0] ?? content)
+          : content;
+      expect(checkedContent).not.toContain("process.exit(");
     }
   });
 

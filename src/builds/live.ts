@@ -1,5 +1,7 @@
 import { join } from "node:path";
+import { secrets } from "bun";
 import { type CredentialsCli, credentialsCli } from "../commands.ts";
+import type { ReadKeychainSecret } from "../shared/credential-adapter.ts";
 import { buildHostSeam, type HostSeam } from "../shared/host-seam.ts";
 import { requireAbsolutePath } from "../shared/secret-references.ts";
 import {
@@ -20,13 +22,25 @@ type LiveBuildSettings = {
   readonly host?: HostSeam;
 };
 
+function buildLiveKeychainSecretReader(host: HostSeam): ReadKeychainSecret {
+  return (input) => {
+    if (host.platform !== "darwin") return Promise.resolve(null);
+    return secrets.get({
+      service: input.service.value,
+      name: input.account.value,
+    });
+  };
+}
+
 export function liveBuild(settings: LiveBuildSettings): CredentialsCli {
   const host = settings.host ?? buildHostSeam();
   const opPath = requireAbsolutePath(
     join("/", "opt", "homebrew", "bin", "op"),
     "opPath",
   );
-  const adapters = buildReleaseAdapters(opPath, host);
+  const adapters = buildReleaseAdapters(opPath, host, {
+    readKeychainSecret: buildLiveKeychainSecretReader(host),
+  });
 
   return credentialsCli({
     policyPath: requireAbsolutePath(settings.policyPath, "policyPath"),
@@ -44,6 +58,7 @@ export function liveTrustAnchorBuild(
   return buildTrustAnchorReleaseCli(
     requireAbsolutePath(trustAnchorPath, "trustAnchorPath"),
     host,
+    { readKeychainSecret: buildLiveKeychainSecretReader(host) },
   );
 }
 

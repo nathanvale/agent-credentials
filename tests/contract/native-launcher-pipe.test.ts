@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runBuildRelease } from "../../scripts/build-release.ts";
 import {
+  compileMacOsLauncher,
   type MacOsNativeWorkspace,
   setupMacOsNativeWorkspace,
   teardownMacOsNativeWorkspace,
@@ -268,6 +269,155 @@ describe.if(process.platform === "darwin")(
       });
       expect(helpRun.exitCode).toBe(0);
       expect(helpRun.stdout.toString()).toContain("exec");
+    });
+
+    test("end-to-end: real compiled Native launcher serves real Keychain item to keychain-pipe.ts child over FD 3", async () => {
+      const env = requireWs();
+      const e2eService = "ac6.native.e2e.pipe";
+      const e2eAccount = "e2e-account";
+      const e2eSecret = "REAL_KEYCHAIN_PIPE_E2E_VALUE";
+      const pipeModulePath = join(repoRoot, "src/adapters/keychain-pipe.ts");
+      const childSourcePath = join(env.root, "e2e-pipe-child.ts");
+      writeFileSync(
+        childSourcePath,
+        `import { fstatSync } from "node:fs";
+import { buildKeychainPipe } from ${JSON.stringify(pipeModulePath)};
+const args = process.argv.slice(2);
+const mode = args[0] ?? "";
+const service = args[1] ?? "";
+const account = args[2] ?? "";
+const pipe = buildKeychainPipe();
+const outcome = mode === "check"
+  ? await pipe.probeSecret({ service, account, timeoutMilliseconds: 5_000 })
+  : await pipe.readSecret({ service, account, timeoutMilliseconds: 5_000, maxBytes: 16_384 });
+pipe.close();
+let fdClosed = false;
+try { fstatSync(3); } catch { fdClosed = true; }
+console.log(JSON.stringify({ outcome, fdClosed }));
+`,
+      );
+      const childBin = join(env.root, "e2e-pipe-child-bin");
+      const built = await Bun.build({
+        entrypoints: [childSourcePath],
+        compile: {
+          outfile: childBin,
+          autoloadDotenv: false,
+          autoloadBunfig: false,
+          autoloadTsconfig: false,
+          autoloadPackageJson: false,
+        },
+      });
+      expect(built.success).toBe(true);
+      chmodSync(childBin, 0o755);
+      expect(
+        Bun.spawnSync(
+          [
+            "codesign",
+            "--force",
+            "--options",
+            "runtime",
+            "--sign",
+            "-",
+            childBin,
+          ],
+          { cwd: env.root, stdout: "pipe", stderr: "pipe" },
+        ).exitCode,
+      ).toBe(0);
+
+      const e2eLauncher = join(env.root, "credentials-e2e");
+      compileMacOsLauncher(
+        repoRoot,
+        env.root,
+        env.keychainPath,
+        e2eLauncher,
+        childBin,
+        env.uid,
+      );
+      const provisioned = Bun.spawnSync(
+        [
+          env.provisionerBin,
+          "delete-create",
+          env.keychainPath,
+          e2eService,
+          e2eAccount,
+          e2eSecret,
+          e2eLauncher,
+        ],
+        { cwd: env.root, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(provisioned.exitCode).toBe(0);
+
+      const probed = Bun.spawnSync(
+        [e2eLauncher, "check", e2eService, e2eAccount],
+        { cwd: env.root, stdout: "pipe", stderr: "pipe", timeout: 15_000 },
+      );
+      expect(probed.exitCode).toBe(0);
+      expect(JSON.parse(probed.stdout.toString())).toEqual({
+        outcome: { kind: "ready" },
+        fdClosed: true,
+      });
+
+      const read = Bun.spawnSync(
+        [e2eLauncher, "exec", e2eService, e2eAccount],
+        {
+          cwd: env.root,
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 15_000,
+        },
+      );
+      expect(read.exitCode).toBe(0);
+      expect(JSON.parse(read.stdout.toString())).toEqual({
+        outcome: { kind: "secret", value: e2eSecret },
+        fdClosed: true,
+      });
+    });
+
+    test("idle gap longer than CRED_LOOKUP_TIMEOUT_MS between probes does not close the Keychain pipe", () => {
+      const env = requireWs();
+      const idleService = "ac6.native.idle.timeout";
+      const idleAccount = "idle-account";
+      const idleLauncher = join(env.root, "credentials-idle-timeout");
+      compileMacOsLauncher(
+        repoRoot,
+        env.root,
+        env.keychainPath,
+        idleLauncher,
+        env.probeBin,
+        env.uid,
+        ["-DCRED_LOOKUP_TIMEOUT_MS=200LL"],
+      );
+      const provisioned = Bun.spawnSync(
+        [
+          env.provisionerBin,
+          "delete-create",
+          env.keychainPath,
+          idleService,
+          idleAccount,
+          "IDLE_SECRET_VALUE",
+          idleLauncher,
+        ],
+        { cwd: env.root, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(provisioned.exitCode).toBe(0);
+
+      const ran = Bun.spawnSync(
+        [
+          idleLauncher,
+          "check",
+          "pipe-probe-idle",
+          idleService,
+          idleAccount,
+          "350",
+        ],
+        { cwd: env.root, stdout: "pipe", stderr: "pipe", timeout: 15_000 },
+      );
+      expect(ran.exitCode).toBe(0);
+      expect(JSON.parse(ran.stdout.toString())).toEqual({
+        greeting: "ACLP0001",
+        first: { tag: 0, len: 0 },
+        second: { tag: 0, len: 0 },
+      });
     });
   },
 );

@@ -159,6 +159,7 @@ function buildBrokerAdapters(
     opVerifier,
     userHome: host.userHome,
     host,
+    platform: host.platform,
   });
   return new Map<CredentialAdapterName, CredentialAdapter>([
     [serviceAccount.name, serviceAccount],

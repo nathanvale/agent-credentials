@@ -44,46 +44,57 @@ type LabelReadinessData = {
   readonly readiness: "ready" | "missing" | "unavailable";
 };
 
+function clearAdapterTokenCaches(settings: BuildSettings): void {
+  for (const adapter of settings.adapters.values()) {
+    adapter.clearTokenCache?.();
+  }
+}
+
 async function checkAllScopes(
   policy: CredentialPolicy,
   settings: BuildSettings,
   programs: ProgramsCapability,
 ): Promise<readonly ScopeReadinessRow[]> {
-  const verificationCache = new Map<CredentialAdapterName, OpVerifierCheck>();
-  const rows: ScopeReadinessRow[] = [];
+  clearAdapterTokenCaches(settings);
+  try {
+    const verificationCache = new Map<CredentialAdapterName, OpVerifierCheck>();
+    const rows: ScopeReadinessRow[] = [];
 
-  for (const scopeSettings of policy.scopes.values()) {
-    const adapter = settings.adapters.get(scopeSettings.adapter);
-    if (adapter === undefined) {
-      rows.push({
-        scope: scopeSettings.scope.value,
-        adapter: scopeSettings.adapter,
-        readiness: "unavailable",
-      });
-      continue;
-    }
-    let verified = verificationCache.get(adapter.name);
-    if (verified === undefined) {
-      verified = await adapter.verify(programs);
-      verificationCache.set(adapter.name, verified);
-    }
-    if (!verified.ok) {
+    for (const scopeSettings of policy.scopes.values()) {
+      const adapter = settings.adapters.get(scopeSettings.adapter);
+      if (adapter === undefined) {
+        rows.push({
+          scope: scopeSettings.scope.value,
+          adapter: scopeSettings.adapter,
+          readiness: "unavailable",
+        });
+        continue;
+      }
+      let verified = verificationCache.get(adapter.name);
+      if (verified === undefined) {
+        verified = await adapter.verify(programs);
+        verificationCache.set(adapter.name, verified);
+      }
+      if (!verified.ok) {
+        rows.push({
+          scope: scopeSettings.scope.value,
+          adapter: adapter.name,
+          readiness: "unavailable",
+        });
+        continue;
+      }
+      const checked = await adapter.checkScope(scopeSettings, programs);
       rows.push({
         scope: scopeSettings.scope.value,
         adapter: adapter.name,
-        readiness: "unavailable",
+        readiness: checked.kind,
       });
-      continue;
     }
-    const checked = await adapter.checkScope(scopeSettings, programs);
-    rows.push({
-      scope: scopeSettings.scope.value,
-      adapter: adapter.name,
-      readiness: checked.kind,
-    });
-  }
 
-  return rows;
+    return rows;
+  } finally {
+    clearAdapterTokenCaches(settings);
+  }
 }
 
 type LabelCheckOutcome =
@@ -137,47 +148,53 @@ async function checkSingleLabel(input: {
   readonly settings: BuildSettings;
   readonly programs: ProgramsCapability;
 }): Promise<LabelCheckOutcome> {
-  const target = matchLabelTarget(input.policy, input.label);
-  if (target === undefined) {
-    return {
-      ok: false,
-      causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
-      message: "No access rule or SSH access rule approves this secret label.",
-    };
+  clearAdapterTokenCaches(input.settings);
+  try {
+    const target = matchLabelTarget(input.policy, input.label);
+    if (target === undefined) {
+      return {
+        ok: false,
+        causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
+        message:
+          "No access rule or SSH access rule approves this secret label.",
+      };
+    }
+    const scopeSettings: SecretScopeSettings | undefined =
+      input.policy.scopes.get(target.scope.value);
+    const adapter: CredentialAdapter | undefined =
+      scopeSettings === undefined
+        ? undefined
+        : input.settings.adapters.get(scopeSettings.adapter);
+    if (scopeSettings === undefined || adapter === undefined) {
+      return {
+        ok: false,
+        causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
+        message: "The access rule's credential adapter is not registered.",
+      };
+    }
+    const report = (
+      readiness: LabelReadinessData["readiness"],
+    ): LabelCheckOutcome => ({
+      ok: true,
+      data: {
+        label: target.label.value,
+        scope: target.scope.value,
+        adapter: adapter.name,
+        readiness,
+      },
+    });
+    if (!target.launchable) return report("unavailable");
+    const verified = await adapter.verify(input.programs);
+    if (!verified.ok) return report("unavailable");
+    const checked = await adapter.checkReference(
+      target.reference,
+      scopeSettings,
+      input.programs,
+    );
+    return report(checked.kind);
+  } finally {
+    clearAdapterTokenCaches(input.settings);
   }
-  const scopeSettings: SecretScopeSettings | undefined =
-    input.policy.scopes.get(target.scope.value);
-  const adapter: CredentialAdapter | undefined =
-    scopeSettings === undefined
-      ? undefined
-      : input.settings.adapters.get(scopeSettings.adapter);
-  if (scopeSettings === undefined || adapter === undefined) {
-    return {
-      ok: false,
-      causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-      message: "The access rule's credential adapter is not registered.",
-    };
-  }
-  const report = (
-    readiness: LabelReadinessData["readiness"],
-  ): LabelCheckOutcome => ({
-    ok: true,
-    data: {
-      label: target.label.value,
-      scope: target.scope.value,
-      adapter: adapter.name,
-      readiness,
-    },
-  });
-  if (!target.launchable) return report("unavailable");
-  const verified = await adapter.verify(input.programs);
-  if (!verified.ok) return report("unavailable");
-  const checked = await adapter.checkReference(
-    target.reference,
-    scopeSettings,
-    input.programs,
-  );
-  return report(checked.kind);
 }
 
 export function buildCheckCommand(
