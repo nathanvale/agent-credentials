@@ -84,7 +84,15 @@ export type OpVerifier = (
 export type ReadKeychainSecret = (input: {
   readonly service: KeychainService;
   readonly account: KeychainAccount;
+  readonly timeoutMilliseconds?: number;
+  readonly maxBytes?: number;
 }) => Promise<string | null>;
+
+export type CheckKeychainSecret = (input: {
+  readonly service: KeychainService;
+  readonly account: KeychainAccount;
+  readonly timeoutMilliseconds?: number;
+}) => Promise<ReferenceReadiness>;
 
 type CredentialAdapterBase = {
   readonly name: CredentialAdapterName;
@@ -126,3 +134,13 @@ export type AdapterRegistry = ReadonlyMap<
   CredentialAdapterName,
   CredentialAdapter
 >;
+
+let activeKeychainPipeClose: (() => void) | undefined;
+
+export function recordKeychainPipeClose(closePipe: () => void): void {
+  activeKeychainPipeClose = closePipe;
+}
+
+export function closeKeychainPipe(): void {
+  activeKeychainPipeClose?.();
+}

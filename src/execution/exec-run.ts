@@ -5,9 +5,10 @@ import type {
 } from "agent-cli-kernel";
 import { boundary } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
-import type {
-  CredentialAdapter,
-  SecretScopeSettings,
+import {
+  closeKeychainPipe,
+  type CredentialAdapter,
+  type SecretScopeSettings,
 } from "../shared/credential-adapter.ts";
 import {
   execCommandName,
@@ -265,6 +266,7 @@ export async function runExecRule(
             settings.host.userHome,
             secretValue,
           );
+          closeKeychainPipe();
           const launched = await transaction.record(
             "program.exec",
             (recorded) =>

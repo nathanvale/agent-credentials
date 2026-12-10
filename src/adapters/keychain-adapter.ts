@@ -1,4 +1,5 @@
 import { accessSync, constants } from "node:fs";
+import { join } from "node:path";
 import {
   boundary,
   type ProgramResult,
@@ -6,6 +7,7 @@ import {
 } from "agent-cli-kernel";
 import { secrets } from "bun";
 import type {
+  CheckKeychainSecret,
   CredentialAdapter,
   OpVerifier,
   OpVerifierCheck,
@@ -25,6 +27,7 @@ import {
   readKeychainSecretReference,
   type SecretReference,
 } from "../shared/secret-references.ts";
+import type { KeychainPipe } from "./keychain-pipe.ts";
 
 const defaultSecurityTimeoutMilliseconds = 12_000;
 const defaultSecurityShutdownMilliseconds = 2_000;
@@ -32,6 +35,8 @@ const defaultKeychainReadTimeoutMilliseconds = 14_000;
 const maxKeychainStallMilliseconds = 15_000;
 const securityOutputLimitBytes = 65_536;
 const keychainItemNotFoundExitCode = 44;
+const defaultSecurityExecutablePath = join("/", "usr", "bin", "security");
+const scopeReadinessAccount = ".scope-readiness";
 
 type SecurityRunCheck =
   | { readonly ok: true; readonly result: ProgramResult }
@@ -145,6 +150,38 @@ async function readWithTimeout(
   }
 }
 
+function wrapSecretValue(value: string | null): SecretRead {
+  if (value === null) return { kind: "missing" };
+  if (value.length === 0) {
+    return { kind: "unavailable", reason: "keychain-empty-secret" };
+  }
+  if (Buffer.byteLength(value, "utf8") > securityOutputLimitBytes) {
+    return { kind: "unavailable", reason: "keychain-unavailable" };
+  }
+  return { kind: "secret", secret: new ReadOnceSecret(value) };
+}
+
+async function readSecretFromPipe(input: {
+  readonly pipe: KeychainPipe;
+  readonly service: KeychainService;
+  readonly account: KeychainAccount;
+  readonly timeoutMilliseconds: number;
+  readonly platform: NodeJS.Platform;
+}): Promise<SecretRead> {
+  if (input.platform !== "darwin") {
+    return { kind: "unavailable", reason: "keychain-unavailable" };
+  }
+  const piped = await input.pipe.readSecret({
+    service: input.service.value,
+    account: input.account.value,
+    timeoutMilliseconds: input.timeoutMilliseconds,
+    maxBytes: securityOutputLimitBytes,
+  });
+  if (piped.kind === "missing") return { kind: "missing" };
+  if (piped.kind === "unavailable") return piped;
+  return wrapSecretValue(piped.value);
+}
+
 function defaultReadKeychainSecret(input: {
   readonly service: KeychainService;
   readonly account: KeychainAccount;
@@ -160,20 +197,42 @@ export function buildKeychainAdapter(settings: {
   readonly userHome: AbsolutePath;
   readonly securityVerifier?: OpVerifier;
   readonly readKeychainSecret?: ReadKeychainSecret;
+  readonly checkKeychainSecret?: CheckKeychainSecret;
+  readonly keychainPipe?: KeychainPipe;
+  readonly platform?: NodeJS.Platform;
   readonly helperTimeoutMilliseconds?: Milliseconds;
 }): Extract<CredentialAdapter, { readonly reportsMissingOnCheck: true }> {
   const timing = readKeychainMilliseconds(settings.helperTimeoutMilliseconds);
   const environment = buildChildEnvironment(settings.userHome);
+  const platform = settings.platform ?? process.platform;
+  const hasCustomSecretReader = settings.readKeychainSecret !== undefined;
   const readKeychainValue =
     settings.readKeychainSecret ?? defaultReadKeychainSecret;
+  const usesSystemSecurity =
+    settings.securityPath.value === defaultSecurityExecutablePath;
 
   return {
     name: "keychain",
     reportsMissingOnCheck: true,
-    verify: (programs: ProgramsCapability): Promise<OpVerifierCheck> =>
-      settings.securityVerifier === undefined
-        ? Promise.resolve(verifySecurityExecutable(settings.securityPath))
-        : settings.securityVerifier(settings.securityPath, programs),
+    verify: (programs: ProgramsCapability): Promise<OpVerifierCheck> => {
+      if (settings.securityVerifier !== undefined) {
+        return settings.securityVerifier(settings.securityPath, programs);
+      }
+      if (
+        settings.keychainPipe !== undefined ||
+        settings.checkKeychainSecret !== undefined
+      ) {
+        return Promise.resolve(
+          platform === "darwin" || settings.checkKeychainSecret !== undefined
+            ? { ok: true }
+            : { ok: false, reason: "keychain-unavailable" },
+        );
+      }
+      if (platform !== "darwin" && usesSystemSecurity) {
+        return Promise.resolve({ ok: false, reason: "security-unavailable" });
+      }
+      return Promise.resolve(verifySecurityExecutable(settings.securityPath));
+    },
     validateSecretReference: (
       reference: string,
       scopeSettings: SecretScopeSettings,
@@ -188,6 +247,23 @@ export function buildKeychainAdapter(settings: {
     ): Promise<ScopeReadiness> => {
       if (scopeSettings.adapter !== "keychain")
         return { kind: "unavailable", reason: "adapter-mismatch" };
+      if (settings.keychainPipe !== undefined) {
+        if (platform !== "darwin") {
+          return { kind: "unavailable", reason: "keychain-unavailable" };
+        }
+        const probed = await settings.keychainPipe.probeSecret({
+          service: scopeSettings.service.value,
+          account: scopeReadinessAccount,
+          timeoutMilliseconds: timing.readTimeoutMilliseconds,
+        });
+        if (probed.kind === "ready" || probed.kind === "missing") {
+          return { kind: "ready" };
+        }
+        return { kind: "unavailable", reason: probed.reason };
+      }
+      if (platform !== "darwin" && usesSystemSecurity) {
+        return { kind: "unavailable", reason: "keychain-unavailable" };
+      }
       const ran = await runSecurity({
         securityPath: settings.securityPath,
         args: ["find-generic-password", "-s", scopeSettings.service.value],
@@ -217,6 +293,30 @@ export function buildKeychainAdapter(settings: {
       );
       if (parsed === undefined)
         return { kind: "unavailable", reason: "reference-invalid" };
+      if (settings.checkKeychainSecret !== undefined) {
+        try {
+          return await settings.checkKeychainSecret({
+            service: parsed.service,
+            account: parsed.account,
+            timeoutMilliseconds: timing.readTimeoutMilliseconds,
+          });
+        } catch {
+          return { kind: "unavailable", reason: "keychain-unavailable" };
+        }
+      }
+      if (settings.keychainPipe !== undefined) {
+        if (platform !== "darwin") {
+          return { kind: "unavailable", reason: "keychain-unavailable" };
+        }
+        return await settings.keychainPipe.probeSecret({
+          service: parsed.service.value,
+          account: parsed.account.value,
+          timeoutMilliseconds: timing.readTimeoutMilliseconds,
+        });
+      }
+      if (platform !== "darwin" && usesSystemSecurity) {
+        return { kind: "unavailable", reason: "keychain-unavailable" };
+      }
       const ran = await runSecurity({
         securityPath: settings.securityPath,
         args: [
@@ -249,11 +349,25 @@ export function buildKeychainAdapter(settings: {
       );
       if (parsed === undefined)
         return { kind: "unavailable", reason: "reference-invalid" };
+      if (settings.keychainPipe !== undefined && !hasCustomSecretReader) {
+        return await readSecretFromPipe({
+          pipe: settings.keychainPipe,
+          service: parsed.service,
+          account: parsed.account,
+          timeoutMilliseconds: timing.readTimeoutMilliseconds,
+          platform,
+        });
+      }
+      if (platform !== "darwin" && !hasCustomSecretReader) {
+        return { kind: "unavailable", reason: "keychain-unavailable" };
+      }
       const outcome = await readWithTimeout(
         Promise.resolve().then(() =>
           readKeychainValue({
             service: parsed.service,
             account: parsed.account,
+            timeoutMilliseconds: timing.readTimeoutMilliseconds,
+            maxBytes: securityOutputLimitBytes,
           }),
         ),
         timing.readTimeoutMilliseconds,
@@ -262,13 +376,7 @@ export function buildKeychainAdapter(settings: {
         return { kind: "unavailable", reason: "keychain-timeout" };
       if (outcome.kind === "failed")
         return { kind: "unavailable", reason: "keychain-unavailable" };
-      if (outcome.value === null) return { kind: "missing" };
-      if (outcome.value.length === 0)
-        return { kind: "unavailable", reason: "keychain-empty-secret" };
-      return {
-        kind: "secret",
-        secret: new ReadOnceSecret(outcome.value),
-      };
+      return wrapSecretValue(outcome.value);
     },
   };
 }

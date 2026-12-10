@@ -1,9 +1,9 @@
-import { join } from "node:path";
-import { boundary, type ProgramsCapability } from "agent-cli-kernel";
+import type { ProgramsCapability } from "agent-cli-kernel";
 import type {
   CredentialAdapter,
   OpVerifier,
   OpVerifierCheck,
+  ReadKeychainSecret,
   ReferenceReadiness,
   ScopeReadiness,
   SecretRead,
@@ -11,10 +11,12 @@ import type {
   TokenSource,
 } from "../shared/credential-adapter.ts";
 import { buildChildEnvironment, type HostSeam } from "../shared/host-seam.ts";
-import type {
-  AbsolutePath,
-  Milliseconds,
-  SecretReference,
+import {
+  type AbsolutePath,
+  type Milliseconds,
+  readKeychainAccount,
+  readKeychainService,
+  type SecretReference,
 } from "../shared/secret-references.ts";
 import { readTokenSecretFile } from "../shared/token-secret-file.ts";
 import {
@@ -27,6 +29,7 @@ import {
 } from "./one-password-cli.ts";
 
 const tokenOutputLimitBytes = 16_384;
+const maxCachedKeychainTokens = 64;
 
 function opEnvironment(
   userHome: AbsolutePath,
@@ -50,52 +53,91 @@ function readTokenFile(
   return result.ok ? result.token : undefined;
 }
 
+async function readSecretWithTimeout(
+  operation: Promise<string | null>,
+  timeoutMilliseconds: number,
+): Promise<string | null | undefined> {
+  if (timeoutMilliseconds <= 0) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await new Promise<string | null | undefined>((resolve) => {
+      let settled = false;
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        resolve(undefined);
+      }, timeoutMilliseconds);
+      timer.unref();
+      void operation.then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        },
+        () => {
+          if (settled) return;
+          settled = true;
+          resolve(undefined);
+        },
+      );
+    });
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 async function readKeychainToken(input: {
   readonly service: string;
   readonly account: string;
-  readonly userHome: AbsolutePath;
-  readonly programs: ProgramsCapability;
+  readonly platform: NodeJS.Platform;
+  readonly readKeychainSecret: ReadKeychainSecret | undefined;
   readonly timeoutMilliseconds: number;
-  readonly shutdownMilliseconds: number;
+  readonly cache: Map<string, string | undefined>;
 }): Promise<string | undefined> {
-  const securityPath = join("/", "usr", "bin", "security");
-  try {
-    const result = await input.programs.inspect({
-      executable: boundary.path(securityPath),
-      args: [
-        "find-generic-password",
-        "-w",
-        "-s",
-        input.service,
-        "-a",
-        input.account,
-      ],
-      workingFolder: boundary.path("/"),
-      environment: buildChildEnvironment(input.userHome),
-      timeoutMilliseconds: input.timeoutMilliseconds,
-      outputLimitBytes: tokenOutputLimitBytes,
-      shutdownMilliseconds: input.shutdownMilliseconds,
-    });
-    if (
-      !result.terminationConfirmed ||
-      result.outputTruncated ||
-      result.exitCode !== 0
-    )
-      return undefined;
-    const trimmed = result.stdout.replace(/\r?\n$/, "");
-    return trimmed.length > 0 ? trimmed : undefined;
-  } catch {
-    return undefined;
+  if (input.platform !== "darwin") return undefined;
+  if (input.readKeychainSecret === undefined) return undefined;
+  const cacheKey = JSON.stringify([input.service, input.account]);
+  if (input.cache.has(cacheKey)) {
+    return input.cache.get(cacheKey);
   }
+  const service = readKeychainService(input.service);
+  const account = readKeychainAccount(input.account);
+  if (service === undefined || account === undefined) return undefined;
+  const rawToken = await readSecretWithTimeout(
+    Promise.resolve().then(
+      () =>
+        input.readKeychainSecret?.({
+          service,
+          account,
+          timeoutMilliseconds: input.timeoutMilliseconds,
+          maxBytes: tokenOutputLimitBytes,
+        }) ?? Promise.resolve(null),
+    ),
+    input.timeoutMilliseconds,
+  );
+  let resolved: string | undefined;
+  if (
+    typeof rawToken === "string" &&
+    Buffer.byteLength(rawToken, "utf8") <= tokenOutputLimitBytes
+  ) {
+    const trimmed = rawToken.replace(/\r?\n$/, "");
+    if (trimmed.length > 0) {
+      resolved = trimmed;
+    }
+  }
+  if (input.cache.size < maxCachedKeychainTokens) {
+    input.cache.set(cacheKey, resolved);
+  }
+  return resolved;
 }
 
 async function readToken(input: {
   readonly tokenSource: TokenSource;
-  readonly userHome: AbsolutePath;
   readonly host: Pick<HostSeam, "uid" | "ownerUidForPath">;
-  readonly programs: ProgramsCapability;
+  readonly platform: NodeJS.Platform;
+  readonly readKeychainSecret: ReadKeychainSecret | undefined;
   readonly timeoutMilliseconds: number;
-  readonly shutdownMilliseconds: number;
+  readonly cache: Map<string, string | undefined>;
 }): Promise<string | undefined> {
   switch (input.tokenSource.kind) {
     case "host-secret-file":
@@ -104,10 +146,10 @@ async function readToken(input: {
       return await readKeychainToken({
         service: input.tokenSource.service,
         account: input.tokenSource.account,
-        userHome: input.userHome,
-        programs: input.programs,
+        platform: input.platform,
+        readKeychainSecret: input.readKeychainSecret,
         timeoutMilliseconds: input.timeoutMilliseconds,
-        shutdownMilliseconds: input.shutdownMilliseconds,
+        cache: input.cache,
       });
     default: {
       const unhandled: never = input.tokenSource;
@@ -116,8 +158,8 @@ async function readToken(input: {
   }
 }
 
-function splitRemainingBudget(
-  remainingBudgetMs: number,
+function splitRemainingMilliseconds(
+  remainingMilliseconds: number,
   maxTimeoutMs: number,
   maxShutdownMs: number,
 ):
@@ -126,18 +168,18 @@ function splitRemainingBudget(
       readonly shutdownMilliseconds: number;
     }
   | undefined {
-  if (remainingBudgetMs < 2) return undefined;
-  if (remainingBudgetMs <= maxShutdownMs) {
-    const shutdownMilliseconds = Math.floor(remainingBudgetMs / 2);
+  if (remainingMilliseconds < 2) return undefined;
+  if (remainingMilliseconds <= maxShutdownMs) {
+    const shutdownMilliseconds = Math.floor(remainingMilliseconds / 2);
     return {
-      timeoutMilliseconds: remainingBudgetMs - shutdownMilliseconds,
+      timeoutMilliseconds: remainingMilliseconds - shutdownMilliseconds,
       shutdownMilliseconds,
     };
   }
   const shutdownMilliseconds = maxShutdownMs;
   const timeoutMilliseconds = Math.min(
     maxTimeoutMs,
-    remainingBudgetMs - shutdownMilliseconds,
+    remainingMilliseconds - shutdownMilliseconds,
   );
   if (timeoutMilliseconds < 1) return undefined;
   return { timeoutMilliseconds, shutdownMilliseconds };
@@ -148,11 +190,15 @@ export function buildServiceAccountAdapter(settings: {
   readonly opVerifier: OpVerifier;
   readonly userHome: AbsolutePath;
   readonly host: Pick<HostSeam, "uid" | "ownerUidForPath">;
+  readonly platform?: NodeJS.Platform;
+  readonly readKeychainSecret?: ReadKeychainSecret;
   readonly helperTimeoutMilliseconds?: Milliseconds;
   readonly now?: () => number;
 }): Extract<CredentialAdapter, { readonly reportsMissingOnCheck: true }> {
   const timing = readOpMilliseconds(settings.helperTimeoutMilliseconds);
   const now = settings.now ?? ((): number => performance.now());
+  const platform = settings.platform ?? process.platform;
+  const keychainTokenCache = new Map<string, string | undefined>();
 
   const runAuthorizedOp = async (
     scopeSettings: SecretScopeSettings,
@@ -164,27 +210,27 @@ export function buildServiceAccountAdapter(settings: {
     const deadlineMs = now() + timing.totalMilliseconds;
     const token = await readToken({
       tokenSource: scopeSettings.tokenSource,
-      userHome: settings.userHome,
       host: settings.host,
-      programs,
+      platform,
+      readKeychainSecret: settings.readKeychainSecret,
       timeoutMilliseconds: timing.timeoutMilliseconds,
-      shutdownMilliseconds: timing.shutdownMilliseconds,
+      cache: keychainTokenCache,
     });
     if (token === undefined) return { ok: false, reason: "token-unavailable" };
-    const remainingBudgetMs = Math.floor(deadlineMs - now());
-    const opBudget = splitRemainingBudget(
-      remainingBudgetMs,
+    const remainingMilliseconds = Math.floor(deadlineMs - now());
+    const opTiming = splitRemainingMilliseconds(
+      remainingMilliseconds,
       timing.timeoutMilliseconds,
       timing.shutdownMilliseconds,
     );
-    if (opBudget === undefined) return { ok: false, reason: "op-terminated" };
+    if (opTiming === undefined) return { ok: false, reason: "op-terminated" };
     return await runOp({
       opPath: settings.opPath,
       args,
       environment: opEnvironment(settings.userHome, token),
       programs,
-      timeoutMilliseconds: opBudget.timeoutMilliseconds,
-      shutdownMilliseconds: opBudget.shutdownMilliseconds,
+      timeoutMilliseconds: opTiming.timeoutMilliseconds,
+      shutdownMilliseconds: opTiming.shutdownMilliseconds,
     });
   };
 

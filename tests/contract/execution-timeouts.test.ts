@@ -397,8 +397,7 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
     }
   }, 30_000);
 
-  test("readToken and runOpInspect share one 14 s deadline budget across macos-keychain lookup and op call", async () => {
-    const securityBin = join("/", "usr", "bin", "security");
+  test("readToken and runOpInspect share one 14 s deadline across macos-keychain lookup and op call", async () => {
     const opPath = readAbsolutePath(join("/", "opt", "homebrew", "bin", "op"));
     const userHome = readAbsolutePath(join("/", "Users", "fixture-user"));
     const scope = readSecretScope("fixture-scope");
@@ -432,10 +431,6 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
       const programs: ProgramsCapability = {
         inspect: (request) => {
           requests.push(request);
-          if (request.executable === securityBin) {
-            currentMs += keychainElapsedMs;
-            return Promise.resolve(ok("ops_token_shared\n"));
-          }
           return Promise.resolve(ok("secret-from-op\n"));
         },
         supplied: () => Promise.reject(new Error("unused")),
@@ -451,6 +446,11 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
           uid: 501,
           ownerUidForPath: (_path: string, statUid: number): number => statUid,
         },
+        platform: "darwin",
+        readKeychainSecret: () => {
+          currentMs += keychainElapsedMs;
+          return Promise.resolve("ops_token_shared\n");
+        },
         now: () => currentMs,
       });
       const readResult = await adapter.readSecret(
@@ -463,19 +463,21 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
 
     const split = await runCase(8_000);
     expect(split.readResult.kind).toBe("secret");
-    expect(split.requests[1]?.timeoutMilliseconds).toBe(4_000);
-    expect(split.requests[1]?.shutdownMilliseconds).toBe(2_000);
+    expect(split.requests).toHaveLength(1);
+    expect(split.requests[0]?.timeoutMilliseconds).toBe(4_000);
+    expect(split.requests[0]?.shutdownMilliseconds).toBe(2_000);
 
     const tight = await runCase(13_400);
     expect(tight.readResult.kind).toBe("secret");
-    expect(tight.requests[1]?.timeoutMilliseconds).toBe(300);
-    expect(tight.requests[1]?.shutdownMilliseconds).toBe(300);
+    expect(tight.requests).toHaveLength(1);
+    expect(tight.requests[0]?.timeoutMilliseconds).toBe(300);
+    expect(tight.requests[0]?.shutdownMilliseconds).toBe(300);
 
     const exhausted = await runCase(14_000);
     expect(exhausted.readResult).toEqual({
       kind: "unavailable",
       reason: "op-terminated",
     });
-    expect(exhausted.requests).toHaveLength(1);
+    expect(exhausted.requests).toHaveLength(0);
   });
 });

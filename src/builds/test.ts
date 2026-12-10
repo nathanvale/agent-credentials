@@ -8,6 +8,7 @@ import { buildServiceAccountAdapter } from "../adapters/service-account-adapter.
 import { type CredentialsCli, credentialsCli } from "../commands.ts";
 import { readTrustAnchor } from "../policy/trust-anchor.ts";
 import type {
+  CheckKeychainSecret,
   CredentialAdapter,
   CredentialAdapterName,
   OpVerifier,
@@ -65,6 +66,7 @@ type TestBuildAdapterOptions = {
   readonly securityPath?: string;
   readonly securityVerifier?: OpVerifier;
   readonly readKeychainSecret?: ReadKeychainSecret;
+  readonly checkKeychainSecret?: CheckKeychainSecret;
   readonly overrideKeychainAdapter?: (
     base: Extract<CredentialAdapter, { readonly reportsMissingOnCheck: true }>,
   ) => CredentialAdapter;
@@ -134,6 +136,10 @@ function buildTestAdapters(
     opVerifier,
     userHome: host.userHome,
     host,
+    platform: host.platform,
+    ...(settings.readKeychainSecret === undefined
+      ? {}
+      : { readKeychainSecret: settings.readKeychainSecret }),
     ...(settings.serviceAccountHelperTimeoutMs === undefined
       ? {}
       : { helperTimeoutMilliseconds: settings.serviceAccountHelperTimeoutMs }),
@@ -161,12 +167,16 @@ function buildTestAdapters(
   const baseKeychain = buildKeychainAdapter({
     securityPath,
     userHome: host.userHome,
+    platform: host.platform,
     ...(settings.securityVerifier === undefined
       ? {}
       : { securityVerifier: settings.securityVerifier }),
     ...(settings.readKeychainSecret === undefined
       ? {}
       : { readKeychainSecret: settings.readKeychainSecret }),
+    ...(settings.checkKeychainSecret === undefined
+      ? {}
+      : { checkKeychainSecret: settings.checkKeychainSecret }),
     ...(settings.keychainHelperTimeoutMs === undefined
       ? {}
       : { helperTimeoutMilliseconds: settings.keychainHelperTimeoutMs }),

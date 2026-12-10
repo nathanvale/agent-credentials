@@ -7,9 +7,10 @@ import type {
 } from "agent-cli-kernel";
 import { boundary } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
-import type {
-  CredentialAdapter,
-  SecretScopeSettings,
+import {
+  closeKeychainPipe,
+  type CredentialAdapter,
+  type SecretScopeSettings,
 } from "../shared/credential-adapter.ts";
 import {
   formatAdapterVerificationRefusal,
@@ -378,6 +379,7 @@ export async function runSshRule(
         return;
       }
       const { launch } = preparedLaunch;
+      closeKeychainPipe();
       try {
         await transaction.record(
           "program.exec",

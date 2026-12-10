@@ -36,7 +36,6 @@ const expectedRequirement =
   '=identifier "com.1password.op" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "2BUA8C4S2C"';
 
 const codesignExecutable = join("/", "usr", "bin", "codesign");
-const securityExecutable = join("/", "usr", "bin", "security");
 const homebrewOpExecutable = join("/", "opt", "homebrew", "bin", "op");
 const systemLsExecutable = join("/", "bin", "ls");
 
@@ -133,7 +132,7 @@ describe("service-account adapter contracts", () => {
     },
   );
 
-  test("macos-keychain token source invokes /usr/bin/security with HOME set to settings.userHome, never '/'", async () => {
+  test("macos-keychain token source reads via readKeychainSecret seam with zero /usr/bin/security spawns and passes HOME to op", async () => {
     const opPath = readAbsolutePath(homebrewOpExecutable);
     const scope = readSecretScope("agent-credentials-playground");
     const parsedRef = readOnePasswordSecretReference(
@@ -155,24 +154,17 @@ describe("service-account adapter contracts", () => {
     expect(userHome).toBeDefined();
     expect(vaultId).toBeDefined();
     if (userHome === undefined || vaultId === undefined) return;
-    const fake = buildRecordingPrograms((request) => {
-      if (request.executable === securityExecutable) {
-        return {
-          stdout: "keychain-token-value\n",
-          stderr: "",
-          exitCode: 0,
-          terminationConfirmed: true,
-          outputTruncated: false,
-        };
-      }
-      return {
-        stdout: "resolved-secret-value\n",
-        stderr: "",
-        exitCode: 0,
-        terminationConfirmed: true,
-        outputTruncated: false,
-      };
-    });
+    const fake = buildRecordingPrograms(() => ({
+      stdout: "resolved-secret-value\n",
+      stderr: "",
+      exitCode: 0,
+      terminationConfirmed: true,
+      outputTruncated: false,
+    }));
+    const keychainReads: Array<{
+      readonly service: string;
+      readonly account: string;
+    }> = [];
 
     const adapter = buildServiceAccountAdapter({
       opPath,
@@ -181,6 +173,11 @@ describe("service-account adapter contracts", () => {
       host: {
         uid: 501,
         ownerUidForPath: (_path: string, statUid: number): number => statUid,
+      },
+      platform: "darwin",
+      readKeychainSecret: ({ service, account }) => {
+        keychainReads.push({ service: service.value, account: account.value });
+        return Promise.resolve("keychain-token-value\n");
       },
     });
     const result = await adapter.readSecret(
@@ -203,27 +200,14 @@ describe("service-account adapter contracts", () => {
       expect(result.secret.consume()).toBe("resolved-secret-value");
     }
 
-    expect(fake.requests).toHaveLength(2);
-    expect(fake.requests[0]).toMatchObject({
-      executable: securityExecutable,
-      args: [
-        "find-generic-password",
-        "-w",
-        "-s",
-        "agent-credentials-playground",
-        "-a",
-        "service-account",
-      ],
-      workingFolder: "/",
-      environment: {
-        HOME: userHome.value,
-        LANG: "C",
+    expect(keychainReads).toEqual([
+      {
+        service: "agent-credentials-playground",
+        account: "service-account",
       },
-    });
-    expect(fake.requests[0]?.environment?.HOME).toBe(userHome.value);
-    expect(fake.requests[0]?.environment?.HOME).not.toBe("/");
-
-    expect(fake.requests[1]).toMatchObject({
+    ]);
+    expect(fake.requests).toHaveLength(1);
+    expect(fake.requests[0]).toMatchObject({
       executable: opPath.value,
       args: ["read", parsedRef.reference.value],
       workingFolder: "/",
@@ -232,6 +216,8 @@ describe("service-account adapter contracts", () => {
         OP_SERVICE_ACCOUNT_TOKEN: "keychain-token-value",
       },
     });
+    expect(fake.requests[0]?.environment?.HOME).toBe(userHome.value);
+    expect(fake.requests[0]?.environment?.HOME).not.toBe("/");
   });
 
   test("preserves trailing CR in secret and refuses empty op output without spawning child", async () => {
@@ -299,23 +285,13 @@ describe("service-account adapter contracts", () => {
       "vault could not be found\n",
       "account not found\n",
     ]) {
-      const fake = buildRecordingPrograms((request) =>
-        request.executable === securityExecutable
-          ? {
-              stdout: "tok\n",
-              stderr: "",
-              exitCode: 0,
-              terminationConfirmed: true,
-              outputTruncated: false,
-            }
-          : {
-              stdout: "",
-              stderr: stderrText,
-              exitCode: 1,
-              terminationConfirmed: true,
-              outputTruncated: false,
-            },
-      );
+      const fake = buildRecordingPrograms(() => ({
+        stdout: "",
+        stderr: stderrText,
+        exitCode: 1,
+        terminationConfirmed: true,
+        outputTruncated: false,
+      }));
       const adapter = buildServiceAccountAdapter({
         opPath,
         opVerifier: () => Promise.resolve({ ok: true }),
@@ -324,6 +300,8 @@ describe("service-account adapter contracts", () => {
           uid: 501,
           ownerUidForPath: (_path: string, statUid: number): number => statUid,
         },
+        platform: "darwin",
+        readKeychainSecret: () => Promise.resolve("tok\n"),
       });
       const scopeSettings = {
         scope,
