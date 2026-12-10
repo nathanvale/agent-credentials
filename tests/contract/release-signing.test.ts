@@ -13,6 +13,7 @@ import {
   pinnedSigningIdentifierPrefix,
   readAppleTeamId,
   releaseSigningIdentifier,
+  runToolSync,
   type SignedReleaseBinary,
 } from "../../scripts/release-signing.ts";
 import { testFolder } from "../support/test-folder.ts";
@@ -189,6 +190,33 @@ describe("release signing identities, requirements, and guards", () => {
       }
     }
   });
+
+  test("runToolSync classifies exit 0, non-zero exit, signal kill, and timeout accurately", () => {
+    const okRun = runToolSync(
+      [process.execPath, "-e", "process.exit(0)"],
+      repoRoot,
+    );
+    expect(okRun.exitCode).toBe(0);
+
+    const failRun = runToolSync(
+      [process.execPath, "-e", "process.exit(1)"],
+      repoRoot,
+    );
+    expect(failRun.exitCode).toBe(1);
+
+    const signalRun = runToolSync(
+      [process.execPath, "-e", "process.kill(process.pid, 'SIGKILL')"],
+      repoRoot,
+    );
+    expect(signalRun.exitCode).toBe(128);
+
+    const timeoutRun = runToolSync(
+      [process.execPath, "-e", "setTimeout(() => {}, 5000)"],
+      repoRoot,
+      50,
+    );
+    expect(timeoutRun.exitCode).toBe(124);
+  });
 });
 
 describe.if(process.platform === "darwin")(
@@ -243,15 +271,13 @@ describe.if(process.platform === "darwin")(
         );
         expect(plainVerify.exitCode).toBe(0);
 
-        const oidRequirement = buildDeveloperIdRequirement(
-          releaseSigningIdentifier("credentials"),
-        );
-        const oidVerify = Bun.spawnSync(
+        const launcherReqVerify = Bun.spawnSync(
           [
             "codesign",
             "--verify",
             "--strict",
-            `-R=${oidRequirement}`,
+            "--test-requirement",
+            '=identifier "com.nathanvale.agent-credentials"',
             launcherPath,
           ],
           {
@@ -262,7 +288,73 @@ describe.if(process.platform === "darwin")(
             timeout: 15_000,
           },
         );
-        expect(oidVerify.exitCode).not.toBe(0);
+        expect(launcherReqVerify.exitCode).toBe(0);
+
+        const binReqVerify = Bun.spawnSync(
+          [
+            "codesign",
+            "--verify",
+            "--strict",
+            "--test-requirement",
+            '=identifier "com.nathanvale.agent-credentials.bin"',
+            binPath,
+          ],
+          {
+            cwd: outDir,
+            env: { ...process.env },
+            stdout: "pipe",
+            stderr: "pipe",
+            timeout: 15_000,
+          },
+        );
+        expect(binReqVerify.exitCode).toBe(0);
+
+        const crossIdVerify = Bun.spawnSync(
+          [
+            "codesign",
+            "--verify",
+            "--strict",
+            "--test-requirement",
+            '=identifier "com.nathanvale.agent-credentials"',
+            binPath,
+          ],
+          {
+            cwd: outDir,
+            env: { ...process.env },
+            stdout: "pipe",
+            stderr: "pipe",
+            timeout: 15_000,
+          },
+        );
+        expect(crossIdVerify.exitCode).toBe(3);
+        expect(crossIdVerify.stderr.toString()).toContain(
+          "failed to satisfy specified code requirement",
+        );
+
+        const oidRequirement = buildDeveloperIdRequirement(
+          releaseSigningIdentifier("credentials"),
+        );
+        const oidVerify = Bun.spawnSync(
+          [
+            "codesign",
+            "--verify",
+            "--strict",
+            "--test-requirement",
+            oidRequirement,
+            launcherPath,
+          ],
+          {
+            cwd: outDir,
+            env: { ...process.env },
+            stdout: "pipe",
+            stderr: "pipe",
+            timeout: 15_000,
+          },
+        );
+        expect(oidVerify.exitCode).toBe(3);
+        expect(oidVerify.stderr.toString()).toContain(
+          "failed to satisfy specified code requirement",
+        );
       } finally {
         rmSync(outDir, { recursive: true, force: true });
       }

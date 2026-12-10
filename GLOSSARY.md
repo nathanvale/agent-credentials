@@ -181,7 +181,7 @@ The macOS code-signing protection that strips dynamic-linker injection and block
 _Avoid_: hardened mode, runtime flag
 
 **Release archive**:
-A deterministic compressed tarball of compiled release binaries and checksums for one platform.
+A deterministic compressed tarball of compiled release binaries accompanied by a SHA-256 checksum file for one platform.
 
 **Keychain provisioner**:
 A native macOS executable that deletes any prior Keychain item and creates a replacement bound to the launcher signing identity.

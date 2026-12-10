@@ -241,11 +241,13 @@ function createDeterministicTarGz(entries: readonly TarEntry[]): Buffer {
   return compressed;
 }
 
-function readPackageVersion(
-  packageJsonPath: string,
-):
+function readPackageVersion(packageJsonPath: string):
   | { readonly ok: true; readonly version: ReleaseVersion }
-  | { readonly ok: false; readonly message: string } {
+  | {
+      readonly ok: false;
+      readonly code: "io-error" | "version-mismatch";
+      readonly message: string;
+    } {
   let rawText: string;
   try {
     rawText = readFileSync(packageJsonPath, "utf8");
@@ -253,6 +255,7 @@ function readPackageVersion(
     const detail = error instanceof Error ? error.message : String(error);
     return {
       ok: false,
+      code: "io-error",
       message: `Cannot read ${packageJsonPath}: ${detail}. Repair: pass a valid --package-json path.`,
     };
   }
@@ -263,6 +266,7 @@ function readPackageVersion(
     const detail = error instanceof Error ? error.message : String(error);
     return {
       ok: false,
+      code: "io-error",
       message: `Invalid JSON in ${packageJsonPath}: ${detail}. Repair: fix package.json syntax.`,
     };
   }
@@ -274,6 +278,7 @@ function readPackageVersion(
   if (version === undefined) {
     return {
       ok: false,
+      code: "version-mismatch",
       message: `package.json at ${packageJsonPath} has invalid version "${String(rawVersion)}". Repair: set a valid X.Y.Z version in package.json.`,
     };
   }
@@ -315,19 +320,56 @@ function loadRequiredEntries(
   return { ok: true, entries };
 }
 
+function readExistingChecksums(
+  checksumsPath: string,
+):
+  | { readonly ok: true; readonly entries: Map<string, string> }
+  | { readonly ok: false; readonly message: string } {
+  const stat = lstatSync(checksumsPath, { throwIfNoEntry: false });
+  if (stat === undefined) {
+    return { ok: true, entries: new Map<string, string>() };
+  }
+  if (!stat.isFile()) {
+    return {
+      ok: false,
+      message: `Existing ${checksumsPath} is not a regular file. Repair: remove or replace ${checksumsPath} and rerun bun run release:archive.`,
+    };
+  }
+  const text = readFileSync(checksumsPath, "utf8");
+  const entries = new Map<string, string>();
+  for (const line of text.split(/\r?\n/)) {
+    if (line === "") continue;
+    const match = sha256LinePattern.exec(line);
+    if (match === null || match[1] === undefined || match[2] === undefined) {
+      return {
+        ok: false,
+        message: `Malformed line in ${checksumsPath}. Repair: fix or remove ${checksumsPath} and rerun bun run release:archive.`,
+      };
+    }
+    entries.set(match[2], match[1]);
+  }
+  return { ok: true, entries };
+}
+
+function formatChecksums(entries: ReadonlyMap<string, string>): string {
+  const sortedNames = [...entries.keys()].sort((left, right) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  );
+  return `${sortedNames.map((name) => `${entries.get(name) ?? ""}  ${name}`).join("\n")}\n`;
+}
+
 export function runReleaseArchive(
   argv: readonly string[],
   repoRoot: string = join(import.meta.dir, ".."),
+  cwd: string = process.cwd(),
 ): ReleaseArchiveResult {
-  const parsed = parseReleaseArchiveArgs(argv, repoRoot);
+  const parsed = parseReleaseArchiveArgs(argv, cwd);
   if (!parsed.ok) return parsed;
   const { options } = parsed;
 
   const pkgPath = options.packageJsonPath ?? join(repoRoot, "package.json");
   const pkgVersion = readPackageVersion(pkgPath);
-  if (!pkgVersion.ok) {
-    return { ok: false, code: "io-error", message: pkgVersion.message };
-  }
+  if (!pkgVersion.ok) return pkgVersion;
   if (pkgVersion.version.value !== options.version.value) {
     return {
       ok: false,
@@ -346,11 +388,17 @@ export function runReleaseArchive(
   const checksumsPath = join(options.outDir, "SHA256SUMS.txt");
 
   try {
+    const existing = readExistingChecksums(checksumsPath);
+    if (!existing.ok) {
+      return { ok: false, code: "io-error", message: existing.message };
+    }
     const archiveBytes = createDeterministicTarGz(loaded.entries);
     const sha256 = createHash("sha256").update(archiveBytes).digest("hex");
+    existing.entries.set(archiveFilename, sha256);
+    const checksumsContent = formatChecksums(existing.entries);
     mkdirSync(options.outDir, { recursive: true });
     writeFileSync(archivePath, archiveBytes);
-    writeFileSync(checksumsPath, `${sha256}  ${archiveFilename}\n`, "utf8");
+    writeFileSync(checksumsPath, checksumsContent, "utf8");
     return {
       ok: true,
       archivePath,
@@ -433,5 +481,14 @@ if (import.meta.main) {
       `release:archive [${result.code}]: ${result.message}\n`,
     );
     process.exitCode = result.code === "usage" ? 2 : 1;
+  } else {
+    process.stdout.write(
+      `${JSON.stringify({
+        archivePath: result.archivePath,
+        checksumsPath: result.checksumsPath,
+        archiveFilename: result.archiveFilename,
+        sha256: result.sha256,
+      })}\n`,
+    );
   }
 }

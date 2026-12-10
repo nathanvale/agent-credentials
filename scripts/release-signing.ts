@@ -97,11 +97,15 @@ export function runToolSync(
     timeout: timeoutMs,
     killSignal: "SIGKILL",
   });
-  let exitCode = ran.exitCode;
+  let exitCode: number;
   if (ran.exitedDueToTimeout) {
     exitCode = 124;
-  } else if (ran.signalCode !== null) {
+  } else if (ran.signalCode !== undefined && ran.signalCode !== null) {
     exitCode = 128;
+  } else if (ran.exitCode === null) {
+    exitCode = 128;
+  } else {
+    exitCode = ran.exitCode;
   }
   return {
     exitCode,
