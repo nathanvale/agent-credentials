@@ -7,7 +7,7 @@ This guide sets up `credentials ssh`, the **SSH command** that lets an agent run
 `credentials exec` hands a bearer secret to a child program. An SSH key needs a stronger rule, because whoever holds the key bytes can log in anywhere the key is trusted. `credentials ssh` never hands the key over. It proves possession of the key once, for one pinned host, and then forgets it.
 
 ```text
-caller -> Launch shim (env -i) -> credentials ssh --label <label> [--git] -- [args...]
+caller -> Native launcher (macOS) / Launch shim (Linux) -> credentials ssh --label <label> [--git] -- [args...]
   1. match the SSH access rule, check the Tripwire, check the --git grammar
   2. read the key through the Credential adapter into a Read-once secret (memory only)
   3. start a Signing socket in a fresh 0700 folder beside a generated known_hosts file
@@ -72,12 +72,12 @@ Add an `sshRules` array beside `rules` in the **Credential policy**. Each entry 
 
 Read the server's host key on the server (`cat /etc/ssh/ssh_host_ed25519_key.pub`) or from a trusted channel. Do not copy it from a first connection you cannot verify.
 
-Key formats. The secret must be an unencrypted Ed25519 private key in one of two PEM forms:
+Key formats. The secret must be an unencrypted Ed25519 private key in one of two PEM forms, with a strict 65,536-byte UTF-8 input ceiling and linear-time ASCII whitespace trimming:
 
-- PKCS#8 (`-----BEGIN PRIVATE KEY-----`), which is what `op read` returns for a 1Password SSH Key item.
+- PKCS#8 (`-----BEGIN PRIVATE KEY-----`), which is what `op read` returns for a 1Password SSH Key item. Parsed strictly as a single PEM block with canonical base64 round-trip validation and canonical ASN.1 DER outer `SEQUENCE` length framing (rejecting multi-block PEM, non-canonical base64 padding bits, indefinite or non-minimal BER lengths, and trailing DER bytes).
 - OpenSSH (`-----BEGIN OPENSSH PRIVATE KEY-----`), which is what `ssh-keygen -t ed25519 -N ""` writes.
 
-An encrypted key, an RSA or ECDSA key, or a file holding more than one key is refused with `DOMAIN_CREDENTIALS_UNAVAILABLE`, and the message never includes key bytes.
+An encrypted key, an RSA or ECDSA key, an oversized input, a malformed DER wrapper, or a file holding more than one key is refused with `DOMAIN_CREDENTIALS_UNAVAILABLE`, and the message never includes key bytes.
 
 Check a rule without reading the key:
 
@@ -141,7 +141,7 @@ On macOS the agent and `credentials` run as the same user. During a run, the **S
 - It can race the real `ssh` for the single signature and log in to the same pinned host as the same pinned user. The remote `ForceCommand` gate still applies to that login, which is why the gate matters.
 - A same-user process can also start `credentials ssh` itself. The policy is the limit: it reaches only the hosts and users the owner approved.
 
-Keychain caveats. With the **Keychain adapter** or a Keychain **Token source**, the item's access control list names programs, not callers. It does not stop a same-user process that runs an allowed program. Choosing Always Allow for a general tool such as `/usr/bin/security` lets every process of that user read the item. Rebuilding an unsigned binary changes its identity, which brings the prompt back and tempts a broad grant. Treat the Keychain as protection against other users, not against the agent's own user.
+Keychain custody. A dedicated native delete-then-create operator Keychain provisioner is planned for Spec 7 and is not yet shipped. In the meantime, with the **Keychain adapter** or a `macos-keychain` **Token source**, human operators delete any pre-existing item with `security delete-generic-password -s <service> -a <account>` and recreate it pinned solely to `/usr/local/bin/credentials` via `security add-generic-password -s <service> -a <account> -T /usr/local/bin/credentials ...` (avoiding `-U` update-in-place). The compiled **Native launcher** at `/usr/local/bin/credentials` serves lookups to `credentials-bin` over the private FD 3 **Keychain pipe** with zero `/usr/bin/security -w` spawns. Never grant Always Allow to `/usr/bin/security` or `/usr/local/libexec/agent-credentials/credentials-bin`. Local ad-hoc rebuilds change `cdhash` and require local re-pinning until Spec 7 Apple Developer ID signing ships; see [ADR 0003](2026-12-10-native-launcher.md) and the [Security Ledger](security-ledger.md).
 
 ### Linux: three-UID isolation
 
