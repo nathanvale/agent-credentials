@@ -19,14 +19,45 @@ function thrownMessage(run: () => unknown): string {
   return "";
 }
 
-function userKeychainSearchList(): string {
-  const listed = Bun.spawnSync(["security", "list-keychains", "-d", "user"], {
+const searchListQuery = ["security", "list-keychains", "-d", "user"] as const;
+const searchListByteLimit = 1_048_576;
+
+function searchListFailure(
+  listed: ReturnType<typeof Bun.spawnSync>,
+  timeoutMs: number,
+): string | undefined {
+  if (listed.exitedDueToTimeout === true)
+    return `timed out after ${String(timeoutMs)} ms`;
+  if (listed.exitedDueToMaxBuffer === true)
+    return `wrote more than ${String(searchListByteLimit)} bytes`;
+  if (listed.signalCode !== null && listed.signalCode !== undefined)
+    return `was stopped by ${listed.signalCode}`;
+  if (listed.exitCode !== 0) return `exited ${String(listed.exitCode)}`;
+  return undefined;
+}
+
+function userKeychainSearchList(
+  options: { readonly query: readonly string[]; readonly timeoutMs: number } = {
+    query: searchListQuery,
+    timeoutMs: 15_000,
+  },
+): string {
+  const listed = Bun.spawnSync([...options.query], {
     env: { ...process.env },
     stdout: "pipe",
     stderr: "pipe",
-    timeout: 15_000,
+    timeout: options.timeoutMs,
+    killSignal: "SIGKILL",
+    maxBuffer: searchListByteLimit,
   });
-  return listed.stdout.toString();
+  const failure = searchListFailure(listed, options.timeoutMs);
+  if (failure === undefined) return listed.stdout.toString();
+  const command = options.query.join(" ");
+  const stderr = listed.stderr.toString().trim();
+  const detail = stderr === "" ? "" : ` (${stderr})`;
+  throw new Error(
+    `${command} ${failure}${detail}, so the keychain search list is unknown. Repair: run ${command} by hand, fix what it reports, then rerun this test.`,
+  );
 }
 
 describe.if(process.platform === "darwin")(
@@ -82,3 +113,47 @@ describe.if(process.platform === "darwin")(
     });
   },
 );
+
+describe("the keychain search-list reader refuses an unknown search list", () => {
+  test("each failed query throws its cause and a Repair, and only a clean exit returns stdout", () => {
+    const failedQueries = [
+      {
+        label: "non-zero exit",
+        query: ["/bin/sh", "-c", "printf partial; exit 3"],
+        cause: "exited 3",
+      },
+      {
+        label: "signal",
+        query: ["/bin/sh", "-c", "printf partial; kill -TERM $$"],
+        cause: "was stopped by SIGTERM",
+      },
+      {
+        label: "timeout",
+        query: ["/bin/sh", "-c", "printf partial; exec sleep 5"],
+        cause: "timed out after 200 ms",
+      },
+      {
+        label: "truncated output",
+        query: ["/bin/sh", "-c", "head -c 2000000 /dev/zero"],
+        cause: "wrote more than 1048576 bytes",
+      },
+    ] as const;
+    for (const failed of failedQueries) {
+      const message = thrownMessage(() =>
+        userKeychainSearchList({ query: failed.query, timeoutMs: 200 }),
+      );
+      expect(message, failed.label).toContain(
+        `${failed.query.join(" ")} ${failed.cause}`,
+      );
+      expect(message, failed.label).toContain(
+        "so the keychain search list is unknown. Repair:",
+      );
+    }
+    expect(
+      userKeychainSearchList({
+        query: ["/bin/sh", "-c", "printf listed"],
+        timeoutMs: 15_000,
+      }),
+    ).toBe("listed");
+  }, 30_000);
+});
