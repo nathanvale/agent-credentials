@@ -33,7 +33,7 @@ Every check uses the full designated requirement, matching `src/adapters/one-pas
   and certificate leaf[subject.OU] = "6428AK7884"
 ```
 
-The two OIDs require a Developer ID intermediate and a Developer ID Application leaf, so an Apple Development certificate from the same Team ID fails. Distinct identifiers mean `credentials-bin` and `credentials-provisioner` cannot read an item pinned to the launcher, even though all three share a Team ID. `scripts/build-release.ts` refuses a non-ad-hoc `--sign` whenever `--credentials-bin-path`, `--expect-uid` or `--identifier` differs from its default, so no test binary ever carries the production launcher identity. `scripts/host-installer.sh` and `.github/workflows/release.yml` pin the same Team ID and prefix, and `tests/contract/release-signing.test.ts` fails if they drift.
+The two OIDs require a Developer ID intermediate and a Developer ID Application leaf, so an Apple Development certificate from the same Team ID fails. Distinct identifiers mean `credentials-bin` and `credentials-provisioner` cannot read an item pinned to the launcher, even though all three share a Team ID. `scripts/build-release.ts` refuses a non-ad-hoc `--sign` whenever `--credentials-bin-path`, `--expect-uid` or `--identifier` differs from its default, so a test build cannot be signed with a test path, UID or identifier. It does not stop a non-ad-hoc build with every default: signed with the Developer ID certificate, that build carries the production launcher identity, so the barrier is access to the signing identity (in CI, the `release` Environment secrets). `scripts/host-installer.sh` and `.github/workflows/release.yml` pin the same Team ID and prefix, and `tests/contract/release-signing.test.ts` fails if they drift.
 
 ### 2. Notarize bare Mach-O binaries without stapling
 
@@ -55,7 +55,7 @@ install  (root, offline) copy the archive into a root 0700 folder, verify --sha2
 check    (you, offline)  custody, signatures, and version against --min-version
 ```
 
-Because `install` re-hashes its own private copy against the digest on its command line, swapping the staged archive after `stage` fails closed. `stage` refuses an out-dir that is not a private folder you own, or that sits under a folder another user can write without the sticky bit, because the printed command runs the staged `host-installer.sh` as root. `install` swaps `libexec` files first and `bin/credentials` last, checks `--version` and that `BUN_BE_BUN=1` still prints `credentials` help, and restores the previous files on any failure. It refuses test-only flags on `/usr/local`.
+Because `install` re-hashes its own root `0700` copy against the digest on its command line, swapping the staged archive after `stage` fails closed. `stage` refuses an out-dir that is a symlink, not owned by the caller, or group- or world-writable, or that sits under a folder another non-root user owns or can write without the sticky bit, because the printed command runs the staged `host-installer.sh` as root. `install` swaps `libexec` files first and `bin/credentials` last, checks `--version` and that `BUN_BE_BUN=1` still prints `credentials` help, and restores the previous files on any failure. It refuses test-only flags on `/usr/local`.
 
 ### 5. Shared Root chain helpers
 
