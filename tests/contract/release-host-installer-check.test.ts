@@ -181,6 +181,108 @@ describe("release Host installer check", () => {
     });
   }, 30_000);
 
+  const archiveRepair =
+    "rerun bun run release:archive for linux-x64, then rerun this check.";
+  const checkInputs = [
+    { folder: "distDir", name: "SHA256SUMS.txt", repair: archiveRepair },
+    {
+      folder: "distDir",
+      name: "agent-credentials-v1.2.3-linux-x64.tar.gz",
+      repair: archiveRepair,
+    },
+    {
+      folder: "scriptsDir",
+      name: "host-installer.sh",
+      repair:
+        "restore scripts/host-installer.sh beside this check from the repository, then rerun this check.",
+    },
+  ] as const;
+  const inputFaults = [
+    { fault: "missing", plant: (path: string) => rmSync(path) },
+    { fault: "unreadable", plant: (path: string) => chmodSync(path, 0o000) },
+    {
+      fault: "a folder",
+      plant: (path: string) => {
+        rmSync(path);
+        mkdirSync(path);
+      },
+    },
+  ] as const;
+
+  for (const { fault, plant } of inputFaults) {
+    test.skipIf(fault === "unreadable" && process.getuid?.() === 0)(
+      `refuses each input that is ${fault} with one line naming its cause and Repair, before staging`,
+      () => {
+        for (const input of checkInputs) {
+          withCheckRoot("ac-73-host-check-input-", (root) => {
+            const paths = prepareCheckRoot(
+              root,
+              `${linuxDigest}  agent-credentials-v1.2.3-linux-x64.tar.gz\n`,
+            );
+            const folder = paths[input.folder];
+            plant(join(folder, input.name));
+            const res = runCheck(root, paths, ["linux-x64"]);
+            expect(res.exitCode, input.name).toBe(1);
+            expect(res.stderr, input.name).toBe(
+              `release-host-installer-check: Cannot read ${input.name} in ${folder}. Repair: ${input.repair}\n`,
+            );
+            expect(res.calls, input.name).toEqual([]);
+          });
+        }
+      },
+      30_000,
+    );
+  }
+
+  test("refuses a failed digest read or copy into the staging folder with its cause and Repair, and the same step passing still stages", () => {
+    const copyRepair =
+      "free space or fix permissions in the temp folder, then rerun this check.";
+    const cases = [
+      {
+        tool: "awk",
+        failOn: "SHA256SUMS.txt",
+        refusal: `release-host-installer-check: Could not read the digest for agent-credentials-v1.2.3-linux-x64.tar.gz from SHA256SUMS.txt. Repair: ${archiveRepair}`,
+      },
+      {
+        tool: "cp",
+        failOn: "agent-credentials-v1.2.3-linux-x64.tar.gz",
+        refusal: `release-host-installer-check: Could not copy agent-credentials-v1.2.3-linux-x64.tar.gz and SHA256SUMS.txt into the staging folder. Repair: ${copyRepair}`,
+      },
+      {
+        tool: "cp",
+        failOn: "host-installer.sh",
+        refusal: `release-host-installer-check: Could not copy host-installer.sh into the staging folder. Repair: ${copyRepair}`,
+      },
+    ] as const;
+    for (const item of cases) {
+      withCheckRoot("ac-73-host-check-step-", (root) => {
+        const paths = prepareCheckRoot(
+          root,
+          `${linuxDigest}  agent-credentials-v1.2.3-linux-x64.tar.gz\n`,
+        );
+        writeExecutable(join(paths.binDir, item.tool), [
+          "#!/bin/sh",
+          'case "$*" in',
+          `  *"$AC_FAIL_ON"*) echo "${item.tool}: planted failure" >&2; exit 2 ;;`,
+          "esac",
+          `exec ${Bun.which(item.tool) ?? item.tool} "$@"`,
+        ]);
+        const res = runCheck(root, paths, ["linux-x64"], {
+          AC_FAIL_ON: item.failOn,
+        });
+        expect(res.exitCode, item.refusal).toBe(1);
+        expect(res.stderr.trimEnd().split("\n").at(-1), item.refusal).toBe(
+          item.refusal,
+        );
+        expect(res.calls, item.refusal).toEqual([]);
+        const passing = runCheck(root, paths, ["linux-x64"], {
+          AC_FAIL_ON: "no-such-file",
+        });
+        expect(passing.exitCode, passing.stderr).toBe(0);
+      });
+    }
+  }, 30_000);
+
   test("each signed and Linux build job runs the check after its Release archive, and breaking one job fires only that job's rule", () => {
     const baseYaml = readFileSync(releaseWorkflowPath, "utf8");
     expect(verifyRules(baseYaml)).toEqual([]);
