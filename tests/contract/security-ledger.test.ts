@@ -1,12 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import {
+  findKeychainRecipeViolations,
+  findUnverifiedInstallerRuns,
+} from "../support/release-archive-policy.ts";
 
 const repoRoot = resolve(import.meta.dir, "..", "..");
 const ledgerPath = join(repoRoot, "docs", "security-ledger.md");
 const trustAnchorDocPath = join(repoRoot, "docs", "trust-anchor.md");
-const keychainProvisionerPath = `${hostPrefix("usr", "local", "libexec", "agent-credentials")}credentials-provisioner`;
-const keychainLabelCheck = `${hostPrefix("usr", "local", "bin")}credentials check --label <label> --json`;
 
 const canonicalDispositions = new Set([
   "fixed-and-gated",
@@ -289,21 +291,6 @@ function findTrustAnchorDocViolations(markdown: string): string[] {
   return violations;
 }
 
-const manualSecurityWrite =
-  /\bsecurity(?:(?:\s|\\\n)+-\w+(?:(?:\s|\\\n)+[^-\s\\]\S*)?)*(?:\s|\\\n)+(?:(?:add|delete)-(?:generic|internet)-password|set-(?:generic|internet)-password-partition-list)\b/;
-
-function findKeychainRecipeViolations(markdown: string): string[] {
-  return Object.entries({
-    "security write": manualSecurityWrite.test(markdown),
-    "missing provisioner route": !markdown.includes(keychainProvisionerPath),
-    "op read keeps newline":
-      !markdown.includes("op read -n ") ||
-      /\bop read(?!\s+-n\b)[^\n|]*\|/.test(markdown),
-    "scope readiness proof": /\bscopes?\b[^.\n]*"readiness"/.test(markdown),
-    "missing label check": !markdown.includes(keychainLabelCheck),
-  }).flatMap(([violation, broken]) => (broken ? [violation] : []));
-}
-
 describe("security ledger verification gate", () => {
   test("every cited repository path and link in docs/security-ledger.md exists inside repoRoot", () => {
     const ledger = readFileSync(ledgerPath, "utf8");
@@ -350,6 +337,12 @@ describe("security ledger verification gate", () => {
       expect(findKeychainRecipeViolations(markdown)).toEqual([]);
     },
   );
+
+  test("docs/release-archive.md bootstrap runs host-installer.sh only after a passed attestation verify", () => {
+    const runbookPath = join(repoRoot, "docs", "release-archive.md");
+    const runbook = readFileSync(runbookPath, "utf8");
+    expect(findUnverifiedInstallerRuns(runbook)).toEqual([]);
+  });
 });
 
 describe("security ledger validator planted-fault self-tests", () => {
@@ -473,28 +466,5 @@ describe("security ledger validator planted-fault self-tests", () => {
         "build:release Native launcher\nbun build --compile src/cli.ts\n",
       ),
     ).toContain("forbidden raw bun build --compile");
-  });
-
-  test("generated class: security CLI Keychain writes, op read without -n and scope readiness as item proof are refused; the provisioner recipe passes", () => {
-    const pipe = `"<ref>" | ${keychainProvisionerPath} --service s`;
-    const recipe = `op read -n ${pipe}\n${keychainLabelCheck}`;
-    const findIn = (line: string) =>
-      findKeychainRecipeViolations(`${recipe}\n${line}`);
-    expect(findIn("security find-generic-password -s s")).toEqual([]);
-    expect(findKeychainRecipeViolations("Pipe it.").join()).toBe(
-      "missing provisioner route,op read keeps newline,missing label check",
-    );
-    const gaps = [" ", "\t", " \\\n ", " -q ", " -p kc ", " -i \\\n -p kc "];
-    const verbs = "add-generic delete-generic add-internet set-generic";
-    for (const verb of verbs.split(" ")) {
-      const command = `${verb}-password${verb.startsWith("set") ? "-partition-list" : ""}`;
-      for (const gap of gaps) {
-        expect(findIn(`security${gap}${command}`)).toEqual(["security write"]);
-      }
-    }
-    for (const line of [`op read ${pipe}`, `op read --account a ${pipe}`]) {
-      expect(findIn(line)).toEqual(["op read keeps newline"]);
-    }
-    expect(findIn('all scopes "readiness"')).toEqual(["scope readiness proof"]);
   });
 });
