@@ -100,16 +100,23 @@ const outDirCases: readonly OutDirCase[] = [
       };
     },
   },
-  {
-    label: "under a parent other users can write",
-    arrange: (root) => {
-      const parent = privateFolder(join(root, "shared"), 0o777);
-      return {
-        outDir: join(parent, "out"),
-        refusal: `Out-dir parent writable by others: ${parent}.`,
-      };
-    },
-  },
+  ...(
+    [
+      ["group can write", 0o775],
+      ["world can write", 0o707],
+    ] as const
+  ).map(
+    ([parentLabel, parentMode]): OutDirCase => ({
+      label: `under a parent the ${parentLabel}`,
+      arrange: (root) => {
+        const parent = privateFolder(join(root, "shared"), parentMode);
+        return {
+          outDir: join(parent, "out"),
+          refusal: `Out-dir parent writable by others: ${parent}.`,
+        };
+      },
+    }),
+  ),
   {
     label: "fresh under the private test folder",
     arrange: (root) => ({ outDir: join(root, "fresh", "out") }),

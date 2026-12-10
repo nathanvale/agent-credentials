@@ -121,26 +121,33 @@ describe("the keychain search-list reader refuses an unknown search list", () =>
         label: "non-zero exit",
         query: ["/bin/sh", "-c", "printf partial; exit 3"],
         cause: "exited 3",
+        timeoutMs: 15_000,
       },
       {
         label: "signal",
         query: ["/bin/sh", "-c", "printf partial; kill -TERM $$"],
         cause: "was stopped by SIGTERM",
+        timeoutMs: 15_000,
       },
       {
         label: "timeout",
         query: ["/bin/sh", "-c", "printf partial; exec sleep 5"],
         cause: "timed out after 200 ms",
+        timeoutMs: 200,
       },
       {
         label: "truncated output",
         query: ["/bin/sh", "-c", "head -c 2000000 /dev/zero"],
         cause: "wrote more than 1048576 bytes",
+        timeoutMs: 15_000,
       },
     ] as const;
     for (const failed of failedQueries) {
       const message = thrownMessage(() =>
-        userKeychainSearchList({ query: failed.query, timeoutMs: 200 }),
+        userKeychainSearchList({
+          query: failed.query,
+          timeoutMs: failed.timeoutMs,
+        }),
       );
       expect(message, failed.label).toContain(
         `${failed.query.join(" ")} ${failed.cause}`,

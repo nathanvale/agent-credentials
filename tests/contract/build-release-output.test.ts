@@ -152,44 +152,36 @@ describe("build:release output folder guards", () => {
   test.skipIf(process.platform !== "darwin")(
     "a failed native build removes the outputs it attempted and keeps the ones it did not reach",
     async () => {
-      const root = testFolder("ac-74-attempted-native-");
-      try {
-        writeReleaseEntrypoint(root, 'console.log("release");\n');
-        mkdirSync(join(root, "native"));
-        for (const source of [
-          "root-chain.c",
-          "keychain-pipe-frame.c",
-          "keychain-pipe-frame.h",
-          "root-chain.h",
-          "native-launcher.c",
-        ]) {
-          symlinkSync(
-            join(repoRoot, "native", source),
-            join(root, "native", source),
-          );
-        }
-        const cases = [
-          {
-            label: "launcher",
-            remove: "native-launcher.c",
-            kept: ["credentials-provisioner"],
-          },
-          {
-            label: "provisioner",
-            remove: undefined,
-            kept: [],
-          },
-        ] as const;
-        for (const failingCase of cases) {
-          if (failingCase.remove !== undefined) {
-            rmSync(join(root, "native", failingCase.remove));
-          } else {
+      const cases = [
+        {
+          label: "launcher",
+          sources: ["root-chain.c", "root-chain.h", "keychain-provisioner.c"],
+          kept: ["credentials-provisioner"],
+        },
+        {
+          label: "provisioner",
+          sources: [
+            "root-chain.c",
+            "root-chain.h",
+            "keychain-pipe-frame.c",
+            "keychain-pipe-frame.h",
+            "native-launcher.c",
+          ],
+          kept: [],
+        },
+      ] as const;
+      for (const failingCase of cases) {
+        const root = testFolder(`ac-74-attempted-${failingCase.label}-`);
+        try {
+          writeReleaseEntrypoint(root, 'console.log("release");\n');
+          mkdirSync(join(root, "native"));
+          for (const source of failingCase.sources) {
             symlinkSync(
-              join(repoRoot, "native", "native-launcher.c"),
-              join(root, "native", "native-launcher.c"),
+              join(repoRoot, "native", source),
+              join(root, "native", source),
             );
           }
-          const outDir = join(root, `out-${failingCase.label}`);
+          const outDir = join(root, "out");
           writeEarlierOutputs(outDir);
           const failed = await runBuildRelease(
             ["--out-dir", outDir],
@@ -203,9 +195,9 @@ describe("build:release output folder guards", () => {
           expect(readdirSync(outDir).sort(), failingCase.label).toEqual([
             ...failingCase.kept,
           ]);
+        } finally {
+          rmSync(root, { recursive: true, force: true });
         }
-      } finally {
-        rmSync(root, { recursive: true, force: true });
       }
     },
     30_000,
