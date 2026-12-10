@@ -36,7 +36,11 @@ jobs:
       - name: Run polyglot native C gate
         run: bun run check:native
       - name: Run native launcher contract tests
-        run: bun run test tests/contract/native-launcher.test.ts tests/contract/native-launcher-pipe.test.ts
+        env:
+          TMPDIR: ${{ runner.temp }}/ac-test-tmp
+        run: |
+          mkdir -p "$TMPDIR"
+          bun run test tests/contract/native-launcher.test.ts tests/contract/native-launcher-pipe.test.ts
       - name: Root-owned release artifact and production Keychain lookup smoke test
         env:
           TEST_KEYCHAIN: ${{ runner.temp }}/ac-ci-release.keychain-db
@@ -78,7 +82,6 @@ jobs:
             -DCRED_TARGET_BIN='"/usr/local/libexec/agent-credentials/credentials-probe-bin"' \
             -DCRED_EXPECT_UID=0U \
             native/keychain-pipe-frame.c native/native-launcher.c \
-            -framework Security -framework CoreFoundation \
             -o "$PROBE_TMP/credentials-probe"
           codesign --force --options runtime --sign - "$PROBE_TMP/credentials-probe"
           sudo install -o root -g wheel -m 0755 "$PROBE_TMP/credentials-probe" /usr/local/bin/credentials-probe
@@ -115,7 +118,9 @@ jobs:
         env:
           TEST_KEYCHAIN: ${{ runner.temp }}/ac-ci-release.keychain-db
           ORIG_SEARCH_LIST: ${{ runner.temp }}/ac-ci-orig-search-list.txt
+          TEST_TMPDIR: ${{ runner.temp }}/ac-test-tmp
         run: |
+          rm -rf "$TEST_TMPDIR" || true
           if [ -f "$ORIG_SEARCH_LIST" ]; then
             orig_kcs=()
             while IFS= read -r kc; do

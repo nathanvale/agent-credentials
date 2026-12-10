@@ -269,6 +269,28 @@ describe.if(process.platform === "darwin")(
       teardownMacOsNativeWorkspace(ws);
     });
 
+    test("links only libSystem statically (no CoreFoundation or Security framework linkage)", () => {
+      const env = requireWs();
+      const otool = Bun.spawnSync(["otool", "-L", env.launcherBin], {
+        cwd: env.root,
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 15_000,
+      });
+      expect(otool.exitCode).toBe(0);
+      const linkedLibraries = otool.stdout
+        .toString()
+        .split("\n")
+        .slice(1)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+      expect(linkedLibraries.length).toBe(1);
+      expect(linkedLibraries[0]).toContain(
+        join("/", "usr", "lib", "libSystem.B.dylib"),
+      );
+      expect(linkedLibraries.join("\n")).not.toMatch(/CoreFoundation|Security/);
+    });
+
     test("blocks all 8 direct-exec BUN_* / empty-name / DYLD_INSERT_LIBRARIES exploits", () => {
       const env = requireWs();
       const preloadMarker = join(env.root, "preload-marker");
