@@ -46,7 +46,10 @@ jobs:
             exit 1
           fi
           if [ "$EVENT_NAME" = "push" ]; then
-            git merge-base --is-ancestor HEAD origin/main
+            if ! git merge-base --is-ancestor HEAD origin/main; then
+              echo "Tag ${GITHUB_REF_NAME} points at a commit not on origin/main. Repair: tag a commit already merged to main." >&2
+              exit 1
+            fi
             expected_tag="v${pkg_version}"
             if [ "$GITHUB_REF_NAME" != "$expected_tag" ]; then
               echo "Tag ${GITHUB_REF_NAME} does not match package.json version ${expected_tag}. Repair: tag a main commit whose package.json version matches the tag." >&2
@@ -158,7 +161,7 @@ jobs:
           security unlock-keychain -p "$KC_PASS" "$BUILD_KC"
           printf '%s' "$APPLE_DEVELOPER_ID_P12_BASE64" | base64 --decode > "$SIGNING_P12"
           printf '%s' "$APPLE_NOTARY_KEY_P8_BASE64" | base64 --decode > "$NOTARY_P8"
-          security import "$SIGNING_P12" -P "$APPLE_DEVELOPER_ID_P12_PASSWORD" -A -t cert -f pkcs12 -k "$BUILD_KC"
+          security import "$SIGNING_P12" -P "$APPLE_DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign -t cert -f pkcs12 -k "$BUILD_KC"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$BUILD_KC"
           existing_kcs=()
           while IFS= read -r kc; do
@@ -174,22 +177,25 @@ jobs:
           fi
           bun run build:release --out-dir "$BUILD_OUT" --sign "$SIGN_IDENTITY"
           ditto -c -k --keepParent "$BUILD_OUT" "$NOTARY_ZIP"
+          set +e
           xcrun notarytool submit "$NOTARY_ZIP" \
             --key "$NOTARY_P8" \
             --key-id "$APPLE_NOTARY_KEY_ID" \
             --issuer "$APPLE_NOTARY_ISSUER_ID" \
             --wait \
             --output-format json > "$NOTARY_JSON"
-          notary_status="$(bun -e 'const d = JSON.parse(await Bun.file(process.argv[1]).text()); console.log(d.status === "Accepted" ? "Accepted" : String(d.status ?? "Unknown"));' "$NOTARY_JSON")"
-          if [ "$notary_status" != "Accepted" ]; then
-            submission_id="$(bun -e 'const d = JSON.parse(await Bun.file(process.argv[1]).text()); console.log(String(d.id ?? ""));' "$NOTARY_JSON")"
+          notary_rc=$?
+          set -e
+          notary_status="$(bun -e 'try { const d = JSON.parse(await Bun.file(process.argv[1]).text()); console.log(d.status === "Accepted" ? "Accepted" : String(d.status ?? "Unknown")); } catch { console.log("InvalidJSON"); }' "$NOTARY_JSON")"
+          if [ "$notary_rc" -ne 0 ] || [ "$notary_status" != "Accepted" ]; then
+            submission_id="$(bun -e 'try { const d = JSON.parse(await Bun.file(process.argv[1]).text()); console.log(String(d.id ?? "")); } catch { console.log(""); }' "$NOTARY_JSON")"
             if [ -n "$submission_id" ]; then
               xcrun notarytool log "$submission_id" \
                 --key "$NOTARY_P8" \
                 --key-id "$APPLE_NOTARY_KEY_ID" \
                 --issuer "$APPLE_NOTARY_ISSUER_ID" || true
             fi
-            echo "Notarization failed with status: ${notary_status}. Repair: inspect the notarytool log above, fix the signing or packaging defect, and rerun the release." >&2
+            echo "Notarization failed (exit ${notary_rc}, status: ${notary_status}). Repair: inspect the notarytool log above, fix the signing or packaging defect, and rerun the release." >&2
             exit 1
           fi
           bun run release:archive \
@@ -279,7 +285,7 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     needs: [validate, build-macos-adhoc, build-macos-signed, build-linux]
-    if: always() && needs.validate.result == 'success' && needs.build-linux.result == 'success' && (needs.build-macos-signed.result == 'success' || needs.build-macos-adhoc.result == 'success') && needs.validate.outputs.is_tag == 'true'
+    if: always() && needs.validate.result == 'success' && needs.build-linux.result == 'success' && needs.build-macos-signed.result == 'success' && needs.validate.outputs.is_tag == 'true'
     permissions:
       contents: write
       id-token: write
@@ -310,15 +316,15 @@ jobs:
                 if (file.endsWith(".tar.gz")) {
                   const dst = path.join(stage, file);
                   if (fs.existsSync(dst)) {
-                    throw new Error("Duplicate archive filename: " + file);
+                    throw new Error("Duplicate archive filename: " + file + ". Repair: ensure each build job uploads a distinct platform archive.");
                   }
                   fs.copyFileSync(src, dst);
                 } else if (file === "SHA256SUMS.txt") {
                   const lines = fs.readFileSync(src, "utf8").split(/\r?\n/).filter(Boolean);
                   for (const line of lines) {
                     const match = /^([0-9a-f]{64})  ([^\s/]+)$/.exec(line);
-                    if (!match) throw new Error("Malformed SHA256SUMS.txt line: " + line);
-                    if (entries.has(match[2])) throw new Error("Duplicate checksum entry: " + match[2]);
+                    if (!match) throw new Error("Malformed SHA256SUMS.txt line: " + line + ". Repair: regenerate SHA256SUMS.txt with bun run release:archive.");
+                    if (entries.has(match[2])) throw new Error("Duplicate checksum entry: " + match[2] + ". Repair: ensure each build job writes unique entries to SHA256SUMS.txt.");
                     entries.set(match[2], match[1]);
                   }
                 }
@@ -326,7 +332,7 @@ jobs:
             }
             const sortedNames = [...entries.keys()].sort();
             if (sortedNames.length !== 3) {
-              throw new Error("Expected 3 platform archives, found " + String(sortedNames.length));
+              throw new Error("Expected 3 platform archives, found " + String(sortedNames.length) + ". Repair: ensure darwin-arm64, linux-x64, and linux-arm64 build jobs all succeeded and uploaded archives.");
             }
             const merged = sortedNames.map((name) => `${entries.get(name)}  ${name}`).join("\n") + "\n";
             fs.writeFileSync(path.join(stage, "SHA256SUMS.txt"), merged, "utf8");
