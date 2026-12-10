@@ -10,6 +10,7 @@ import {
   findUncoveredDarwinContractTests,
   homebrewOpDarwinAllowlist,
   isDarwinGatedTestSource,
+  verifyNativeLauncherWorkflow,
   verifyReleaseWorkflow,
   verifyRules,
 } from "../support/release-signing-policy.ts";
@@ -83,6 +84,10 @@ describe("release workflow security policy and darwin CI guard", () => {
 
   test("calibrated negative controls catch each release workflow security regression individually", () => {
     const baseYaml = readFileSync(releaseWorkflowPath, "utf8");
+    const tagVersionGuardBlock = `            if [ "$GITHUB_REF_NAME" != "$expected_tag" ]; then
+              echo "Tag \${GITHUB_REF_NAME} does not match package.json version \${expected_tag}. Repair: tag a main commit whose package.json version matches the tag." >&2
+              exit 1
+            fi`;
     const mutations: readonly (readonly [string, string, string])[] = [
       ["validate-fetch-depth", "fetch-depth: 0", "fetch-depth: 1"],
       ["always-cleanup", "if: always()", "if: success()"],
@@ -111,8 +116,20 @@ describe("release workflow security policy and darwin CI guard", () => {
         "git merge-base --is-ancestor",
         "echo skip-ancestor",
       ],
-      ["validate-tag-version", "GITHUB_REF_NAME", "SKIP_TAG_CHECK"],
+      [
+        "validate-tag-version",
+        tagVersionGuardBlock,
+        '            echo "$GITHUB_REF_NAME $expected_tag"',
+      ],
+      [
+        "validate-tag-version",
+        tagVersionGuardBlock,
+        tagVersionGuardBlock.replace("\n              exit 1", ""),
+      ],
       ["validate-dispatch-ref", "refs/heads/main", "refs/heads/any"],
+      ["publish-tag-gate", " && startsWith(github.ref, 'refs/tags/v')", ""],
+      ["publish-tag-gate", " && github.event_name == 'push'", ""],
+      ["publish-tag-gate", " && needs.validate.outputs.is_tag == 'true'", ""],
       [
         "attest-tag-only",
         "    needs: validate\n    if: needs.validate.outputs.use_dev_id != 'true'\n    permissions:\n      contents: read\n    steps:",
@@ -120,6 +137,7 @@ describe("release workflow security policy and darwin CI guard", () => {
       ],
       ["notary-accepted", '"Accepted"', '"Submitted"'],
       ["keychain-import-least-privilege", "-T /usr/bin/codesign", "-A"],
+      ["keychain-import-aggregate", "-t agg -f pkcs12", "-t cert -f pkcs12"],
       [
         "no-probe-signing",
         'bun run build:release --out-dir "$BUILD_OUT" --sign "$SIGN_IDENTITY"',
@@ -141,6 +159,19 @@ describe("release workflow security policy and darwin CI guard", () => {
       expect(mutated).not.toBe(baseYaml);
       expect(verifyRules(mutated)).toContain(expectedRule);
     }
+  });
+
+  test("real .github/workflows/native-launcher.yml imports PKCS#12 aggregate identity", () => {
+    const nativeLauncherYaml = readFileSync(nativeLauncherWorkflowPath, "utf8");
+    expect(verifyNativeLauncherWorkflow(nativeLauncherYaml)).toEqual([]);
+    const mutated = nativeLauncherYaml.replaceAll(
+      "-t agg -f pkcs12",
+      "-t cert -f pkcs12",
+    );
+    expect(mutated).not.toBe(nativeLauncherYaml);
+    expect(
+      verifyNativeLauncherWorkflow(mutated).map((item) => item.rule),
+    ).toContain("keychain-import-aggregate");
   });
 
   test("every non-allowlisted darwin-gated contract test is executed by native-launcher.yml", () => {

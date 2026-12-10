@@ -161,7 +161,7 @@ jobs:
             -out "$SIBLING_TMP/signer.p12" \
             -passout "pass:${KC_PASS}"
 
-          security import "$SIBLING_TMP/signer.p12" -P "$KC_PASS" -T /usr/bin/codesign -t cert -f pkcs12 -k "$SIBLING_KEYCHAIN"
+          security import "$SIBLING_TMP/signer.p12" -P "$KC_PASS" -T /usr/bin/codesign -t agg -f pkcs12 -k "$SIBLING_KEYCHAIN"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$SIBLING_KEYCHAIN"
 
           existing_kcs=()

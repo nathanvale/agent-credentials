@@ -113,6 +113,43 @@ function checkActionPins(
   return findings;
 }
 
+function hasTagVersionGuard(script: string): boolean {
+  if (
+    !script.includes("package.json") ||
+    !/expected_tag="v\$\{?pkg_version\}?"/.test(script)
+  ) {
+    return false;
+  }
+  const lines = script.split("\n");
+  const ifIndex = lines.findIndex((line) =>
+    /^\s*if\s+\[\s*"\$GITHUB_REF_NAME"\s*!=\s*"\$expected_tag"\s*\];\s*then\s*$/.test(
+      line,
+    ),
+  );
+  if (ifIndex === -1) return false;
+  const fiOffset = lines
+    .slice(ifIndex + 1)
+    .findIndex((line) => /^\s*fi\s*$/.test(line));
+  if (fiOffset === -1) return false;
+  const blockLines = lines.slice(ifIndex + 1, ifIndex + 1 + fiOffset);
+  return blockLines.some((line) => /^\s*exit\s+1\s*$/.test(line));
+}
+
+function hasAggregatePkcs12Import(script: string): boolean {
+  const importLines = script
+    .split("\n")
+    .filter((line) => /\bsecurity\s+import\b/.test(line));
+  return (
+    importLines.length > 0 &&
+    importLines.every(
+      (line) =>
+        /\s-t\s+agg\b/.test(line) &&
+        /\s-f\s+pkcs12\b/.test(line) &&
+        !/\s-t\s+cert\b/.test(line),
+    )
+  );
+}
+
 function checkValidateJob(
   jobsMap: ReadonlyMap<string, WorkflowJob>,
 ): readonly PolicyFinding[] {
@@ -133,10 +170,7 @@ function checkValidateJob(
       script.includes("git merge-base --is-ancestor") &&
         script.includes("not on origin/main. Repair:"),
     ],
-    [
-      "validate-tag-version",
-      script.includes("package.json") && script.includes("GITHUB_REF_NAME"),
-    ],
+    ["validate-tag-version", hasTagVersionGuard(script)],
     ["validate-dispatch-ref", script.includes("refs/heads/main")],
   ]);
 }
@@ -190,7 +224,12 @@ function checkPublishJob(
         perms["id-token"] === "write" &&
         perms.attestations === "write",
     ],
-    ["publish-tag-gate", publishIf.includes("is_tag == 'true'")],
+    [
+      "publish-tag-gate",
+      publishIf.includes("is_tag == 'true'") &&
+        publishIf.includes("github.event_name == 'push'") &&
+        publishIf.includes("startsWith(github.ref, 'refs/tags/v')"),
+    ],
     [
       "publish-signed-macos-only",
       publishIf.includes("needs.build-macos-signed.result == 'success'") &&
@@ -277,6 +316,7 @@ function checkSignedBuildGuards(
           'security import "$SIGNING_P12" -P "$APPLE_DEVELOPER_ID_P12_PASSWORD" -A',
         ),
     ],
+    ["keychain-import-aggregate", hasAggregatePkcs12Import(signedScript)],
     ["no-probe-signing", !hasForbiddenSignedFlag],
   ]);
 }
@@ -299,6 +339,19 @@ export function verifyReleaseWorkflow(
 
 export function verifyRules(yamlText: string): readonly string[] {
   return verifyReleaseWorkflow(yamlText).map((item) => item.rule);
+}
+
+export function verifyNativeLauncherWorkflow(
+  yamlText: string,
+): readonly PolicyFinding[] {
+  const parsed = parseWorkflowDocument(yamlText);
+  if (!parsed.ok) return [finding("yaml-syntax", parsed.detail)];
+  const allRuns = extractJobs(parsed.document)
+    .map(([, job]) => jobRunScriptText(job))
+    .join("\n");
+  return failedChecks([
+    ["keychain-import-aggregate", hasAggregatePkcs12Import(allRuns)],
+  ]);
 }
 
 function isProcessPlatformExpr(node: ts.Node): boolean {
