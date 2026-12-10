@@ -129,6 +129,50 @@ if (mode === "sleep-sigterm") {
   process.exit(0);
 }
 
+if (mode === "sleep-sigint") {
+  process.on("SIGINT", () => {
+    process.stderr.write("CHILD_GOT_SIGINT\\n");
+    process.exit(17);
+  });
+  process.stdout.write("READY\\n");
+  await new Promise((resolve) => setTimeout(resolve, 10_000));
+  process.exit(0);
+}
+
+if (mode === "exec" && args[1] === "pipe-malformed-oversized") {
+  const greeting = readExact(3, 8)?.toString("utf8") ?? null;
+  const header = Buffer.alloc(5);
+  header.writeUInt8(1, 0);
+  header.writeUInt32BE(2048, 1);
+  let closed = false;
+  try {
+    writeSync(3, header);
+    closed = readExact(3, 5) === null;
+  } catch {
+    closed = true;
+  }
+  console.log(JSON.stringify({ greeting, closed }));
+  process.exit(0);
+}
+
+if (mode === "exec" && args[1] === "pipe-malformed-utf8") {
+  const greeting = readExact(3, 8)?.toString("utf8") ?? null;
+  const payload = Buffer.from([0x00, 0x02, 0xc0, 0xaf, 0x00, 0x01, 0x61]);
+  const frame = Buffer.alloc(5 + payload.length);
+  frame.writeUInt8(1, 0);
+  frame.writeUInt32BE(payload.length, 1);
+  payload.copy(frame, 5);
+  let closed = false;
+  try {
+    writeSync(3, frame);
+    closed = readExact(3, 5) === null;
+  } catch {
+    closed = true;
+  }
+  console.log(JSON.stringify({ greeting, closed }));
+  process.exit(0);
+}
+
 if (mode === "exec" && args[1] === "pipe-read") {
   const service = args[2] ?? "";
   const account = args[3] ?? "";
@@ -189,6 +233,11 @@ export const argcZeroRunnerSource = `#include <unistd.h>
 int main(int argc, char **argv) {
   if (argc < 2) return 2;
   char *empty_argv[1] = { NULL };
+  if (argc >= 3 && argv[2][0] == 'e') {
+    char *dirty_env[2] = { "BUN_BE_BUN=1", NULL };
+    execve(argv[1], empty_argv, dirty_env);
+    return 127;
+  }
   char *empty_env[1] = { NULL };
   execve(argv[1], empty_argv, empty_env);
   return 127;
@@ -253,13 +302,28 @@ int main(int argc, char **argv) {
   }
 
   if (strcmp(mode, "delete-create") == 0) {
-    CFMutableDictionaryRef del = CFDictionaryCreateMutable(kCFAllocatorDefault, 4, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    CFDictionarySetValue(del, kSecClass, kSecClassGenericPassword);
-    CFDictionarySetValue(del, kSecAttrService, cf_svc);
-    CFDictionarySetValue(del, kSecAttrAccount, cf_acct);
-    CFDictionarySetValue(del, kSecMatchSearchList, search);
-    (void)SecItemDelete(del);
-    CFRelease(del);
+    SecKeychainItemRef existing = NULL;
+    OSStatus find_st = SecKeychainFindGenericPassword(
+        kc,
+        (UInt32)strlen(service),
+        service,
+        (UInt32)strlen(account),
+        account,
+        NULL,
+        NULL,
+        &existing);
+    if (find_st == errSecSuccess && existing != NULL) {
+      OSStatus del_st = SecKeychainItemDelete(existing);
+      CFRelease(existing);
+      if (del_st != errSecSuccess) {
+        printf("%d\\n", (int)del_st);
+        CFRelease(search);
+        CFRelease(cf_svc);
+        CFRelease(cf_acct);
+        CFRelease(kc);
+        return 1;
+      }
+    }
   }
 
   SecTrustedApplicationRef app = NULL;

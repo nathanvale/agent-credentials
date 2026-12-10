@@ -7,11 +7,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { declarationHits, readGlossary } from "./glossary.ts";
 import {
-  declarationHits,
-  type PublicDeclaration,
-  readGlossary,
-} from "./glossary.ts";
+  extractCComments,
+  extractCHeaderDeclarations,
+  isAllowedComment,
+} from "./native-source-scan.ts";
 import {
   plainWordsFile,
   readNameWords,
@@ -34,11 +35,6 @@ export const openSsfC17Flags: readonly string[] = [
   "-fstack-protector-strong",
 ];
 
-type NativeComment = {
-  readonly line: number;
-  readonly body: string;
-};
-
 export type NativeCheckOptions = {
   readonly skipCompile?: boolean;
   readonly platform?: NodeJS.Platform;
@@ -48,213 +44,6 @@ export type NativeCheckResult = {
   readonly stderr: string;
   readonly code: number;
 };
-
-function isAllowedComment(body: string): boolean {
-  const trimmed = body.trim();
-  return trimmed.startsWith("Platform:") || trimmed.startsWith("Interface:");
-}
-
-function skipQuotedLiteral(
-  source: string,
-  start: number,
-  quote: string,
-): { readonly nextIndex: number; readonly lines: number } {
-  let index = start + 1;
-  let lines = 0;
-  while (index < source.length) {
-    const ch = source[index];
-    if (ch === "\\") {
-      if (source[index + 1] === "\n") lines += 1;
-      index += 2;
-      continue;
-    }
-    if (ch === "\n") lines += 1;
-    if (ch === quote) return { nextIndex: index + 1, lines };
-    index += 1;
-  }
-  return { nextIndex: index, lines };
-}
-
-function scanLineComment(
-  source: string,
-  start: number,
-): { readonly nextIndex: number; readonly body: string } {
-  const end = source.indexOf("\n", start + 2);
-  if (end === -1) {
-    return { nextIndex: source.length, body: source.slice(start + 2) };
-  }
-  return { nextIndex: end, body: source.slice(start + 2, end) };
-}
-
-function scanBlockComment(
-  source: string,
-  start: number,
-): {
-  readonly nextIndex: number;
-  readonly body: string;
-  readonly lines: number;
-} {
-  const close = source.indexOf("*/", start + 2);
-  const end = close === -1 ? source.length : close;
-  const body = source.slice(start + 2, end);
-  const lines = body.split("\n").length - 1;
-  return {
-    nextIndex: close === -1 ? source.length : close + 2,
-    body,
-    lines,
-  };
-}
-
-export function extractCComments(source: string): NativeComment[] {
-  const comments: NativeComment[] = [];
-  let index = 0;
-  let line = 1;
-  while (index < source.length) {
-    const ch = source[index];
-    const next = source[index + 1];
-    if (ch === "\n") {
-      line += 1;
-      index += 1;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      const skipped = skipQuotedLiteral(source, index, ch);
-      index = skipped.nextIndex;
-      line += skipped.lines;
-      continue;
-    }
-    if (ch === "/" && next === "/") {
-      const scanned = scanLineComment(source, index);
-      comments.push({ line, body: scanned.body });
-      index = scanned.nextIndex;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      const scanned = scanBlockComment(source, index);
-      comments.push({ line, body: scanned.body });
-      index = scanned.nextIndex;
-      line += scanned.lines;
-      continue;
-    }
-    index += 1;
-  }
-  return comments;
-}
-
-function stripCComments(source: string): string {
-  const output: string[] = [];
-  let index = 0;
-  while (index < source.length) {
-    const ch = source[index];
-    const next = source[index + 1];
-    if (ch === '"' || ch === "'") {
-      const skipped = skipQuotedLiteral(source, index, ch);
-      output.push(source.slice(index, skipped.nextIndex));
-      index = skipped.nextIndex;
-      continue;
-    }
-    if (ch === "/" && next === "/") {
-      const scanned = scanLineComment(source, index);
-      index = scanned.nextIndex;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      const scanned = scanBlockComment(source, index);
-      output.push("\n".repeat(scanned.lines));
-      index = scanned.nextIndex;
-      continue;
-    }
-    output.push(ch ?? "");
-    index += 1;
-  }
-  return output.join("");
-}
-
-function pushDeclaration(
-  declarations: PublicDeclaration[],
-  seen: Set<string>,
-  path: string,
-  line: number,
-  name: string,
-): void {
-  const key = `${line}:${name}`;
-  if (seen.has(key)) return;
-  seen.add(key);
-  declarations.push({ path, line, name, declaration: name });
-}
-
-function extractHeaderLineDeclarations(
-  line: string,
-  lineNumber: number,
-  depth: number,
-  path: string,
-  declarations: PublicDeclaration[],
-  seen: Set<string>,
-): void {
-  const trimmed = line.trim();
-  if (trimmed === "") return;
-  const defineMatch = /^#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(trimmed);
-  if (defineMatch?.[1] !== undefined) {
-    pushDeclaration(declarations, seen, path, lineNumber, defineMatch[1]);
-    return;
-  }
-  if (trimmed.startsWith("#")) return;
-  if (depth === 0) {
-    const typedefClose = /^\}\s*([A-Za-z_][A-Za-z0-9_]*)\s*;/.exec(trimmed);
-    if (typedefClose?.[1] !== undefined) {
-      pushDeclaration(declarations, seen, path, lineNumber, typedefClose[1]);
-      return;
-    }
-    const typedefSimple =
-      /^typedef\s+[^;{]+\s+\**([A-Za-z_][A-Za-z0-9_]*)\s*;/.exec(trimmed);
-    if (typedefSimple?.[1] !== undefined) {
-      pushDeclaration(declarations, seen, path, lineNumber, typedefSimple[1]);
-      return;
-    }
-    const taggedType =
-      /^(?:typedef\s+)?(?:struct|enum|union)\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(
-        trimmed,
-      );
-    if (taggedType?.[1] !== undefined) {
-      pushDeclaration(declarations, seen, path, lineNumber, taggedType[1]);
-    }
-    const fnMatch =
-      /^(?:[A-Za-z_][A-Za-z0-9_*\s]+?)\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(
-        trimmed,
-      );
-    if (fnMatch?.[1] !== undefined && !trimmed.startsWith("typedef")) {
-      pushDeclaration(declarations, seen, path, lineNumber, fnMatch[1]);
-    }
-  }
-}
-
-export function extractCHeaderDeclarations(
-  path: string,
-  source: string,
-): PublicDeclaration[] {
-  const cleaned = stripCComments(source);
-  const declarations: PublicDeclaration[] = [];
-  const seen = new Set<string>();
-  let depth = 0;
-  for (const [index, line] of cleaned.split("\n").entries()) {
-    const closingFirst = line.trim().startsWith("}");
-    const openCount = (line.match(/\{/g) ?? []).length;
-    const closeCount = (line.match(/\}/g) ?? []).length;
-    const effectiveDepth = closingFirst
-      ? Math.max(0, depth - closeCount)
-      : depth;
-    extractHeaderLineDeclarations(
-      line,
-      index + 1,
-      effectiveDepth,
-      path,
-      declarations,
-      seen,
-    );
-    depth = Math.max(0, depth + openCount - closeCount);
-  }
-  return declarations;
-}
 
 function listNativeFiles(root: string): string[] {
   const nativeDir = join(root, "native");

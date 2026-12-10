@@ -61,6 +61,55 @@ static bool standard_descriptors_open(void) {
   return true;
 }
 
+static bool is_ascii_hex_digit(char ch) {
+  return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+         (ch >= 'A' && ch <= 'F');
+}
+
+static bool is_ascii_decimal_digit(char ch) {
+  return ch >= '0' && ch <= '9';
+}
+
+static bool is_cf_user_text_encoding_entry(const char *entry) {
+  static const char prefix[] = "__CF_USER_TEXT_ENCODING=0x";
+  const size_t prefix_len = sizeof(prefix) - 1U;
+  if (entry == NULL || strncmp(entry, prefix, prefix_len) != 0) {
+    return false;
+  }
+  const char *cursor = entry + prefix_len;
+  size_t hex_count = 0U;
+  while (is_ascii_hex_digit(*cursor)) {
+    hex_count += 1U;
+    cursor += 1;
+  }
+  if (hex_count < 1U || hex_count > 8U || *cursor != ':') {
+    return false;
+  }
+  cursor += 1;
+  size_t first_dec = 0U;
+  while (is_ascii_decimal_digit(*cursor)) {
+    first_dec += 1U;
+    cursor += 1;
+  }
+  if (first_dec < 1U || first_dec > 10U || *cursor != ':') {
+    return false;
+  }
+  cursor += 1;
+  size_t second_dec = 0U;
+  while (is_ascii_decimal_digit(*cursor)) {
+    second_dec += 1U;
+    cursor += 1;
+  }
+  return second_dec >= 1U && second_dec <= 10U && *cursor == '\0';
+}
+
+static bool is_scrubbed_environment(void) {
+  if (environ == NULL || environ[0] == NULL) {
+    return true;
+  }
+  return environ[1] == NULL && is_cf_user_text_encoding_entry(environ[0]);
+}
+
 static void reexec_with_empty_environment(char **safe_argv) {
   char raw_path[PATH_MAX];
   uint32_t path_size = (uint32_t)sizeof(raw_path);
@@ -133,6 +182,15 @@ static void forward_signal(int sig) {
 }
 
 static bool install_signal_forwarders(void) {
+  struct sigaction ignore_action;
+  memset(&ignore_action, 0, sizeof(ignore_action));
+  ignore_action.sa_handler = SIG_IGN;
+  sigemptyset(&ignore_action.sa_mask);
+  if (sigaction(SIGINT, &ignore_action, NULL) != 0 ||
+      sigaction(SIGQUIT, &ignore_action, NULL) != 0) {
+    return false;
+  }
+
   struct sigaction action;
   memset(&action, 0, sizeof(action));
   action.sa_handler = forward_signal;
@@ -201,6 +259,10 @@ static void disable_keychain_interaction(void) {
 #endif
 }
 
+/* Interface: kSecReturnData is queried during KEYCHAIN_PIPE_OP_READINESS as
+ * well as KEYCHAIN_PIPE_OP_READ because macOS SecItemCopyMatching only enforces
+ * the item ACL when data is requested; serve_keychain_pipe wipes secret_buffer
+ * with memset_s before sending the zero-byte readiness reply. */
 static uint8_t lookup_keychain_secret(
     const KeychainPipeReference *reference,
     uint8_t *secret_buffer,
@@ -424,7 +486,7 @@ int main(int argc, char **argv) {
   char *empty_argv[1] = { NULL };
   char **safe_argv = (argc > 0 && argv != NULL) ? argv : empty_argv;
 
-  if (environ != NULL && environ[0] != NULL) {
+  if (!is_scrubbed_environment()) {
     reexec_with_empty_environment(safe_argv);
   }
 
@@ -454,8 +516,20 @@ int main(int argc, char **argv) {
     return 3;
   }
 
+  sigset_t forwarded_mask;
+  sigemptyset(&forwarded_mask);
+  sigaddset(&forwarded_mask, SIGTERM);
+  sigaddset(&forwarded_mask, SIGHUP);
+  if (sigprocmask(SIG_BLOCK, &forwarded_mask, NULL) != 0) {
+    (void)close(fds[0]);
+    (void)close(fds[1]);
+    write_stderr_message("credentials: failed to configure signal mask.\n");
+    return 3;
+  }
+
   pid_t child_pid = -1;
   if (!spawn_release_child(safe_argv, fds[1], &child_pid)) {
+    (void)sigprocmask(SIG_UNBLOCK, &forwarded_mask, NULL);
     (void)close(fds[0]);
     (void)close(fds[1]);
     write_stderr_message("credentials: failed to start release binary.\n");
@@ -463,6 +537,7 @@ int main(int argc, char **argv) {
   }
   (void)close(fds[1]);
   g_child_pid = (sig_atomic_t)child_pid;
+  (void)sigprocmask(SIG_UNBLOCK, &forwarded_mask, NULL);
 
   uint32_t request_limit =
       keychain_pipe_command_limit(argc, (const char *const *)safe_argv);

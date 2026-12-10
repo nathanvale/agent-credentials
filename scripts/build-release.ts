@@ -15,8 +15,10 @@ export type BuildReleaseOptions = {
   readonly target: BuildReleaseTarget;
   readonly sign: string;
   readonly identifier?: string;
+  readonly timestamp: boolean;
   readonly credentialsBinPath: string;
   readonly expectUid: number;
+  readonly allowNonRootForTests: boolean;
 };
 
 export type BuildReleaseResult =
@@ -39,14 +41,10 @@ const defaultCredentialsBinPath = join(
   "credentials-bin",
 );
 
-const forbiddenEntitlements: readonly string[] = [
-  "allow-dyld-environment-variables",
-  "disable-library-validation",
-  "allow-unsigned-executable-memory",
-];
+const runtimeFlagPattern = /flags=0x[0-9a-f]+\([^)]*\bruntime\b[^)]*\)/i;
 
 const usageLine =
-  "Usage: bun run build:release --out-dir <dir> [--target release|broker] [--sign <identity>] [--identifier <id>] [--credentials-bin-path <abs-path>] [--expect-uid <n>]";
+  "Usage: bun run build:release --out-dir <dir> [--target release|broker] [--sign <identity>] [--identifier <id>] [--no-timestamp] [--credentials-bin-path <abs-path>] [--expect-uid <n>] [--allow-non-root-for-tests]";
 
 function fail(
   code: BuildReleaseErrorCode,
@@ -83,8 +81,10 @@ type MutableArgs = {
   target: BuildReleaseTarget;
   sign: string;
   identifier?: string;
+  timestampOverride?: boolean;
   credentialsBinPath: string;
   expectUid: number;
+  allowNonRootForTests: boolean;
 };
 
 function applyArgFlag(
@@ -133,6 +133,35 @@ function applyArgFlag(
   }
 }
 
+function applyBooleanFlag(state: MutableArgs, flag: string): boolean {
+  if (flag === "--allow-non-root-for-tests") {
+    state.allowNonRootForTests = true;
+    return true;
+  }
+  if (flag === "--no-timestamp") {
+    state.timestampOverride = false;
+    return true;
+  }
+  if (flag === "--timestamp") {
+    state.timestampOverride = true;
+    return true;
+  }
+  return false;
+}
+
+function validateBuildReleaseState(state: MutableArgs): string | undefined {
+  if (state.outDir === undefined || state.outDir.trim() === "") {
+    return `Missing required --out-dir. Repair: ${usageLine}`;
+  }
+  if (state.expectUid !== 0 && !state.allowNonRootForTests) {
+    return `Non-zero --expect-uid (${String(state.expectUid)}) requires --allow-non-root-for-tests. Repair: omit --expect-uid for root-owned release builds or pass --allow-non-root-for-tests for local test builds.`;
+  }
+  if (state.allowNonRootForTests && state.sign !== "-") {
+    return `--allow-non-root-for-tests cannot be combined with non-ad-hoc --sign "${state.sign}". Repair: use --expect-uid 0 for signed release builds or --sign - for local test builds.`;
+  }
+  return undefined;
+}
+
 export function parseBuildReleaseArgs(
   argv: readonly string[],
   cwd: string = process.cwd(),
@@ -144,6 +173,7 @@ export function parseBuildReleaseArgs(
     sign: "-",
     credentialsBinPath: defaultCredentialsBinPath,
     expectUid: 0,
+    allowNonRootForTests: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
@@ -155,6 +185,7 @@ export function parseBuildReleaseArgs(
         message: `Unexpected positional argument "${token}". Repair: ${usageLine}`,
       };
     }
+    if (applyBooleanFlag(state, token)) continue;
     const read = readOptionValue(argv, index, token);
     if (!read.ok) {
       return { ok: false, code: "usage", message: read.message };
@@ -165,24 +196,23 @@ export function parseBuildReleaseArgs(
     }
     index += 1;
   }
-  if (state.outDir === undefined || state.outDir.trim() === "") {
-    return {
-      ok: false,
-      code: "usage",
-      message: `Missing required --out-dir. Repair: ${usageLine}`,
-    };
+  const validationError = validateBuildReleaseState(state);
+  if (validationError !== undefined) {
+    return { ok: false, code: "usage", message: validationError };
   }
   return {
     ok: true,
     options: {
-      outDir: resolve(cwd, state.outDir),
+      outDir: resolve(cwd, state.outDir ?? ""),
       target: state.target,
       sign: state.sign,
       ...(state.identifier === undefined
         ? {}
         : { identifier: state.identifier }),
+      timestamp: state.timestampOverride ?? state.sign !== "-",
       credentialsBinPath: state.credentialsBinPath,
       expectUid: state.expectUid,
+      allowNonRootForTests: state.allowNonRootForTests,
     },
   };
 }
@@ -218,12 +248,11 @@ function runTool(
   };
 }
 
-function signAndVerifyBinary(
+function buildCodesignArgs(
   codesignPath: string,
   binaryPath: string,
   options: BuildReleaseOptions,
-  repoRoot: string,
-): BuildReleaseResult | undefined {
+): string[] {
   const signArgs = [
     codesignPath,
     "--force",
@@ -232,14 +261,26 @@ function signAndVerifyBinary(
     "--sign",
     options.sign,
   ];
-  if (options.sign !== "-") {
+  if (options.timestamp) {
     signArgs.push("--timestamp");
-    if (options.identifier !== undefined) {
-      signArgs.push("--identifier", options.identifier);
-    }
+  }
+  if (options.identifier !== undefined) {
+    signArgs.push("--identifier", options.identifier);
   }
   signArgs.push(binaryPath);
-  const signed = runTool(signArgs, repoRoot);
+  return signArgs;
+}
+
+function signAndVerifyBinary(
+  codesignPath: string,
+  binaryPath: string,
+  options: BuildReleaseOptions,
+  repoRoot: string,
+): BuildReleaseResult | undefined {
+  const signed = runTool(
+    buildCodesignArgs(codesignPath, binaryPath, options),
+    repoRoot,
+  );
   if (signed.exitCode !== 0) {
     return fail(
       "codesign-failed",
@@ -256,37 +297,66 @@ function signAndVerifyBinary(
       `codesign --verify failed for ${binaryPath}: ${verified.stderr.trim()}. Repair: rebuild and re-sign with bun run build:release.`,
     );
   }
+  const details = runTool([codesignPath, "-dv", binaryPath], repoRoot);
+  const detailsOutput = `${details.stdout}\n${details.stderr}`;
+  if (details.exitCode !== 0 || !runtimeFlagPattern.test(detailsOutput)) {
+    return fail(
+      "codesign-failed",
+      `${binaryPath} is missing the hardened runtime flag. Repair: sign with --options runtime using bun run build:release.`,
+    );
+  }
   const entitlements = runTool(
     [codesignPath, "-d", "--entitlements", "-", binaryPath],
     repoRoot,
   );
-  const combined = `${entitlements.stdout}\n${entitlements.stderr}`;
-  const forbidden = forbiddenEntitlements.find((entry) =>
-    combined.includes(entry),
-  );
-  if (forbidden !== undefined) {
+  if (entitlements.exitCode !== 0) {
     return fail(
       "codesign-failed",
-      `${binaryPath} carries forbidden entitlement "${forbidden}". Repair: sign with zero entitlements using bun run build:release.`,
+      `codesign -d --entitlements failed for ${binaryPath}: ${entitlements.stderr.trim()}. Repair: rebuild and re-sign with bun run build:release.`,
+    );
+  }
+  if (entitlements.stdout.trim() !== "") {
+    return fail(
+      "codesign-failed",
+      `${binaryPath} carries non-empty entitlements. Repair: sign with zero entitlements using bun run build:release.`,
     );
   }
   return undefined;
+}
+
+function formatBuildError(error: unknown): string {
+  if (error instanceof AggregateError) {
+    const messages = error.errors.map((entry) =>
+      entry instanceof Error ? entry.message : String(entry),
+    );
+    return messages.length > 0 ? messages.join("; ") : error.message;
+  }
+  if (error instanceof Error) return error.message;
+  return String(error);
 }
 
 async function compileBunBinary(
   entrypoint: string,
   outfile: string,
 ): Promise<BuildReleaseResult | undefined> {
-  const built = await Bun.build({
-    entrypoints: [entrypoint],
-    compile: {
-      outfile,
-      autoloadDotenv: false,
-      autoloadBunfig: false,
-      autoloadTsconfig: false,
-      autoloadPackageJson: false,
-    },
-  });
+  let built: Awaited<ReturnType<typeof Bun.build>>;
+  try {
+    built = await Bun.build({
+      entrypoints: [entrypoint],
+      compile: {
+        outfile,
+        autoloadDotenv: false,
+        autoloadBunfig: false,
+        autoloadTsconfig: false,
+        autoloadPackageJson: false,
+      },
+    });
+  } catch (error) {
+    return fail(
+      "build-failed",
+      `Bun.build failed for ${entrypoint}: ${formatBuildError(error)}. Repair: fix the build error and rerun bun run build:release.`,
+    );
+  }
   if (!built.success) {
     const logs = built.logs.map((entry) => entry.message).join("; ");
     return fail(

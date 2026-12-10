@@ -64,7 +64,7 @@ describe("native keychain pipe frame and gates (cross-platform)", () => {
     },
   );
 
-  test("check:native passes on repository and catches planted comments and non-glossary C headers", () => {
+  test("check:native passes on repository and catches planted comments, line continuations, and non-glossary C headers", () => {
     const repoResult = runNativeCheck(repoRoot);
     expect(repoResult.code).toBe(0);
     expect(repoResult.stderr).toBe("");
@@ -89,12 +89,37 @@ describe("native keychain pipe frame and gates (cross-platform)", () => {
 
       writeNativeCheckFixture(
         root,
+        cleanHeader,
+        "/\\\n/ smuggled line comment\nvoid f(void) {}\n",
+      );
+      const smuggledSlash = runNativeCheck(root, { skipCompile: true });
+      expect(smuggledSlash.code).toBe(1);
+      expect(smuggledSlash.stderr).toContain("disallowed C comment");
+
+      writeNativeCheckFixture(
+        root,
+        "// Platform: header note \\\nvoid keychain_pipe_bogus_widget(void);\n",
+        "void f(void) {}\n",
+      );
+      expect(runNativeCheck(root, { skipCompile: true }).code).toBe(0);
+
+      writeNativeCheckFixture(
+        root,
         "void keychain_pipe_bogus_widget(void);\n",
         "void f(void) {}\n",
       );
       const badSymbol = runNativeCheck(root, { skipCompile: true });
       expect(badSymbol.code).toBe(1);
       expect(badSymbol.stderr).toContain("bogus");
+
+      writeNativeCheckFixture(
+        root,
+        "static inline uint32_t\nkeychain_pipe_bogus_widget(void);\n",
+        "void f(void) {}\n",
+      );
+      const multilineBadSymbol = runNativeCheck(root, { skipCompile: true });
+      expect(multilineBadSymbol.code).toBe(1);
+      expect(multilineBadSymbol.stderr).toContain("bogus");
 
       writeNativeCheckFixture(
         root,
@@ -109,7 +134,7 @@ describe("native keychain pipe frame and gates (cross-platform)", () => {
     }
   });
 
-  test("build:release validates usage errors and refuses broker target on darwin", async () => {
+  test("build:release validates usage, non-root guard, signing options, and cleans up failed builds", async () => {
     expect(parseBuildReleaseArgs([]).ok).toBe(false);
     expect(parseBuildReleaseArgs(["--unknown", "1"]).ok).toBe(false);
     expect(
@@ -127,15 +152,67 @@ describe("native keychain pipe frame and gates (cross-platform)", () => {
       parseBuildReleaseArgs(["--out-dir", "out", "--expect-uid", "-1"]).ok,
     ).toBe(false);
 
-    const parsed = parseBuildReleaseArgs([
+    const nonRootWithoutFlag = parseBuildReleaseArgs([
+      "--out-dir",
+      "dist",
+      "--expect-uid",
+      "501",
+    ]);
+    expect(nonRootWithoutFlag.ok).toBe(false);
+
+    const nonRootWithSigned = parseBuildReleaseArgs([
+      "--out-dir",
+      "dist",
+      "--expect-uid",
+      "501",
+      "--allow-non-root-for-tests",
+      "--sign",
+      "Developer ID Application: Example",
+    ]);
+    expect(nonRootWithSigned.ok).toBe(false);
+
+    const parsedTestBuild = parseBuildReleaseArgs([
       "--out-dir",
       "dist",
       "--target",
       "release",
       "--expect-uid",
       "501",
+      "--allow-non-root-for-tests",
+      "--identifier",
+      "com.example.credentials",
     ]);
-    expect(parsed.ok).toBe(true);
+    expect(parsedTestBuild.ok).toBe(true);
+    if (parsedTestBuild.ok) {
+      expect(parsedTestBuild.options.identifier).toBe(
+        "com.example.credentials",
+      );
+      expect(parsedTestBuild.options.timestamp).toBe(false);
+      expect(parsedTestBuild.options.allowNonRootForTests).toBe(true);
+    }
+
+    const parsedSignedDefault = parseBuildReleaseArgs([
+      "--out-dir",
+      "dist",
+      "--sign",
+      "Developer ID Application: Example",
+    ]);
+    expect(parsedSignedDefault.ok).toBe(true);
+    if (parsedSignedDefault.ok) {
+      expect(parsedSignedDefault.options.timestamp).toBe(true);
+    }
+
+    const parsedNoTimestamp = parseBuildReleaseArgs([
+      "--out-dir",
+      "dist",
+      "--sign",
+      "Developer ID Application: Example",
+      "--no-timestamp",
+    ]);
+    expect(parsedNoTimestamp.ok).toBe(true);
+    if (parsedNoTimestamp.ok) {
+      expect(parsedNoTimestamp.options.timestamp).toBe(false);
+    }
 
     const darwinBroker = await runBuildRelease(
       ["--out-dir", join(repoRoot, ".unused-out"), "--target", "broker"],
@@ -146,16 +223,38 @@ describe("native keychain pipe frame and gates (cross-platform)", () => {
     if (!darwinBroker.ok) {
       expect(darwinBroker.code).toBe("usage");
     }
+
+    const brokenRoot = testFolder("ac6-broken-build-");
+    try {
+      const brokenSrc = join(brokenRoot, "src", "builds");
+      const outDir = join(brokenRoot, "out");
+      mkdirSync(brokenSrc, { recursive: true });
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(
+        join(brokenSrc, "release.ts"),
+        'import { missing } from "./does-not-exist.ts";\nconsole.log(missing);\n',
+      );
+      writeFileSync(join(outDir, "credentials-bin"), "partial-artifact");
+      const failed = await runBuildRelease(
+        ["--out-dir", outDir],
+        brokenRoot,
+        "linux",
+      );
+      expect(failed.ok).toBe(false);
+      if (!failed.ok) {
+        expect(failed.code).toBe("build-failed");
+      }
+      expect(existsSync(join(outDir, "credentials-bin"))).toBe(false);
+    } finally {
+      rmSync(brokenRoot, { recursive: true, force: true });
+    }
   });
 });
 
 describe.if(process.platform === "darwin")(
-  "macOS native launcher, hardened runtime, and keychain pipe isolation",
+  "macOS native launcher process, signal, and environment isolation",
   () => {
     let ws: MacOsNativeWorkspace | undefined;
-    const testService = "ac6.native.launcher.test";
-    const testAccount = "secret-account";
-    const testSecret = "TOP_SECRET_NATIVE_PIPE_VALUE";
 
     function requireWs(): MacOsNativeWorkspace {
       if (ws === undefined) throw new Error("macOS workspace not initialized.");
@@ -222,7 +321,7 @@ describe.if(process.platform === "darwin")(
       });
     });
 
-    test("handles argc == 0 safely, refuses closed FD 0, and enforces symlink and owner custody", () => {
+    test("handles argc == 0 with empty and dirty env, refuses closed FD 0/1/2, and enforces custody", () => {
       const env = requireWs();
       const argc0 = Bun.spawnSync([env.argcZeroBin, env.launcherBin], {
         cwd: env.root,
@@ -235,11 +334,27 @@ describe.if(process.platform === "darwin")(
         envCount: 0,
       });
 
-      const closedFd0 = Bun.spawnSync(
-        ["/bin/sh", "-c", `'${env.launcherBin}' ok 0<&-`],
-        { cwd: env.root, stdout: "pipe", stderr: "pipe", timeout: 15_000 },
+      const argc0Dirty = Bun.spawnSync(
+        [env.argcZeroBin, env.launcherBin, "env"],
+        {
+          cwd: env.root,
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 15_000,
+        },
       );
-      expect(closedFd0.exitCode).toBe(3);
+      expect(argc0Dirty.exitCode).toBe(0);
+      expect(JSON.parse(argc0Dirty.stdout.toString())).toMatchObject({
+        envCount: 0,
+      });
+
+      for (const redirect of ["0<&-", "1>&-", "2>&-"]) {
+        const closedFd = Bun.spawnSync(
+          ["/bin/sh", "-c", `'${env.launcherBin}' ok ${redirect}`],
+          { cwd: env.root, stdout: "pipe", stderr: "pipe", timeout: 15_000 },
+        );
+        expect(closedFd.exitCode).toBe(3);
+      }
 
       const linkTarget = join(env.root, "symlink-target");
       symlinkSync(env.probeBin, linkTarget);
@@ -278,7 +393,7 @@ describe.if(process.platform === "darwin")(
       expect(ownerRun.stderr.toString()).toContain("custody");
     });
 
-    test("preserves raw stdout/stderr, exit code 42, and SIGTERM forwarding", async () => {
+    test("preserves raw stdout/stderr, exit code 42, SIGTERM forwarding, and SIGINT process-group handoff", async () => {
       const env = requireWs();
       const stdioRun = Bun.spawnSync([env.launcherBin, "stdio-exit"], {
         cwd: env.root,
@@ -289,190 +404,43 @@ describe.if(process.platform === "darwin")(
       expect(stdioRun.stdout.toString()).toBe("RAW_STDOUT_OK\n");
       expect(stdioRun.stderr.toString()).toBe("RAW_STDERR_OK\n");
 
-      const proc = Bun.spawn([env.launcherBin, "sleep-sigterm"], {
+      const termProc = Bun.spawn([env.launcherBin, "sleep-sigterm"], {
         cwd: env.root,
         stdout: "pipe",
         stderr: "pipe",
       });
-      const reader = proc.stdout.getReader();
-      await reader.read();
-      reader.releaseLock();
-      proc.kill("SIGTERM");
-      const exitCode = await proc.exited;
-      const stderrText = await new Response(proc.stderr).text();
-      expect(exitCode).toBe(143);
-      expect(stderrText).toContain("CHILD_GOT_SIGTERM");
-    });
+      const termReader = termProc.stdout.getReader();
+      await termReader.read();
+      termReader.releaseLock();
+      termProc.kill("SIGTERM");
+      const termExit = await termProc.exited;
+      const termStderr = await new Response(termProc.stderr).text();
+      expect(termExit).toBe(143);
+      expect(termStderr).toContain("CHILD_GOT_SIGTERM");
 
-    test("serves Keychain pipe read/probe/cap under ASan and beats pre-created rogue item via delete-then-create", () => {
-      const env = requireWs();
-      const rogueCreate = Bun.spawnSync(
+      const intProc = Bun.spawn(
         [
-          env.provisionerBin,
-          "create",
-          env.keychainPath,
-          testService,
-          testAccount,
-          "ROGUE_VALUE",
-          env.rogueBin,
+          "perl",
+          "-MPOSIX",
+          "-e",
+          "POSIX::setsid(); exec @ARGV",
+          env.launcherBin,
+          "sleep-sigint",
         ],
-        { cwd: env.root, stdout: "pipe", stderr: "pipe" },
-      );
-      expect(rogueCreate.exitCode).toBe(0);
-
-      const deleteCreate = Bun.spawnSync(
-        [
-          env.provisionerBin,
-          "delete-create",
-          env.keychainPath,
-          testService,
-          testAccount,
-          testSecret,
-          env.asanLauncherBin,
-        ],
-        { cwd: env.root, stdout: "pipe", stderr: "pipe" },
-      );
-      expect(deleteCreate.exitCode).toBe(0);
-
-      const rogueRead = Bun.spawnSync(
-        [
-          env.rogueBin,
-          "read",
-          env.keychainPath,
-          testService,
-          testAccount,
-          "unused",
-        ],
-        { cwd: env.root, stdout: "pipe", stderr: "pipe" },
-      );
-      expect(rogueRead.exitCode).toBe(1);
-      expect(rogueRead.stdout.toString().trim()).toBe("-25293");
-
-      const probeRun = Bun.spawnSync(
-        [env.asanLauncherBin, "check", "pipe-probe", testService, testAccount],
-        { cwd: env.root, stdout: "pipe", stderr: "pipe", timeout: 15_000 },
-      );
-      expect(probeRun.exitCode).toBe(0);
-      expect(JSON.parse(probeRun.stdout.toString())).toEqual({
-        greeting: "ACLP0001",
-        tag: 0,
-        len: 0,
-      });
-
-      const readRun = Bun.spawnSync(
-        [env.asanLauncherBin, "exec", "pipe-read", testService, testAccount],
-        { cwd: env.root, stdout: "pipe", stderr: "pipe", timeout: 15_000 },
-      );
-      expect(readRun.exitCode).toBe(0);
-      expect(JSON.parse(readRun.stdout.toString())).toEqual({
-        greeting: "ACLP0001",
-        tag: 0,
-        body: testSecret,
-        secondClosed: true,
-        envCount: 0,
-      });
-    });
-
-    test("calibrated negative controls: unhardened child and forbidden entitlement re-open exploits", () => {
-      const env = requireWs();
-      const negBeBun = Bun.spawnSync(
-        [env.unhardenedProbeBin, "-e", 'console.log("NEG_BE_BUN")'],
         {
           cwd: env.root,
-          env: { BUN_BE_BUN: "1" },
           stdout: "pipe",
           stderr: "pipe",
         },
       );
-      expect(negBeBun.stdout.toString().trim()).toBe("NEG_BE_BUN");
-
-      const negPreloadMarker = join(env.root, "neg-preload-marker");
-      const negDigestOut = join(env.root, "neg-digest.out");
-      const negInjectMarker = join(env.root, "neg-inject-marker");
-      const negDir = join(env.root, "neg-autoload");
-      mkdirSync(negDir, { recursive: true });
-      writeFileSync(join(negDir, ".env"), "NEG_DOTENV=from_dotenv\n");
-      const negRun = Bun.spawnSync([env.unhardenedProbeBin, "ok"], {
-        cwd: negDir,
-        env: {
-          BUN_OPTIONS: `--preload ${env.preloadScript}`,
-          PRELOAD_MARKER: negPreloadMarker,
-          BUN_BYTECODE_DIGEST_OUT: negDigestOut,
-          DYLD_INSERT_LIBRARIES: env.dylibPath,
-          INJECT_MARKER: negInjectMarker,
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      expect(negRun.exitCode).toBe(0);
-      expect(existsSync(negPreloadMarker)).toBe(true);
-      expect(existsSync(negDigestOut)).toBe(true);
-      expect(existsSync(negInjectMarker)).toBe(true);
-      expect(negRun.stdout.toString()).toContain("NEG_DOTENV");
-
-      const entitledBin = join(env.root, "entitled-probe");
-      const entPlist = join(env.root, "allow-dyld.plist");
-      writeFileSync(
-        entPlist,
-        `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>com.apple.security.cs.allow-dyld-environment-variables</key><true/><key>com.apple.security.cs.disable-library-validation</key><true/></dict></plist>\n`,
-      );
-      Bun.spawnSync(["cp", env.probeBin, entitledBin], { cwd: env.root });
-      expect(
-        Bun.spawnSync(
-          [
-            "codesign",
-            "--force",
-            "--options",
-            "runtime",
-            "--entitlements",
-            entPlist,
-            "--sign",
-            "-",
-            entitledBin,
-          ],
-          { cwd: env.root, stdout: "pipe", stderr: "pipe" },
-        ).exitCode,
-      ).toBe(0);
-      const entMarker = join(env.root, "entitled-dyld-marker");
-      Bun.spawnSync([entitledBin, "ok"], {
-        cwd: env.root,
-        env: {
-          DYLD_INSERT_LIBRARIES: env.dylibPath,
-          INJECT_MARKER: entMarker,
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      expect(existsSync(entMarker)).toBe(true);
-    });
-
-    test("build:release builds and signs hardened credentials and credentials-bin with zero entitlements", async () => {
-      const env = requireWs();
-      const outDir = join(env.root, "release-out");
-      const built = await runBuildRelease(
-        [
-          "--out-dir",
-          outDir,
-          "--credentials-bin-path",
-          join(outDir, "credentials-bin"),
-          "--expect-uid",
-          String(env.uid),
-        ],
-        repoRoot,
-        "darwin",
-      );
-      expect(built.ok).toBe(true);
-      expect(existsSync(join(outDir, "credentials"))).toBe(true);
-      expect(existsSync(join(outDir, "credentials-bin"))).toBe(true);
-      const helpRun = Bun.spawnSync([join(outDir, "credentials"), "--help"], {
-        cwd: env.root,
-        env: { BUN_BE_BUN: "1" },
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: 15_000,
-      });
-      expect(helpRun.exitCode).toBe(0);
-      expect(helpRun.stdout.toString()).toContain("exec");
+      const intReader = intProc.stdout.getReader();
+      await intReader.read();
+      intReader.releaseLock();
+      process.kill(-intProc.pid, "SIGINT");
+      const intExit = await intProc.exited;
+      const intStderr = await new Response(intProc.stderr).text();
+      expect(intExit).toBe(17);
+      expect(intStderr).toContain("CHILD_GOT_SIGINT");
     });
   },
 );

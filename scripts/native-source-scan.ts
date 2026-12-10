@@ -1,0 +1,294 @@
+import type { PublicDeclaration } from "./glossary.ts";
+
+type NativeComment = {
+  readonly line: number;
+  readonly body: string;
+};
+
+export function isAllowedComment(body: string): boolean {
+  const trimmed = body.trim();
+  return trimmed.startsWith("Platform:") || trimmed.startsWith("Interface:");
+}
+
+function skipLineContinuations(
+  source: string,
+  start: number,
+): { readonly index: number; readonly lines: number } {
+  let index = start;
+  let lines = 0;
+  while (index < source.length && source[index] === "\\") {
+    if (source[index + 1] === "\n") {
+      index += 2;
+      lines += 1;
+      continue;
+    }
+    if (source[index + 1] === "\r" && source[index + 2] === "\n") {
+      index += 3;
+      lines += 1;
+      continue;
+    }
+    break;
+  }
+  return { index, lines };
+}
+
+function skipQuotedLiteral(
+  source: string,
+  start: number,
+  quote: string,
+): { readonly nextIndex: number; readonly lines: number } {
+  let index = start + 1;
+  let lines = 0;
+  while (index < source.length) {
+    const ch = source[index];
+    if (ch === "\\") {
+      if (source[index + 1] === "\r" && source[index + 2] === "\n") {
+        lines += 1;
+        index += 3;
+        continue;
+      }
+      if (source[index + 1] === "\n") lines += 1;
+      index += 2;
+      continue;
+    }
+    if (ch === "\n") lines += 1;
+    if (ch === quote) return { nextIndex: index + 1, lines };
+    index += 1;
+  }
+  return { nextIndex: index, lines };
+}
+
+function scanLineComment(
+  source: string,
+  bodyStart: number,
+): {
+  readonly nextIndex: number;
+  readonly body: string;
+  readonly lines: number;
+} {
+  const parts: string[] = [];
+  let index = bodyStart;
+  let lines = 0;
+  while (index < source.length) {
+    const spliced = skipLineContinuations(source, index);
+    if (spliced.lines > 0) {
+      lines += spliced.lines;
+      index = spliced.index;
+      continue;
+    }
+    const ch = source[index];
+    if (ch === "\n") {
+      return { nextIndex: index, body: parts.join(""), lines };
+    }
+    parts.push(ch ?? "");
+    index += 1;
+  }
+  return { nextIndex: index, body: parts.join(""), lines };
+}
+
+function scanBlockComment(
+  source: string,
+  bodyStart: number,
+): {
+  readonly nextIndex: number;
+  readonly body: string;
+  readonly lines: number;
+} {
+  const parts: string[] = [];
+  let index = bodyStart;
+  let lines = 0;
+  while (index < source.length) {
+    const ch = source[index];
+    if (ch === "*") {
+      const afterStar = skipLineContinuations(source, index + 1);
+      if (source[afterStar.index] === "/") {
+        return {
+          nextIndex: afterStar.index + 1,
+          body: parts.join(""),
+          lines: lines + afterStar.lines,
+        };
+      }
+    }
+    if (ch === "\n") lines += 1;
+    parts.push(ch ?? "");
+    index += 1;
+  }
+  return { nextIndex: index, body: parts.join(""), lines };
+}
+
+function scanCommentAtSlash(
+  source: string,
+  slashIndex: number,
+):
+  | {
+      readonly nextIndex: number;
+      readonly body: string;
+      readonly lines: number;
+    }
+  | undefined {
+  const afterSlash = skipLineContinuations(source, slashIndex + 1);
+  const next = source[afterSlash.index];
+  if (next === "/") {
+    const scanned = scanLineComment(source, afterSlash.index + 1);
+    return {
+      nextIndex: scanned.nextIndex,
+      body: scanned.body,
+      lines: afterSlash.lines + scanned.lines,
+    };
+  }
+  if (next === "*") {
+    const scanned = scanBlockComment(source, afterSlash.index + 1);
+    return {
+      nextIndex: scanned.nextIndex,
+      body: scanned.body,
+      lines: afterSlash.lines + scanned.lines,
+    };
+  }
+  return undefined;
+}
+
+function scanCSource(source: string): {
+  readonly comments: NativeComment[];
+  readonly stripped: string;
+} {
+  const comments: NativeComment[] = [];
+  const output: string[] = [];
+  let index = 0;
+  let line = 1;
+  while (index < source.length) {
+    const ch = source[index];
+    if (ch === "\n") {
+      output.push("\n");
+      line += 1;
+      index += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const skipped = skipQuotedLiteral(source, index, ch);
+      output.push(source.slice(index, skipped.nextIndex));
+      index = skipped.nextIndex;
+      line += skipped.lines;
+      continue;
+    }
+    if (ch === "/") {
+      const comment = scanCommentAtSlash(source, index);
+      if (comment !== undefined) {
+        comments.push({ line, body: comment.body });
+        output.push("\n".repeat(comment.lines));
+        index = comment.nextIndex;
+        line += comment.lines;
+        continue;
+      }
+    }
+    output.push(ch ?? "");
+    index += 1;
+  }
+  return { comments, stripped: output.join("") };
+}
+
+export function extractCComments(source: string): NativeComment[] {
+  return scanCSource(source).comments;
+}
+
+function pushDeclaration(
+  declarations: PublicDeclaration[],
+  seen: Set<string>,
+  path: string,
+  line: number,
+  name: string,
+): void {
+  const key = `${line}:${name}`;
+  if (seen.has(key)) return;
+  seen.add(key);
+  declarations.push({ path, line, name, declaration: name });
+}
+
+function isPendingReturnTypeLine(trimmed: string): boolean {
+  if (trimmed.startsWith("typedef") || trimmed.startsWith("#")) return false;
+  return /^[A-Za-z_][A-Za-z0-9_*\s]*$/.test(trimmed);
+}
+
+function extractHeaderLineDeclarations(
+  line: string,
+  lineNumber: number,
+  depth: number,
+  pendingTypePrefix: boolean,
+  path: string,
+  declarations: PublicDeclaration[],
+  seen: Set<string>,
+): boolean {
+  const trimmed = line.trim();
+  if (trimmed === "") return pendingTypePrefix;
+  const defineMatch = /^#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(trimmed);
+  if (defineMatch?.[1] !== undefined) {
+    pushDeclaration(declarations, seen, path, lineNumber, defineMatch[1]);
+    return false;
+  }
+  if (trimmed.startsWith("#")) return false;
+  if (depth !== 0) return false;
+  const typedefClose = /^\}\s*([A-Za-z_][A-Za-z0-9_]*)\s*;/.exec(trimmed);
+  if (typedefClose?.[1] !== undefined) {
+    pushDeclaration(declarations, seen, path, lineNumber, typedefClose[1]);
+    return false;
+  }
+  const typedefSimple =
+    /^typedef\s+[^;{]+\s+\**([A-Za-z_][A-Za-z0-9_]*)\s*;/.exec(trimmed);
+  if (typedefSimple?.[1] !== undefined) {
+    pushDeclaration(declarations, seen, path, lineNumber, typedefSimple[1]);
+    return false;
+  }
+  const taggedType =
+    /^(?:typedef\s+)?(?:struct|enum|union)\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(
+      trimmed,
+    );
+  if (taggedType?.[1] !== undefined) {
+    pushDeclaration(declarations, seen, path, lineNumber, taggedType[1]);
+  }
+  const fnMatch =
+    /^(?:[A-Za-z_][A-Za-z0-9_*\s]+?)\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(
+      trimmed,
+    );
+  if (fnMatch?.[1] !== undefined && !trimmed.startsWith("typedef")) {
+    pushDeclaration(declarations, seen, path, lineNumber, fnMatch[1]);
+    return false;
+  }
+  if (pendingTypePrefix && !trimmed.startsWith("typedef")) {
+    const continuedFn = /^\**\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(trimmed);
+    if (continuedFn?.[1] !== undefined) {
+      pushDeclaration(declarations, seen, path, lineNumber, continuedFn[1]);
+      return false;
+    }
+  }
+  return isPendingReturnTypeLine(trimmed);
+}
+
+export function extractCHeaderDeclarations(
+  path: string,
+  source: string,
+): PublicDeclaration[] {
+  const cleaned = scanCSource(source).stripped;
+  const declarations: PublicDeclaration[] = [];
+  const seen = new Set<string>();
+  let depth = 0;
+  let pendingTypePrefix = false;
+  for (const [index, line] of cleaned.split("\n").entries()) {
+    const closingFirst = line.trim().startsWith("}");
+    const openCount = (line.match(/\{/g) ?? []).length;
+    const closeCount = (line.match(/\}/g) ?? []).length;
+    const effectiveDepth = closingFirst
+      ? Math.max(0, depth - closeCount)
+      : depth;
+    pendingTypePrefix = extractHeaderLineDeclarations(
+      line,
+      index + 1,
+      effectiveDepth,
+      pendingTypePrefix,
+      path,
+      declarations,
+      seen,
+    );
+    depth = Math.max(0, depth + openCount - closeCount);
+    if (depth > 0) pendingTypePrefix = false;
+  }
+  return declarations;
+}
