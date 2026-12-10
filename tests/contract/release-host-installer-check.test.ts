@@ -52,6 +52,7 @@ function prepareCheckRoot(root: string, sums: string) {
   writeExecutable(join(binDir, "sudo"), [
     "#!/bin/sh",
     'printf "sudo %s\\n" "$*" >> "$AC_CHECK_LOG"',
+    'case "$1" in chown|chmod) exit "${AC_SUDO_RUNNER_EXIT:-0}" ;; esac',
     'exec "$@"',
   ]);
   writeFileSync(
@@ -80,6 +81,7 @@ function runCheck(
         ...process.env,
         PATH: `${paths.binDir}:${process.env.PATH ?? ""}`,
         AC_CHECK_LOG: paths.logPath,
+        GITHUB_ACTIONS: "",
         RELEASE_VERSION: "1.2.3",
         DIST_DIR: paths.distDir,
         ...env,
@@ -130,38 +132,68 @@ describe("release Host installer check", () => {
       expect(stage, res.calls.join("\n")).not.toBeNull();
       const [, fromDir = "", outDir = "", digest = ""] = stage ?? [];
       expect(digest).toBe(linuxDigest);
-      const prefix = join(outDir, "..", "prefix");
       expect(res.calls.slice(1)).toEqual([
         "from: SHA256SUMS.txt agent-credentials-v1.2.3-linux-x64.tar.gz host-installer.sh ",
-        `sudo mkdir -m 0755 ${prefix}`,
-        `sudo sh ${outDir}/host-installer.sh install --version v1.2.3 --sha256 ${linuxDigest} --from-dir ${outDir} --prefix ${prefix}`,
-        `install --version v1.2.3 --sha256 ${linuxDigest} --from-dir ${outDir} --prefix ${prefix}`,
-        `check --version v1.2.3 --prefix ${prefix}`,
-        `sudo rm -rf ${prefix}`,
+        `sudo sh ${outDir}/host-installer.sh install --version v1.2.3 --sha256 ${linuxDigest} --from-dir ${outDir}`,
+        `install --version v1.2.3 --sha256 ${linuxDigest} --from-dir ${outDir}`,
+        "check --version v1.2.3",
       ]);
       expect(existsSync(fromDir)).toBe(false);
       expect(existsSync(outDir)).toBe(false);
     });
   }, 30_000);
 
-  test("darwin-arm64 installs into the default prefix the signed job's Keychain proof reads, with no separate prefix", () => {
-    withCheckRoot("ac-release-darwin-check-", (root) => {
+  test("on a GitHub Actions Linux runner, gives /usr/local/bin root custody before the install; darwin and non-runner hosts leave it alone", () => {
+    withCheckRoot("ac-release-runner-custody-", (root) => {
       const paths = prepareCheckRoot(
         root,
-        `${darwinDigest}  agent-credentials-v1.2.3-darwin-arm64.tar.gz\n`,
+        `${darwinDigest}  agent-credentials-v1.2.3-darwin-arm64.tar.gz\n${linuxDigest}  agent-credentials-v1.2.3-linux-x64.tar.gz\n`,
       );
       writeFileSync(
         join(paths.distDir, "agent-credentials-v1.2.3-darwin-arm64.tar.gz"),
         "archive",
       );
-      const res = runCheck(root, paths, ["darwin-arm64"]);
-      expect(res.exitCode, res.stderr).toBe(0);
-      const outDir = / --out-dir (\S+) /.exec(res.calls[0] ?? "")?.[1] ?? "";
-      expect(res.calls.slice(2)).toEqual([
-        `sudo sh ${outDir}/host-installer.sh install --version v1.2.3 --sha256 ${darwinDigest} --from-dir ${outDir}`,
-        `install --version v1.2.3 --sha256 ${darwinDigest} --from-dir ${outDir}`,
-        "check --version v1.2.3",
+      const runner = runCheck(root, paths, ["linux-x64"], {
+        GITHUB_ACTIONS: "true",
+      });
+      expect(runner.exitCode, runner.stderr).toBe(0);
+      const custody = runner.calls.filter((call) =>
+        call.endsWith(" /usr/local/bin"),
+      );
+      expect(custody).toEqual([
+        "sudo chown 0:0 /usr/local/bin",
+        "sudo chmod 0755 /usr/local/bin",
       ]);
+      const chmodAt = runner.calls.indexOf("sudo chmod 0755 /usr/local/bin");
+      const installAt = runner.calls.findIndex((call) =>
+        call.startsWith("sudo sh "),
+      );
+      expect(chmodAt).toBeGreaterThan(-1);
+      expect(installAt).toBeGreaterThan(chmodAt);
+      for (const [platform, env] of [
+        ["darwin-arm64", { GITHUB_ACTIONS: "true" }],
+        ["linux-x64", {}],
+      ] as const) {
+        rmSync(paths.logPath, { force: true });
+        const other = runCheck(root, paths, [platform], env);
+        expect(other.exitCode, other.stderr).toBe(0);
+        expect(
+          other.calls.filter((call) => call.endsWith(" /usr/local/bin")),
+          platform,
+        ).toEqual([]);
+      }
+      rmSync(paths.logPath, { force: true });
+      const failed = runCheck(root, paths, ["linux-x64"], {
+        GITHUB_ACTIONS: "true",
+        AC_SUDO_RUNNER_EXIT: "1",
+      });
+      expect(failed.exitCode).toBe(1);
+      expect(failed.stderr).toBe(
+        "release-host-installer-check: Could not give the runner's /usr/local/bin root custody. Repair: run this check on a GitHub-hosted runner with passwordless sudo, then rerun it.\n",
+      );
+      expect(failed.calls.some((call) => call.startsWith("sudo sh "))).toBe(
+        false,
+      );
     });
   }, 30_000);
 
@@ -337,28 +369,6 @@ describe("release Host installer check", () => {
       });
     }, 30_000);
   }
-
-  test("refuses a failed root-owned Linux prefix with one line naming its cause and Repair, installs nothing, and leaves no staging folder", () => {
-    withCheckRoot("ac-release-prefix-fail-", (root) => {
-      const paths = prepareCheckRoot(root, linuxSums);
-      const tempDir = join(root, "temp");
-      mkdirSync(tempDir);
-      const realMkdir = Bun.which("mkdir") ?? "/bin/mkdir";
-      writeExecutable(join(paths.binDir, "mkdir"), [
-        "#!/bin/sh",
-        'case "$*" in *"/prefix"*) echo "mkdir: planted failure" >&2; exit 2 ;; esac',
-        `exec '${realMkdir}' "$@"`,
-      ]);
-      const res = runCheck(root, paths, ["linux-x64"], { TMPDIR: tempDir });
-      expect(res.exitCode, res.stderr).toBe(1);
-      expect(res.stderr).toBe(
-        `release-host-installer-check: Could not make a root-owned prefix in the staging folder (mkdir: planted failure). Repair: ${tempRepair}\n`,
-      );
-      expect(res.calls.some((call) => call.startsWith("sudo sh "))).toBe(false);
-      expect(res.calls.some((call) => call.startsWith("check "))).toBe(false);
-      expect(readdirSync(tempDir)).toEqual([]);
-    });
-  }, 30_000);
 
   test("each signed and Linux build job runs the check after its Release archive, and breaking one job fires only that job's rule", () => {
     const baseYaml = readFileSync(releaseWorkflowPath, "utf8");
