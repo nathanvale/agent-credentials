@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+refuse() {
+  printf 'release-keychain-provisioner: %s Repair: %s\n' "$1" "$2" >&2
+  exit "${3:-1}"
+}
+acl_repair="sign bin-reader and prov-reader with the .bin and .provisioner identifiers, provision item-a with --launcher /usr/local/bin/credentials, and rerun verify."
+
 mode="${1:-}"
 case "$mode" in
   setup)
@@ -11,7 +17,7 @@ case "$mode" in
     cp "$DIST_DIR/$ARCHIVE_NAME" "$DIST_DIR/SHA256SUMS.txt" "$SIBLING_TMP/src/"
     cp scripts/host-installer.sh "$SIBLING_TMP/src/host-installer.sh"
     SHA="$(awk -v name="$ARCHIVE_NAME" '$2 == name { print $1; exit }' "$DIST_DIR/SHA256SUMS.txt")"
-    test -n "$SHA"
+    [ -n "$SHA" ] || refuse "SHA256SUMS.txt has no digest for $ARCHIVE_NAME." "rerun bun run release:archive so SHA256SUMS.txt lists $ARCHIVE_NAME, then rerun setup."
     sh scripts/host-installer.sh stage \
       --version "v${RELEASE_VERSION}" \
       --from-dir "$SIBLING_TMP/src" \
@@ -87,10 +93,10 @@ EOF
     prov_a_out="$("$SIBLING_TMP/prov-reader" read-value "$SIBLING_KC" ac7.release.sibling.acl item-a unused)"
     prov_a_rc=$?
     set -e
-    test "$bin_a_rc" -eq 1
-    test "$bin_a_out" = "$expected_denied"
-    test "$prov_a_rc" -eq 1
-    test "$prov_a_out" = "$expected_denied"
+    [ "$bin_a_rc" -eq 1 ] || refuse "bin-reader read of item-a exited $bin_a_rc, expected 1." "$acl_repair"
+    [ "$bin_a_out" = "$expected_denied" ] || refuse "bin-reader read of item-a did not return $expected_denied." "$acl_repair"
+    [ "$prov_a_rc" -eq 1 ] || refuse "prov-reader read of item-a exited $prov_a_rc, expected 1." "$acl_repair"
+    [ "$prov_a_out" = "$expected_denied" ] || refuse "prov-reader read of item-a did not return $expected_denied." "$acl_repair"
 
     sudo install -o root -g wheel -m 0755 "$SIBLING_TMP/bin-reader" /usr/local/libexec/agent-credentials/sibling-bin-reader
     printf '%s' "ITEM_B_BIN_SECRET" | /usr/local/libexec/agent-credentials/credentials-provisioner \
@@ -99,14 +105,14 @@ EOF
       --launcher /usr/local/libexec/agent-credentials/sibling-bin-reader \
       --keychain "$SIBLING_KC"
     bin_b_out="$(/usr/local/libexec/agent-credentials/sibling-bin-reader read-value "$SIBLING_KC" ac7.release.sibling.acl item-b unused)"
-    test "$bin_b_out" = "ITEM_B_BIN_SECRET"
+    [ "$bin_b_out" = "ITEM_B_BIN_SECRET" ] || refuse "sibling-bin-reader read of item-b did not return the provisioned value." "check that credentials-provisioner bound item-b to sibling-bin-reader, then rerun verify."
 
     set +e
     prov_b_out="$("$SIBLING_TMP/prov-reader" read-value "$SIBLING_KC" ac7.release.sibling.acl item-b unused)"
     prov_b_rc=$?
     set -e
-    test "$prov_b_rc" -eq 1
-    test "$prov_b_out" = "$expected_denied"
+    [ "$prov_b_rc" -eq 1 ] || refuse "prov-reader read of item-b exited $prov_b_rc, expected 1." "check that item-b's ACL trusts only sibling-bin-reader, then rerun verify."
+    [ "$prov_b_out" = "$expected_denied" ] || refuse "prov-reader read of item-b did not return $expected_denied." "check that item-b's ACL trusts only sibling-bin-reader, then rerun verify."
     ;;
   cleanup)
     rm -rf "$SIBLING_TMP" || true
@@ -120,7 +126,6 @@ EOF
       /usr/local/libexec/agent-credentials/sibling-bin-reader || true
     ;;
   *)
-    echo "Usage: scripts/release-keychain-provisioner.sh <setup|verify|cleanup>" >&2
-    exit 2
+    refuse "unknown mode '$mode'." "run scripts/release-keychain-provisioner.sh <setup|verify|cleanup>." 2
     ;;
 esac

@@ -269,14 +269,18 @@ export function verifyReleaseProvisionerScript(
       "verify-acl-denial",
       scriptText.includes("verify)") &&
         scriptText.includes("-25293") &&
-        scriptText.includes('test "$bin_a_out" = "$expected_denied"') &&
-        scriptText.includes('test "$prov_a_out" = "$expected_denied"'),
+        scriptText.includes(
+          '[ "$bin_a_out" = "$expected_denied" ] || refuse',
+        ) &&
+        scriptText.includes('[ "$prov_a_out" = "$expected_denied" ] || refuse'),
     ],
     [
       "verify-item-b-secret",
       scriptText.includes("ITEM_B_BIN_SECRET") &&
-        scriptText.includes('test "$bin_b_out" = "ITEM_B_BIN_SECRET"') &&
-        scriptText.includes('test "$prov_b_out" = "$expected_denied"'),
+        scriptText.includes(
+          '[ "$bin_b_out" = "ITEM_B_BIN_SECRET" ] || refuse',
+        ) &&
+        scriptText.includes('[ "$prov_b_out" = "$expected_denied" ] || refuse'),
     ],
   ];
   return checks
