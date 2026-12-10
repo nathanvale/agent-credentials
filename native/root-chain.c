@@ -32,20 +32,26 @@ bool root_chain_safe_launch(void) {
   return fcntl(0, F_GETFD) >= 0 && fcntl(1, F_GETFD) >= 0 && fcntl(2, F_GETFD) >= 0;
 }
 
+static void record_launch_failure(const char *prefix, const char *cause) {
+  root_chain_record_cause(prefix);
+  root_chain_record_cause(cause);
+  root_chain_record_cause(" Repair: reinstall ");
+  root_chain_record_cause(prefix);
+  root_chain_record_cause(" at its supported root-owned path and rerun it.\n");
+}
+
 void root_chain_launch_safe_env(char **safe_argv, const char *prefix) {
   char raw_path[PATH_MAX];
   uint32_t path_size = (uint32_t)sizeof(raw_path);
   if (_NSGetExecutablePath(raw_path, &path_size) != 0) {
-    root_chain_record_cause(prefix);
-    root_chain_record_cause(": failed to resolve executable path.\n");
+    record_launch_failure(prefix, ": failed to resolve executable path.");
     _exit(3);
   }
   char resolved_path[PATH_MAX];
   const char *exec_path = realpath(raw_path, resolved_path);
   char *empty_env[1] = { NULL };
   execve(exec_path != NULL ? exec_path : raw_path, safe_argv, empty_env);
-  root_chain_record_cause(prefix);
-  root_chain_record_cause(": failed to clear environment.\n");
+  record_launch_failure(prefix, ": failed to clear environment.");
   _exit(3);
 }
 
@@ -72,7 +78,7 @@ bool root_chain_safe_path(const char *target_path, uid_t expect_uid) {
       if (!verify_directory_node(prefix, expect_uid)) return false;
     }
   }
-  int fd = open(target_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  int fd = open(target_path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
   if (fd < 0) return false;
   struct stat st;
   bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&

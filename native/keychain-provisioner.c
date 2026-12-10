@@ -8,6 +8,8 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stdio.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -105,6 +107,10 @@ static bool parse_options(int argc, char **argv, ProvisionerOptions *opts) {
     }
     const char *value = argv[index + 1];
     index += 1;
+    if (value[0] == '-' && value[1] == '-') {
+      (void)fail_usage("option value is another option.");
+      return false;
+    }
     if (strcmp(flag, "--service") == 0) {
       if (!assign_flag_value(&opts->service, value)) {
         (void)fail_usage("duplicate or empty --service.");
@@ -262,8 +268,29 @@ static bool load_provisioner_api(ProvisionerApi *api) {
 #undef LOAD_REF
 #undef LOAD_FN
 
+static bool resolve_keychain_path(const char *path, char *resolved) {
+  char joined[PATH_MAX];
+  char cwd[PATH_MAX];
+  int joined_length = -1;
+  if (path[0] == '/') {
+    joined_length = snprintf(joined, sizeof(joined), "%s", path);
+  } else if (getcwd(cwd, sizeof(cwd)) != NULL) {
+    joined_length = snprintf(joined, sizeof(joined), "%s/%s", cwd, path);
+  }
+  if (joined_length < 0 || (size_t)joined_length >= sizeof(joined)) return false;
+  char *name = strrchr(joined, '/');
+  if (name == NULL || name[1] == '\0' || strcmp(name, "/.") == 0 || strcmp(name, "/..") == 0) return false;
+  char parent[PATH_MAX];
+  *name = '\0';
+  name += 1;
+  if (realpath(joined[0] == '\0' ? "/" : joined, parent) == NULL) return false;
+  int resolved_length = snprintf(
+      resolved, PATH_MAX, "%s/%s", strcmp(parent, "/") == 0 ? "" : parent, name);
+  return resolved_length > 0 && (size_t)resolved_length < PATH_MAX;
+}
+
 static bool verify_keychain_file(const char *path) {
-  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
   if (fd < 0) return false;
   struct stat st;
   bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
@@ -319,33 +346,6 @@ static int provision_keychain_item(
     goto cleanup;
   }
 
-  SecKeychainItemRef existing = NULL;
-  OSStatus find_status = api->find_generic_pw(
-      kc,
-      (UInt32)service_len,
-      opts->service,
-      (UInt32)account_len,
-      opts->account,
-      NULL,
-      NULL,
-      &existing);
-  if (find_status == errSecSuccess && existing != NULL) {
-    OSStatus del_status = api->item_delete(existing);
-    api->release(existing);
-    if (del_status != errSecSuccess) {
-      (void)fail_runtime(
-          "failed to delete existing keychain item.",
-          "unlock the keychain and verify permission to delete the item.");
-      goto cleanup;
-    }
-  } else if (find_status != errSecItemNotFound) {
-    if (existing != NULL) api->release(existing);
-    (void)fail_runtime(
-        "failed to query existing keychain item.",
-        "unlock the keychain and rerun credentials-provisioner.");
-    goto cleanup;
-  }
-
   cf_service = api->str_create(
       api->alloc, (const UInt8 *)opts->service, (CFIndex)service_len, kCFStringEncodingUTF8, false);
   cf_account = api->str_create(
@@ -394,6 +394,33 @@ static int provision_keychain_item(
   api->dict_set(add_dict, api->k_attr_access, access);
   api->dict_set(add_dict, api->k_use_keychain, kc);
 
+  SecKeychainItemRef existing = NULL;
+  OSStatus find_status = api->find_generic_pw(
+      kc,
+      (UInt32)service_len,
+      opts->service,
+      (UInt32)account_len,
+      opts->account,
+      NULL,
+      NULL,
+      &existing);
+  if (find_status == errSecSuccess && existing != NULL) {
+    OSStatus del_status = api->item_delete(existing);
+    api->release(existing);
+    if (del_status != errSecSuccess) {
+      (void)fail_runtime(
+          "failed to delete existing keychain item.",
+          "unlock the keychain and verify permission to delete the item.");
+      goto cleanup;
+    }
+  } else if (find_status != errSecItemNotFound) {
+    if (existing != NULL) api->release(existing);
+    (void)fail_runtime(
+        "failed to query existing keychain item.",
+        "unlock the keychain and rerun credentials-provisioner.");
+    goto cleanup;
+  }
+
   if (api->item_add(add_dict, NULL) != errSecSuccess) {
     (void)fail_runtime(
         "failed to add keychain item.",
@@ -416,7 +443,11 @@ cleanup:
 
 int main(int argc, char **argv) {
   static uint8_t secret_buffer[PROVISIONER_SECRET_LIMIT];
-  if (!root_chain_safe_launch()) return 3;
+  if (!root_chain_safe_launch()) {
+    return fail_runtime(
+        "stdin, stdout or stderr is closed.",
+        "reopen all three standard descriptors and pipe the secret on stdin.");
+  }
   int safe_argc = (argc > 0 && argv != NULL) ? argc : 0;
   char *empty_argv[1] = { NULL };
   char **safe_argv = (safe_argc > 0) ? argv : empty_argv;
@@ -431,6 +462,16 @@ int main(int argc, char **argv) {
     return fail_runtime(
         "launcher binary failed root-chain check.",
         "install the signed launcher under a root-owned path and pass --launcher.");
+  }
+
+  static char keychain_path[PATH_MAX];
+  if (opts.keychain != NULL) {
+    if (!resolve_keychain_path(opts.keychain, keychain_path)) {
+      return fail_runtime(
+          "target keychain path cannot be resolved to an absolute path.",
+          "pass --keychain naming a keychain file in an existing folder.");
+    }
+    opts.keychain = keychain_path;
   }
 
   if (opts.keychain != NULL && !verify_keychain_file(opts.keychain)) {

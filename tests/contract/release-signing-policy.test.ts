@@ -274,6 +274,7 @@ describe("release workflow security policy and darwin CI guard", () => {
       "credential-policy-host.test.ts",
       "host-installer-signing.test.ts",
       "keychain-pipe-release.test.ts",
+      "keychain-provisioner-refusal.test.ts",
       "keychain-provisioner.test.ts",
       "launch-shim-refusal.test.ts",
       "native-launcher-pipe.test.ts",
