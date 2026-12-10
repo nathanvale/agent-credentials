@@ -76,7 +76,7 @@ $tv
 EOF
   while IFS= read -r e; do
     [ -n "$e" ] || continue
-    case " $A " in *" $e "*) ;; *) fail "Bad entry: $e.";; esac
+    ke=; for a in $A; do [ "$e" != "$a" ] || ke=1; done; [ -n "$ke" ] || fail "Bad entry: $e."
     case " $sn " in *" $e "*) fail "Duplicate entry: $e.";; esac; sn="$sn $e"
   done <<EOF
 $tl
@@ -204,4 +204,5 @@ while [ "$#" -gt 0 ]; do
 done
 [ -z "$OS" ] || isha "$OS" || fail "Bad --sha256." "pass 64 hex."
 case "$OU" in ""|*[!0-9]*) fail "Bad --expect-uid." "pass int.";; esac
+for f in --out-dir:"$OO" --prefix:"$OP"; do case "${f#*:}" in *[[:cntrl:]]*) fail "Control character in ${f%%:*}." "pass a path with no newline.";; esac; done
 case "$cmd" in stage) cstage;; install) cinst;; check) cchk;; *) fail "Unknown '$cmd'.";; esac

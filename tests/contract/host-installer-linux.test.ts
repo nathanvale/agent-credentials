@@ -288,6 +288,16 @@ describe.if(process.platform === "linux")(
             entries: [...base, entry("credentials-bin")],
             cause: "Duplicate entry: credentials-bin.",
           },
+          {
+            label: "joined",
+            entries: [
+              entry("credentials"),
+              entry("credentials credentials-bin"),
+              entry("credentials-broker"),
+              entry("host-installer.sh"),
+            ],
+            cause: "Bad entry: credentials credentials-bin.",
+          },
         ];
         for (const item of maliciousCases) {
           const dir = join(root, item.label);
