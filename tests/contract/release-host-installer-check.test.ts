@@ -52,6 +52,8 @@ function prepareCheckRoot(root: string, sums: string) {
   writeExecutable(join(binDir, "sudo"), [
     "#!/bin/sh",
     'printf "sudo %s\\n" "$*" >> "$AC_CHECK_LOG"',
+    '[ "$1" != -n ] || shift',
+    'case "$1" in chown|chmod) [ "$1" != "${AC_SUDO_FAIL_ON:-}" ]; exit "$?" ;; esac',
     'exec "$@"',
   ]);
   writeFileSync(
@@ -80,6 +82,7 @@ function runCheck(
         ...process.env,
         PATH: `${paths.binDir}:${process.env.PATH ?? ""}`,
         AC_CHECK_LOG: paths.logPath,
+        RUNNER_ENVIRONMENT: "",
         RELEASE_VERSION: "1.2.3",
         DIST_DIR: paths.distDir,
         ...env,
@@ -140,6 +143,75 @@ describe("release Host installer check", () => {
       expect(existsSync(outDir)).toBe(false);
     });
   }, 30_000);
+
+  const hostSums = `${linuxDigest}  agent-credentials-v1.2.3-linux-x64.tar.gz\n`;
+  const bothSums = `${darwinDigest}  agent-credentials-v1.2.3-darwin-arm64.tar.gz\n${hostSums}`;
+  const runnerChmod = "sudo -n chmod 0755 /usr/local/bin";
+  const runnerCustody = ["sudo -n chown 0:0 /usr/local/bin", runnerChmod];
+  const custodyCalls = (calls: readonly string[]) =>
+    calls.filter((call) => call.endsWith(" /usr/local/bin"));
+  const prepareBothPlatforms = (root: string) => {
+    const paths = prepareCheckRoot(root, bothSums);
+    writeFileSync(
+      join(paths.distDir, "agent-credentials-v1.2.3-darwin-arm64.tar.gz"),
+      "archive",
+    );
+    return paths;
+  };
+
+  for (const platform of ["linux-x64", "darwin-arm64"] as const) {
+    test(`on a GitHub-hosted runner, gives /usr/local/bin root custody before the ${platform} install`, () => {
+      withCheckRoot("ac-release-runner-custody-", (root) => {
+        const paths = prepareBothPlatforms(root);
+        const res = runCheck(root, paths, [platform], {
+          RUNNER_ENVIRONMENT: "github-hosted",
+        });
+        expect(res.exitCode, res.stderr).toBe(0);
+        expect(custodyCalls(res.calls)).toEqual(runnerCustody);
+        const chmodAt = res.calls.indexOf(runnerChmod);
+        const installAt = res.calls.findIndex((call) =>
+          call.startsWith("sudo sh "),
+        );
+        expect(chmodAt).toBeGreaterThan(-1);
+        expect(installAt).toBeGreaterThan(chmodAt);
+      });
+    }, 30_000);
+  }
+
+  for (const runnerEnvironment of ["self-hosted", ""] as const) {
+    test(`leaves /usr/local/bin alone when RUNNER_ENVIRONMENT is "${runnerEnvironment}"`, () => {
+      withCheckRoot("ac-release-runner-alone-", (root) => {
+        const paths = prepareBothPlatforms(root);
+        for (const platform of ["linux-x64", "darwin-arm64"] as const) {
+          rmSync(paths.logPath, { force: true });
+          const res = runCheck(root, paths, [platform], {
+            RUNNER_ENVIRONMENT: runnerEnvironment,
+          });
+          expect(res.exitCode, res.stderr).toBe(0);
+          expect(custodyCalls(res.calls), platform).toEqual([]);
+        }
+      });
+    }, 30_000);
+  }
+
+  for (const failOn of ["chown", "chmod"] as const) {
+    test(`refuses with one line naming its cause and Repair, and installs nothing, when the runner's ${failOn} fails`, () => {
+      withCheckRoot("ac-release-runner-refuse-", (root) => {
+        const paths = prepareCheckRoot(root, hostSums);
+        const res = runCheck(root, paths, ["linux-x64"], {
+          RUNNER_ENVIRONMENT: "github-hosted",
+          AC_SUDO_FAIL_ON: failOn,
+        });
+        expect(res.exitCode).toBe(1);
+        expect(res.stderr).toBe(
+          "release-host-installer-check: Could not give the GitHub-hosted runner's /usr/local/bin root custody. Repair: give /usr/local/bin owner 0:0 and mode 0755 with passwordless sudo, then rerun this check.\n",
+        );
+        expect(res.calls.some((call) => call.startsWith("sudo sh "))).toBe(
+          false,
+        );
+      });
+    }, 30_000);
+  }
 
   test("refuses a missing platform, unset release variables, and a digest-less archive before staging", () => {
     withCheckRoot("ac-73-host-check-refuse-", (root) => {
