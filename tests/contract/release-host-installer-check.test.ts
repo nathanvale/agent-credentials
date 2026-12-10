@@ -146,10 +146,8 @@ describe("release Host installer check", () => {
 
   const hostSums = `${linuxDigest}  agent-credentials-v1.2.3-linux-x64.tar.gz\n`;
   const bothSums = `${darwinDigest}  agent-credentials-v1.2.3-darwin-arm64.tar.gz\n${hostSums}`;
-  const runnerCustody = [
-    "sudo -n chown 0:0 /usr/local/bin",
-    "sudo -n chmod 0755 /usr/local/bin",
-  ];
+  const runnerChmod = "sudo -n chmod 0755 /usr/local/bin";
+  const runnerCustody = ["sudo -n chown 0:0 /usr/local/bin", runnerChmod];
   const custodyCalls = (calls: readonly string[]) =>
     calls.filter((call) => call.endsWith(" /usr/local/bin"));
   const prepareBothPlatforms = (root: string) => {
@@ -170,7 +168,7 @@ describe("release Host installer check", () => {
         });
         expect(res.exitCode, res.stderr).toBe(0);
         expect(custodyCalls(res.calls)).toEqual(runnerCustody);
-        const chmodAt = res.calls.indexOf(runnerCustody[1]);
+        const chmodAt = res.calls.indexOf(runnerChmod);
         const installAt = res.calls.findIndex((call) =>
           call.startsWith("sudo sh "),
         );
