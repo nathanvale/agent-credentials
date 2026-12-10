@@ -80,7 +80,12 @@ const linuxInstalledCredentialsPath = requireAbsolutePath(
 const platformRequiredEntries: Readonly<
   Record<ReleaseArchivePlatform, readonly string[]>
 > = {
-  "darwin-arm64": ["credentials", "credentials-bin", "host-installer.sh"],
+  "darwin-arm64": [
+    "credentials",
+    "credentials-bin",
+    "credentials-provisioner",
+    "host-installer.sh",
+  ],
   "linux-x64": ["credentials-bin", "credentials-broker", "host-installer.sh"],
   "linux-arm64": ["credentials-bin", "credentials-broker", "host-installer.sh"],
 };

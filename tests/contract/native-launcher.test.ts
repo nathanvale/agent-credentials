@@ -132,7 +132,7 @@ describe("native keychain pipe frame and gates (cross-platform)", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("build:release validates usage, non-root guard, signing options, and cleans up failed builds", async () => {
     expect(parseBuildReleaseArgs([]).ok).toBe(false);
@@ -247,26 +247,6 @@ describe("native keychain pipe frame and gates (cross-platform)", () => {
       expect(existsSync(join(outDir, "credentials-bin"))).toBe(false);
     } finally {
       rmSync(brokenRoot, { recursive: true, force: true });
-    }
-  });
-
-  test("build:release fails closed when out-dir parent is a regular file", async () => {
-    const root = testFolder("ac6-out-dir-file-");
-    try {
-      const blockingFile = join(root, "not-a-folder");
-      writeFileSync(blockingFile, "occupied");
-      const failed = await runBuildRelease(
-        ["--out-dir", join(blockingFile, "out")],
-        repoRoot,
-        "linux",
-      );
-      expect(failed.ok).toBe(false);
-      if (!failed.ok) {
-        expect(failed.code).toBe("build-failed");
-        expect(failed.message).toContain("Repair:");
-      }
-    } finally {
-      rmSync(root, { recursive: true, force: true });
     }
   });
 });

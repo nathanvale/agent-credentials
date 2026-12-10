@@ -1,0 +1,19 @@
+#ifndef ROOT_CHAIN_INTERFACE
+#define ROOT_CHAIN_INTERFACE
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+bool root_chain_record_output(int fd, const uint8_t *buffer, size_t length);
+
+void root_chain_record_cause(const char *message);
+
+bool root_chain_safe_launch(void);
+
+void root_chain_launch_safe_env(char **safe_argv, const char *prefix);
+
+bool root_chain_safe_path(const char *target_path, uid_t expect_uid);
+
+#endif

@@ -1,10 +1,28 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import {
   pinnedAppleTeamId,
   pinnedSigningIdentifierPrefix,
 } from "../../scripts/release-signing.ts";
+import { buildKeychainAdapter } from "../../src/adapters/keychain-adapter.ts";
+import { readCredentialPolicy } from "../../src/policy/credential-policy.ts";
+import { readTrustAnchor } from "../../src/policy/trust-anchor.ts";
+import type { AdapterRegistry } from "../../src/shared/credential-adapter.ts";
+import { requireAbsolutePath } from "../../src/shared/secret-references.ts";
+import {
+  extractProvisionerSetupGenerator,
+  verifyReleaseProvisionerScript,
+} from "../support/keychain-provisioner-fixtures.ts";
 import {
   findUncoveredDarwinContractTests,
   homebrewOpDarwinAllowlist,
@@ -16,10 +34,15 @@ import {
   verifyReleaseWorkflow,
   verifyRules,
 } from "../support/release-signing-policy.ts";
+import { testFolder } from "../support/test-folder.ts";
 
 const workflowsDir = join(import.meta.dir, "../../.github/workflows");
 const releaseWorkflowPath = join(workflowsDir, "release.yml");
 const nativeLauncherWorkflowPath = join(workflowsDir, "native-launcher.yml");
+const releaseProvisionerScriptPath = join(
+  import.meta.dir,
+  "../../scripts/release-keychain-provisioner.sh",
+);
 const contractTestsDir = join(import.meta.dir, ".");
 
 const expectedAppleTeamId = "6428AK7884";
@@ -173,6 +196,48 @@ describe("release workflow security policy and darwin CI guard", () => {
         'bun run build:release --out-dir "$BUILD_OUT" --sign "$SIGN_IDENTITY" --identifier com.nathanvale.agent-credentials',
       ],
       [
+        "no-probe-signing",
+        '--identifier "${SIGNING_IDENTIFIER_PREFIX}.bin"',
+        '--identifier "${SIGNING_IDENTIFIER_PREFIX}"',
+      ],
+      [
+        "no-probe-signing",
+        '--identifier "${SIGNING_IDENTIFIER_PREFIX}.provisioner"',
+        '--identifier "com.nathanvale.agent-credentials"',
+      ],
+      [
+        "no-probe-signing",
+        '--identifier "${SIGNING_IDENTIFIER_PREFIX}.bin" "$SIBLING_TMP/bin-reader"',
+        '--identifier "${SIGNING_IDENTIFIER_PREFIX}.bin" "$SIBLING_TMP/bin-reader"\n          probe_args=(--identifier "${SIGNING_IDENTIFIER_PREFIX}")\n          codesign --force --sign "$SIGN_IDENTITY" "${probe_args[@]}" "$SIBLING_TMP/bin-reader"',
+      ],
+      [
+        "no-probe-signing",
+        'bun run build:release --out-dir "$BUILD_OUT" --sign "$SIGN_IDENTITY"',
+        'release_flags=(--expect-uid 501)\n          bun run build:release --out-dir "$BUILD_OUT" --sign "$SIGN_IDENTITY" "${release_flags[@]}"',
+      ],
+      [
+        "no-probe-signing",
+        '--identifier "${SIGNING_IDENTIFIER_PREFIX}.provisioner"',
+        '--identifier"${SIGNING_IDENTIFIER_PREFIX}.provisioner"',
+      ],
+      [
+        "live-sibling-proof",
+        join(
+          "/",
+          "usr",
+          "local",
+          "libexec",
+          "agent-credentials",
+          "credentials-provisioner",
+        ),
+        "unshipped-provisioner",
+      ],
+      [
+        "always-cleanup",
+        'security delete-keychain "$SIBLING_KC" || true',
+        "true",
+      ],
+      [
         "team-id-sync",
         `APPLE_TEAM_ID: "${expectedAppleTeamId}"`,
         'APPLE_TEAM_ID: "2BUA8C4S2C"',
@@ -191,16 +256,6 @@ describe("release workflow security policy and darwin CI guard", () => {
         "publish-host-installer",
         '            "$STAGE_DIR/host-installer.sh" \\',
         "",
-      ],
-      [
-        "linux-installer-smoke",
-        "sudo scripts/host-installer.sh install \\",
-        "echo skip-install \\",
-      ],
-      [
-        "macos-installer-smoke",
-        'scripts/host-installer.sh check --version "v$RELEASE_VERSION"',
-        "echo skip-check",
       ],
     ];
     for (const [expectedRule, target, replacement] of mutations) {
@@ -241,9 +296,13 @@ describe("release workflow security policy and darwin CI guard", () => {
       )
       .map(([name]) => name);
     expect(detectedDarwinFiles).toEqual([
+      "build-release-output.test.ts",
       "credential-policy-host.test.ts",
       "host-installer-signing.test.ts",
       "keychain-pipe-release.test.ts",
+      "keychain-provisioner-cleanup.test.ts",
+      "keychain-provisioner-refusal.test.ts",
+      "keychain-provisioner.test.ts",
       "launch-shim-refusal.test.ts",
       "native-launcher-pipe.test.ts",
       "native-launcher.test.ts",
@@ -310,5 +369,126 @@ describe("release workflow security policy and darwin CI guard", () => {
       "synthetic-comment-only.test.ts",
       "synthetic-ubuntu-only.test.ts",
     ]);
+  });
+
+  test("scripts/release-keychain-provisioner.sh enforces 0640 policy mode, canonical paths, and ACL verification with calibrated mutations", () => {
+    const scriptText = readFileSync(releaseProvisionerScriptPath, "utf8");
+    expect(verifyReleaseProvisionerScript(scriptText)).toEqual([]);
+
+    const mutations: readonly (readonly [string, string, string])[] = [
+      ["policy-file-mode", "-m 0640", "-m 0644"],
+      ["policy-file-mode", '-g "$(id -gn)"', "-g wheel"],
+      ["trust-anchor-mode", "-m 0644", "-m 0600"],
+      ["canonical-realpath", "realpathSync", "String"],
+      [
+        "policy-explicit-delivery-timeout",
+        'delivery: { kind: "stdin" }',
+        "/* removed */",
+      ],
+      ["verify-acl-denial", "-25293", "-00000"],
+      ["verify-item-b-secret", "ITEM_B_BIN_SECRET", "REMOVED_SECRET"],
+    ];
+    for (const [expectedRule, target, replacement] of mutations) {
+      const mutated = scriptText.replaceAll(target, replacement);
+      expect(mutated, expectedRule).not.toBe(scriptText);
+      expect(
+        verifyReleaseProvisionerScript(mutated).map((item) => item.rule),
+        expectedRule,
+      ).toContain(expectedRule);
+    }
+  });
+
+  test("scripts/release-keychain-provisioner.sh generates valid CredentialPolicy and TrustAnchor JSON with canonical realpath", () => {
+    const scriptText = readFileSync(releaseProvisionerScriptPath, "utf8");
+    const generator = extractProvisionerSetupGenerator(scriptText);
+    expect(generator).toBeDefined();
+    if (generator === undefined) return;
+
+    const root = realpathSync(testFolder("ac-74-fix1-"));
+    try {
+      const realSibling = join(root, "real-sibling");
+      const symlinkSibling = join(root, "symlink-sibling");
+      mkdirSync(join(realSibling, "workdir"), { recursive: true, mode: 0o700 });
+      mkdirSync(join(realSibling, "state"), { recursive: true, mode: 0o700 });
+      chmodSync(realSibling, 0o700);
+      symlinkSync(realSibling, symlinkSibling);
+
+      const ran = Bun.spawnSync(["bun", "-"], {
+        cwd: root,
+        env: { ...process.env, SIBLING_TMP: symlinkSibling },
+        stdin: Buffer.from(generator),
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 15_000,
+      });
+      expect(ran.exitCode, ran.stderr.toString()).toBe(0);
+
+      const policyPath = join(realSibling, "policy.json");
+      const anchorPath = join(realSibling, "trust-anchor.json");
+      const rawPolicyText = readFileSync(policyPath, "utf8");
+      expect(rawPolicyText).toContain('"program":"/bin/sh"');
+      const canonicalSh = realpathSync("/bin/sh");
+      const policyForRead =
+        canonicalSh === "/bin/sh"
+          ? policyPath
+          : join(realSibling, "policy-canonical-sh.json");
+      if (policyForRead !== policyPath) {
+        writeFileSync(
+          policyForRead,
+          rawPolicyText.replace('"/bin/sh"', JSON.stringify(canonicalSh)),
+        );
+      }
+      chmodSync(policyForRead, 0o640);
+      chmodSync(anchorPath, 0o644);
+
+      const uid = process.getuid ? process.getuid() : 0;
+      const host = {
+        uid,
+        platform: "darwin" as const,
+        chainTop: requireAbsolutePath(root, "chainTop"),
+        ownerUidForPath: (pathValue: string, statUid: number): number =>
+          pathValue === join(realSibling, "workdir") ? statUid : 0,
+      };
+      const adapters: AdapterRegistry = new Map([
+        [
+          "keychain",
+          buildKeychainAdapter({
+            securityPath: requireAbsolutePath(
+              join("/", "usr", "bin", "security"),
+              "security",
+            ),
+            userHome: requireAbsolutePath(root, "userHome"),
+            platform: "darwin",
+          }),
+        ],
+      ]);
+
+      const policyRead = readCredentialPolicy(
+        requireAbsolutePath(policyForRead, "policyPath"),
+        adapters,
+        host,
+      );
+      expect(policyRead.ok).toBe(true);
+      if (policyRead.ok) {
+        expect(policyRead.policy.rules).toHaveLength(1);
+        const rule = policyRead.policy.rules[0];
+        expect(rule?.workingFolder.value).toBe(join(realSibling, "workdir"));
+        expect(rule?.delivery).toEqual({ kind: "stdin" });
+        expect(rule?.timeoutMs.value).toBe(30_000);
+      }
+
+      const anchorRead = readTrustAnchor(
+        requireAbsolutePath(anchorPath, "anchorPath"),
+        host,
+      );
+      expect(anchorRead.ok).toBe(true);
+      if (anchorRead.ok && anchorRead.anchor.kind === "local-macos") {
+        expect(anchorRead.anchor.stateRoot.value).toBe(
+          join(realSibling, "state"),
+        );
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

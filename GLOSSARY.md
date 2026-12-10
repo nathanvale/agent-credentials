@@ -184,7 +184,7 @@ _Avoid_: hardened mode, runtime flag
 A deterministic compressed tarball of compiled release binaries accompanied by a SHA-256 checksum file for one platform.
 
 **Keychain provisioner**:
-A native macOS executable that deletes any prior Keychain item and creates a replacement bound to the launcher signing identity.
+A native macOS executable that builds a replacement Keychain item bound to the launcher signing identity, then deletes any prior item and adds the replacement, so a failure while building leaves the prior item in place.
 
 **Host installer**:
 A privilege-separated POSIX shell script that stages verified release artifacts and installs or checks them under the **Root chain**.

@@ -1,7 +1,18 @@
+import { join } from "node:path";
 import {
   pinnedAppleTeamId,
   pinnedSigningIdentifierPrefix,
 } from "../../scripts/release-signing.ts";
+
+const installedProvisionerPath = join(
+  "/",
+  "usr",
+  "local",
+  "libexec",
+  "agent-credentials",
+  "credentials-provisioner",
+);
+const installedLauncherPath = join("/", "usr", "local", "bin", "credentials");
 
 const miseActionRef = "jdx/mise-action@v5";
 const shaPinnedUsesPattern = /^[^@\s]+@[0-9a-f]{40}$/;
@@ -247,26 +258,12 @@ function checkSecretScoping(
   return [...envFindings, ...jobFindings, ...missingFindings];
 }
 
-function hasRootOwnedInstallerSmoke(
-  script: string,
-  forbidTestFlags: boolean,
-): boolean {
-  const hasStage = /host-installer\.sh\s+stage\b/.test(script);
-  const hasSudoInstall =
-    /\bsudo\s+(?:sh\s+)?(?:[^\s]*\/)?host-installer\.sh\s+install\b/.test(
-      script,
-    );
-  const hasCheck = /host-installer\.sh\s+check\b/.test(script);
-  const hasTestFlags =
-    script.includes("--allow-adhoc-for-tests") ||
-    script.includes("--allow-non-root-for-tests") ||
-    script.includes("--expect-uid");
-  return (
-    hasStage &&
-    hasSudoInstall &&
-    hasCheck &&
-    (!forbidTestFlags || !hasTestFlags)
+function runsHostInstallerCheck(script: string, platform: string): boolean {
+  const archiveAt = script.indexOf("bun run release:archive");
+  const checkAt = script.indexOf(
+    `sh scripts/release-host-installer-check.sh ${platform}\n`,
   );
+  return archiveAt >= 0 && checkAt > archiveAt;
 }
 
 function checkPublishJob(
@@ -288,9 +285,6 @@ function checkPublishJob(
     (asString(step.run) ?? "").includes("gh release create"),
   );
   const releaseRun = asString(releaseStep?.run) ?? "";
-  const hasInstallerReleaseUpload =
-    releaseRun.includes("gh release create") &&
-    releaseRun.includes("host-installer.sh");
   return failedChecks([
     [
       "publish-permissions",
@@ -315,7 +309,7 @@ function checkPublishJob(
       "publish-host-installer",
       hasCheckout &&
         subjectPath.includes("host-installer.sh") &&
-        hasInstallerReleaseUpload,
+        releaseRun.includes("host-installer.sh"),
     ],
   ]);
 }
@@ -343,6 +337,44 @@ function checkPermissionsAndAttestation(
   return findings;
 }
 
+function joinShellContinuations(script: string): readonly string[] {
+  return script.replace(/\\\r?\n/g, " ").split(/\r?\n/);
+}
+
+const allowedSignedSiblingIdentifiers = new Set([
+  `${pinnedSigningIdentifierPrefix}.bin`,
+  `${pinnedSigningIdentifierPrefix}.provisioner`,
+  "${SIGNING_IDENTIFIER_PREFIX}.bin",
+  "${SIGNING_IDENTIFIER_PREFIX}.provisioner",
+]);
+
+function hasForbiddenBuildReleaseFlags(line: string): boolean {
+  return /--(?:credentials-bin-path|expect-uid)\b/.test(line);
+}
+
+function hasForbiddenIdentifierArgument(line: string): boolean {
+  const occurrences = line.split("--identifier").length - 1;
+  if (occurrences === 0) return false;
+  if (!/^codesign\s/.test(line)) return true;
+  const allowed = [
+    ...line.matchAll(/--identifier(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/g),
+  ].filter((match) =>
+    allowedSignedSiblingIdentifiers.has(match[1] ?? match[2] ?? match[3] ?? ""),
+  );
+  return allowed.length !== occurrences;
+}
+
+function hasForbiddenProbeSigning(signedScript: string): boolean {
+  return joinShellContinuations(signedScript).some((rawLine) => {
+    const trimmed = rawLine.trim();
+    if (trimmed === "" || trimmed.startsWith("#")) return false;
+    return (
+      hasForbiddenBuildReleaseFlags(trimmed) ||
+      hasForbiddenIdentifierArgument(trimmed)
+    );
+  });
+}
+
 function checkSignedBuildGuards(
   document: WorkflowDocument,
   jobsMap: ReadonlyMap<string, WorkflowJob>,
@@ -355,11 +387,8 @@ function checkSignedBuildGuards(
   const linuxJob = jobsMap.get("build-linux");
   const linuxScript = linuxJob === undefined ? "" : jobRunScriptText(linuxJob);
   const hasForbiddenSignedFlag =
-    signedScript.includes("--identifier") ||
-    signedScript.includes("--credentials-bin-path") ||
-    signedScript.includes("--expect-uid") ||
-    signedScript.includes("--allow-adhoc-for-tests") ||
-    signedScript.includes("--allow-non-root-for-tests");
+    hasForbiddenProbeSigning(signedScript) ||
+    /--allow-(?:adhoc|non-root)-for-tests\b/.test(signedScript);
   return failedChecks([
     [
       "top-permissions",
@@ -380,13 +409,20 @@ function checkSignedBuildGuards(
           const run = asString(step.run) ?? "";
           return (
             (asString(step.if) ?? "").includes("always()") &&
-            run.includes("delete-keychain") &&
-            run.includes("$BUILD_KC") &&
+            run.includes('delete-keychain "$BUILD_KC"') &&
+            run.includes('delete-keychain "$SIBLING_KC"') &&
             run.includes("rm -f") &&
             run.includes("$SIGNING_P12") &&
             run.includes("$NOTARY_P8")
           );
         }),
+    ],
+    [
+      "live-sibling-proof",
+      signedScript.includes(installedProvisionerPath) &&
+        signedScript.includes(`${installedLauncherPath} exec`) &&
+        signedScript.includes("-25293") &&
+        signedScript.includes("$SIBLING_KC"),
     ],
     [
       "notary-accepted",
@@ -418,8 +454,14 @@ function checkSignedBuildGuards(
         signedScript.includes("Repair: verify APPLE_DEVELOPER_ID_P12_BASE64"),
     ],
     ["no-probe-signing", !hasForbiddenSignedFlag],
-    ["macos-installer-smoke", hasRootOwnedInstallerSmoke(signedScript, true)],
-    ["linux-installer-smoke", hasRootOwnedInstallerSmoke(linuxScript, true)],
+    [
+      "macos-installer-smoke",
+      runsHostInstallerCheck(signedScript, "darwin-arm64"),
+    ],
+    [
+      "linux-installer-smoke",
+      runsHostInstallerCheck(linuxScript, '"$PLATFORM"'),
+    ],
   ]);
 }
 

@@ -2,163 +2,171 @@
 set -eu
 APPLE_TEAM_ID="6428AK7884"
 SIGNING_IDENTIFIER_PREFIX="com.nathanvale.agent-credentials"
-R=nathanvale/agent-credentials;WF="$R/.github/workflows/release.yml"
-CR=credentials;CB=credentials-bin;CK=credentials-broker;BR=credential-broker;HI=host-installer.sh;SM=SHA256SUMS.txt
-UL=/usr/local;LD=libexec/agent-credentials;INST="$UL/$LD/$HI";U="$HI <stage|install|check> [flags]";REP="$U"
-FH="${AC_HOST_INSTALLER_FAULT_AFTER_LIBEXEC:-0}";U0="$(id -u)";OSN="$(uname -s)";TD=
+REPO=nathanvale/agent-credentials
+WF="$REPO/.github/workflows/release.yml"
+CR=credentials; CB=credentials-bin; CP=credentials-provisioner; CK=credentials-broker; HI=host-installer.sh; SM=SHA256SUMS.txt
+UL=/usr/local; LD=libexec/agent-credentials
+U="$HI <stage|install|check> [flags]"
+FH="${AC_HOST_INSTALLER_FAULT_AFTER_LIBEXEC:-0}"
+U0="$(id -u)"; OSN="$(uname -s)"; TD=; rep="$U"
 q() { "$@" >/dev/null 2>&1; }
-fail() { printf 'host-installer: %s Repair: %s\n' "$1" "${2:-$REP}" >&2; exit 1; }
+fail() { printf 'host-installer: %s Repair: %s\n' "$1" "${2:-$rep}" >&2; exit 1; }
 case "$OSN" in
-  Darwin) PL=darwin-arm64;LB="$CB";OW=root:wheel;N=3;;
-  Linux) LB="$CR";OW=0:0;N=4
-    case "$(uname -m)" in x86_64|amd64) PL=linux-x64;; aarch64|arm64) PL=linux-arm64;; *) fail "Bad arch." "use x86_64/arm64.";; esac;;
-  *) fail "Bad OS." "use macOS/Linux.";;
+  Darwin) PL=darwin-arm64; OW=root:wheel; A="$CP"; M="$CB:$LD/$CB $CP:$LD/$CP";;
+  Linux) OW=0:0; A="$CK"; M="$CB:$LD/$CR $CK:$LD/credential-broker"; m="$(uname -m)"
+    case "$m" in x86_64|amd64) PL=linux-x64;; aarch64|arm64) PL=linux-arm64;; *) fail "Bad arch: $m." "use x86_64 or arm64.";; esac;;
+  *) fail "Bad OS: $OSN." "use macOS or Linux.";;
 esac
-cln() { [ -n "$TD" ] || return 0; [ ! -f "$TD/t" ] || while IFS= read -r f; do rm -f "$f" || true; done < "$TD/t"; rm -rf "$TD" || true; }
+A="$CR $CB $A $HI"; M="$M $HI:$LD/$HI $CR:bin/$CR"
+cln() { [ -n "$TD" ] || return 0; [ ! -f "$TD/t" ] || while IFS= read -r f; do rm -f "$f" || :; done < "$TD/t"; rm -rf "$TD" || :; }
 trap 'cln' EXIT
 trap 'cln; exit 130' HUP INT TERM
 rf() { [ -f "$1" ] && [ ! -L "$1" ] || fail "Missing $1."; }
-rver() { nver "$1" || fail "Bad $2." "pass X.Y.Z."; }
+arc() { printf 'agent-credentials-v%s-%s.tar.gz' "$1" "$PL"; }
 nrt() { [ "$U0" -ne 0 ] || fail "$1 must run unprivileged." "rerun without sudo."; }
+rver() { nver "$1" || fail "Bad $2." "pass X.Y.Z."; }
 ngh() { q command -v gh || fail "gh required." "install gh."; }
-mtd() { d="${TMPDIR:-/tmp}"; [ "$U0" -ne 0 ] || d=/tmp; TD="$(mktemp -d "$d/ac.XXXXXX")"; chmod 0700 "$TD"; }
-ut() { tar --no-same-owner --no-same-permissions -xzf "$1" -C "$2"; }
-ts() { printf '%s stage --version v%s --out-dir /tmp/ac-stage && sudo %s install --version v%s --sha256 <digest> --from-dir /tmp/ac-stage' "$HI" "${1:-X.Y.Z}" "$INST" "${1:-X.Y.Z}"; }
+mtd() { d="${TMPDIR:-/tmp}"; [ "$U0" -eq 0 ] && d=/tmp; TD="$(mktemp -d "$d/ac.XXXXXX")"; }
+untar() { tar --no-same-owner --no-same-permissions -xzf "$1" -C "$2"; }
+tstep() { printf "%s stage --version v%s --out-dir \"\$(mktemp -d)\", then run the install command it prints." "$HI" "${1:-X.Y.Z}"; }
 isha() { case "$1" in ""|*[!0-9a-f]*) return 1;; esac; [ "${#1}" -eq 64 ]; }
 nver() { v="${1#v}"; case "$v" in *.*.*.*) return 1;; *.*.*) ;; *) return 1;; esac; r="${v#*.}"; for p in "${v%%.*}" "${r%%.*}" "${r#*.}"; do case "$p" in 0) ;; ""|0*|*[!0-9]*) return 1;; esac; done; printf '%s' "$v"; }
 vge() { printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n -c 2>/dev/null; }
 h256() {
-  if q command -v sha256sum; then s="$(sha256sum "$1")"; elif q command -v shasum; then s="$(shasum -a 256 "$1")"; else fail "No sha256." "install sha256sum."; fi
+  if q command -v shasum; then s="$(shasum -a 256 "$1")"; elif q command -v sha256sum; then s="$(sha256sum "$1")"; else fail "No sha256." "install shasum."; fi
   h="${s%% *}"; isha "$h" || fail "Bad SHA-256." "check $1."; printf '%s' "$h"
 }
 rpfx() {
   case "$1" in /*) ;; *) fail "--prefix not abs." "pass /path.";; esac
-  p="$1"; while [ "$p" != / ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
-  c=;r="${p#/}"
-  while [ -n "$r" ]; do
-    g="${r%%/*}"; [ "$g" = "$r" ] && r= || r="${r#*/}"; [ -n "$g" ] || continue
-    case "$g" in .|..) fail "--prefix bad." "omit . and ..";; esac
-    c="$c/$g"; [ ! -L "$c" ] || fail "Symlink in --prefix: $c." "use real path."
+  rp="$1"; while [ "$rp" != / ] && [ "${rp%/}" != "$rp" ]; do rp="${rp%/}"; done
+  cur=; rem="${rp#/}"
+  while [ -n "$rem" ]; do
+    seg="${rem%%/*}"; [ "$seg" = "$rem" ] && rem= || rem="${rem#*/}"; [ -n "$seg" ] || continue
+    case "$seg" in .|..) fail "--prefix not canonical." "omit . and ..";; esac
+    cur="$cur/$seg"; [ ! -L "$cur" ] || fail "Symlink in --prefix: $cur." "use real path."
   done
-  if [ -d "$p" ]; then (cd "$p" && pwd -P); else printf '%s' "${c:-/}"; fi
+  if [ -d "$rp" ]; then cd "$rp" && pwd -P; else printf '%s' "${cur:-/}"; fi
 }
-gusr() { [ "$ON$OA$OX" != 000 ] || [ "$FH" = 1 ] || return 0; lc="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"; [ "$U0" -ne 0 ] && [ "$lc" != "$UL" ] || fail "Test flags refused." "omit test flags."; }
-okc() { [ -e "$1" ] && [ ! -L "$1" ] && [ -n "$(find "$1" -prune -type "$2" -user "$3" ! \( -perm -020 -o -perm -002 \) 2>/dev/null || true)" ]; }
+gusr() {
+  [ "$ON$OA$OX" = 000 ] && [ "$FH" != 1 ] && return 0
+  if [ "$U0" -eq 0 ] || [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = "$UL" ]; then fail "Test flags refused on $UL or as root." "omit test flags."; fi
+}
+fx() { f="$1"; shift; [ -n "$(find "$f" -prune "$@" 2>/dev/null)" ]; }
+okc() { [ ! -L "$1" ] && fx "$1" -type "$2" -user "$3" ! -perm -020 ! -perm -002; }
 cst() { okc "$1" "$2" "$3" || fail "Custody failed: $1."; }
-iok() { for d in / /usr "$UL" "$UL/libexec" "$UL/$LD"; do okc "$d" d 0 || return 1; done; okc "$INST" f 0; }
 vcs() {
-  [ "$OSN" = Darwin ] || return 0
-  vb="$1";id="$2";va="$3";vn="$4"
-  q codesign --verify --deep --strict "$vb" || fail "codesign."
-  if [ "$va" -eq 0 ]; then
-    req="=identifier \"$id\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""
+  vb="$1"; cid="$SIGNING_IDENTIFIER_PREFIX"; case "${vb##*/}" in "$CB") cid="$cid.bin";; "$CP") cid="$cid.provisioner";; esac
+  q codesign --verify --deep --strict "$vb" || fail "codesign failed."
+  vn="$3"; if [ "$2" -eq 0 ]; then
+    req="=identifier \"$cid\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""
     set -- --verify --strict; [ "$vn" -eq 1 ] && set -- "$@" --check-notarization
-    q codesign "$@" --test-requirement "$req" "$vb" || fail "Dev ID."
+    q codesign "$@" --test-requirement "$req" "$vb" || fail "Dev ID failed."
   fi
-  i="$(codesign -dv "$vb" 2>&1 || true)"
-  printf '%s\n' "$i" | grep -Eq 'flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)' || fail "No runtime."
-  printf '%s\n' "$i" | grep -Fqx "Identifier=$id" || fail "Bad id."
-  [ -z "$(codesign -d --entitlements - "$vb" 2>/dev/null || true)" ] || fail "Entitlements."
+  info="$(codesign -dv "$vb" 2>&1 || :)"
+  printf '%s\n' "$info" | grep -Eq 'flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)' || fail "No runtime."
+  printf '%s\n' "$info" | grep -Fqx "Identifier=$cid" || fail "Bad Identifier."
+  [ -z "$(codesign -d --entitlements - "$vb" 2>/dev/null || :)" ] || fail "Entitlements set."
 }
-vp() { vcs "$1" "$SIGNING_IDENTIFIER_PREFIX" "$3" "$4"; vcs "$2" "$SIGNING_IDENTIFIER_PREFIX.bin" "$3" "$4"; }
+vp() { [ "$OSN" = Darwin ] || return 0; for n in "$2" "$1/$CB" "$1/$CP"; do vcs "$n" "$3" "$4"; done; }
 vtar() {
   if ! tv="$(tar -tvzf "$1" 2>/dev/null)" || ! tl="$(tar -tzf "$1" 2>/dev/null)"; then fail "Bad tar."; fi
-  vc=0;tc=0;sn=
-  while IFS= read -r l; do [ -n "$l" ] || continue; vc=$((vc+1)); case "$l" in -*) ;; *) fail "Non-reg.";; esac; done <<EOF
+  vc=0; sn=
+  while IFS= read -r l; do [ -n "$l" ] || continue; vc=$((vc+1)); case "$l" in -*) ;; *) fail "Non-reg tar.";; esac; done <<EOF
 $tv
 EOF
   while IFS= read -r e; do
     [ -n "$e" ] || continue
-    case "$e" in "$CR"|"$CB"|"$HI") ;; "$CK") [ "$OSN" = Linux ] || fail "Bad entry.";; *) fail "Bad entry.";; esac
-    case " $sn " in *" $e "*) fail "Dup.";; esac; sn="$sn $e"; tc=$((tc+1))
+    case " $A " in *" $e "*) ;; *) fail "Bad entry.";; esac
+    case " $sn " in *" $e "*) fail "Dup entry.";; esac; sn="$sn $e"
   done <<EOF
 $tl
 EOF
-  [ "$tc$vc" = "$N$N" ] || fail "Need $N."
+  [ "$vc" -eq 4 ] || fail "Need 4 entries."
 }
 vsum() {
-  rf "$1";m=;sn=
+  rf "$1"; m=; sn=
   while IFS= read -r l; do
     [ -n "$l" ] || continue
-    case "$l" in *"  "*) x="${l%%  *}";n="${l#*  }";; *) fail "Bad $SM.";; esac
-    isha "$x" || fail "Bad digest."
-    case "$n" in ""|*" "*|*"/"*|*"	"*) fail "Bad name.";; esac
-    case " $sn " in *" $n "*) fail "Dup.";; esac; sn="$sn $n"; [ "$n" != "$2" ] || m="$x"
+    case "$l" in *"  "*) hx="${l%%  *}"; fn="${l#*  }";; *) fail "Bad $SM.";; esac
+    isha "$hx" || fail "Bad digest."
+    case "$fn" in ""|*" "*|*"/"*|*"	"*) fail "Bad name.";; esac
+    case " $sn " in *" $fn "*) fail "Dup $fn.";; esac
+    sn="$sn $fn"; [ "$fn" != "$2" ] || m="$hx"
   done < "$1"
   [ "$m" = "$3" ] || fail "$SM mismatch."
 }
 rdrv() {
-  o="$("$1" --version 2>&1)" || fail "--version."
-  f1=;f2=
+  out="$("$1" --version 2>&1)" || fail "$1 --version failed."
+  f1=; f2=
   IFS=' 	' read -r f1 f2 _ <<EOF
-$o
+$(printf '%s\n' "$out" | head -n 1)
 EOF
   if [ "$f1" != "$CR" ] || [ -z "$f2" ] || ! nver "$f2"; then fail "Bad --version."; fi
 }
 vhlp() {
-  o="$(BUN_BE_BUN=1 "$1" --help 2>&1)" || fail "BUN_BE_BUN."
-  case "$o" in *"Bun is a fast JavaScript runtime"*|*"bun <command>"*) fail "BUN_BE_BUN leaked.";; esac
-  case "$o" in *exec*ssh*|*ssh*exec*) ;; *) fail "No help.";; esac
+  out="$(BUN_BE_BUN=1 "$1" --help 2>&1)" || fail "BUN_BE_BUN failed."
+  case "$out" in *"Bun is a fast JavaScript runtime"*|*"bun <command>"*) fail "BUN_BE_BUN leaked.";; esac
+  case "$out" in *exec*ssh*|*ssh*exec*) ;; *) fail "Missing help.";; esac
 }
 chr() { [ "$U0" -ne 0 ] || chown "$OW" "$@"; }
+nw() { s="$(mktemp "$1/.ac-new.XXXXXX")" && printf '%s\n' "$s" >> "$TD/t" && cp "$2" "$s" && chmod 0755 "$s" && chr "$s" && printf '%s' "$s"; }
 prep() {
-  bf=; if [ -f "$1" ]; then bf="$(mktemp "$2/.ac-prev.XXXXXX")"; cp -p "$1" "$bf"; printf '%s\n' "$bf" >> "$TD/t"; fi
-  sf="$(mktemp "$2/.ac-new.XXXXXX")"; cp "$3" "$sf"; chmod 0755 "$sf"; chr "$sf"; printf '%s\n' "$sf" >> "$TD/t"
-  printf '%s\n%s\n%s\n' "$1" "$bf" "$sf" >> "$TD/m"
+  b=; if [ -f "$1" ]; then b="$(mktemp "$2/.ac-prev.XXXXXX")"; printf '%s\n' "$b" >> "$TD/t"; cp -p "$1" "$b"; fi
+  s="$(nw "$2" "$3")"; printf '%s\n%s\n%s\n' "$1" "$b" "$s" >> "$TD/m"
 }
+adh() { codesign -dv "$1" 2>&1 | grep -Fq Signature=adhoc; }
+pdir() {
+  pr="pass --out-dir \"\$(mktemp -d)\"."; [ -L "$OO" ] || (umask 077; mkdir -p "$OO") || :
+  okc "$OO" d "$U0" || fail "Out-dir not a private, unlinked folder you own: $OO." "$pr"
+  OO="$(cd "$OO" && pwd -P)"; p="$OO"
+  while [ -n "$p" ]; do p="${p%/*}"; fx "${p:-/}" \( -user 0 -o -user "$U0" \) \( -perm -1000 -o ! -perm -020 ! -perm -002 \) || fail "Out-dir parent writable by others: ${p:-/}." "$pr"; done
+}
+put() { if ! { n="$(nw "$OO" "$1")" && mv -f "$n" "$2"; }; then fail "Write failed: $2."; fi; }
 cstage() {
   nrt stage; [ -n "$OV" ] && [ -n "$OO" ] || fail "Missing flags."
   case "$OV" in v*) ;; *) fail "stage requires pinned vX.Y.Z." "pass --version vX.Y.Z.";; esac
-  nv="$(rver "$OV" --version)"; [ "$OK" -eq 0 ] || [ -n "$OS" ] || fail "--skip-attestation needs --sha256." "pass --sha256."
-  an="agent-credentials-v$nv-$PL.tar.gz"; REP="verify v$nv and rerun stage."; mkdir -p "$OO"
-  if [ -z "$OF" ]; then ngh; q gh release download "v$nv" --repo "$R" --dir "$OO" --pattern "$an" --pattern "$SM" --pattern "$HI" --clobber || fail "gh download."; fi
+  nv="$(rver "$OV" --version)"
+  [ "$OK" -eq 0 ] || [ -n "$OS" ] || fail "--skip-attestation needs --sha256." "pass --sha256."
+  an="$(arc "$nv")"; rep="verify v${nv} and rerun stage."; pdir; mtd
+  if [ -n "$OF" ]; then for f in "$an" "$SM" "$HI"; do rf "$OF/$f"; put "$OF/$f" "$OO/$f"; done
+  else ngh; q gh release download "v$nv" --repo "$REPO" --dir "$OO" --pattern "$an" --pattern "$SM" --pattern "$HI" --clobber || fail "gh download failed."; fi
   for f in "$an" "$SM" "$HI"; do
-    if [ -n "$OF" ]; then rf "$OF/$f"; cp "$OF/$f" "$OO/$f"; fi
-    rf "$OO/$f"
-    if [ "$OK" -eq 0 ]; then
-      ngh; set -- attestation verify "$OO/$f" --repo "$R" --signer-workflow "$WF" --source-ref "refs/tags/v$nv" --deny-self-hosted-runners
-      [ -z "$OB" ] || set -- "$@" --bundle "$OB"; [ -z "$OT" ] || set -- "$@" --custom-trusted-root "$OT"
-      q gh "$@" || fail "Attest."
-    fi
+    gf="$OO/$f"; rf "$gf"; [ "$OK" -eq 0 ] || continue; ngh
+    set -- attestation verify "$gf" --repo "$REPO" --signer-workflow "$WF" --source-ref "refs/tags/v$nv" --deny-self-hosted-runners
+    [ -z "$OB" ] || set -- "$@" --bundle "$OB"; [ -z "$OT" ] || set -- "$@" --custom-trusted-root "$OT"
+    q gh "$@" || fail "Attest failed: $gf."
   done
-  act="$(h256 "$OO/$an")"; vsum "$OO/$SM" "$an" "$act"; [ -z "$OS" ] || [ "$act" = "$OS" ] || fail "Digest."
-  vtar "$OO/$an"; mtd; ut "$OO/$an" "$TD"; vp "$TD/$CR" "$TD/$CB" "$OA" "$((1-OL))"
-  rn="sh $OO/$HI"; if iok; then rn="$INST"; fi
-  printf 'Verified %s SHA-256: %s\n  sudo %s install --version v%s --sha256 %s --from-dir %s\n' "$an" "$act" "$rn" "$nv" "$act" "$OO"
+  act="$(h256 "$OO/$an")"; vsum "$OO/$SM" "$an" "$act"
+  [ -z "$OS" ] || [ "$act" = "$OS" ] || fail "Digest mismatch."
+  vtar "$OO/$an"; mkdir "$TD/x"; untar "$OO/$an" "$TD/x"
+  vp "$TD/x" "$TD/x/$CR" "$OA" "$((1-OL))"; put "$TD/x/$HI" "$OO/$HI"
+  printf 'Verified %s SHA-256: %s\n  sudo sh %s install --version v%s --sha256 %s --from-dir %s\n' "$an" "$act" "$OO/$HI" "$nv" "$act" "$OO"
 }
 cinst() {
   [ -n "$OV" ] && [ -n "$OS" ] && [ -n "$OF" ] || fail "Missing flags."
-  nv="$(rver "$OV" --version)"; rp="$(rpfx "$OP")"; REP="$(ts "$nv")"; gusr "$rp"
-  [ "$U0" -eq 0 ] || [ "$ON" -eq 1 ] || fail "install needs root." "sudo: $REP"
-  an="agent-credentials-v$nv-$PL.tar.gz"; rf "$OF/$an"; mtd; cp "$OF/$an" "$TD/$an"
-  [ "$(h256 "$TD/$an")" = "$OS" ] || fail "TOCTOU."
-  vtar "$TD/$an"; ex="$TD/ex"; mkdir -m 0700 "$ex"; ut "$TD/$an" "$ex"; vp "$ex/$CR" "$ex/$CB" "$OA" 0
-  ld="$rp/$LD"; set -- "$rp" "$rp/bin" "$rp/libexec" "$ld"
-  for d do if [ -e "$d" ] || [ -L "$d" ]; then cst "$d" d "$OU"; fi; done
-  for d do if [ ! -d "$d" ]; then mkdir -p "$d"; chmod 0755 "$d"; chr "$d"; fi; cst "$d" d "$OU"; done
-  tb="$rp/bin/$CR"
-  if [ "$OSN" = Linux ]; then set -- "$CB:$CR" "$CK:$BR" "$HI:$HI"; else set -- "$CB:$CB" "$HI:$HI"; fi
-  [ ! -L "$tb" ] || fail "Symlink."
-  for p do [ ! -L "$ld/${p#*:}" ] || fail "Symlink."; done
-  if [ "$OSN" = Darwin ] && [ -f "$tb" ] && [ ! -L "$tb" ] && codesign -dv "$tb" 2>&1 | grep -Fq "Signature=adhoc" && ! codesign -dv "$ex/$CR" 2>&1 | grep -Fq "Signature=adhoc"; then
+  nv="$(rver "$OV" --version)"; rp="$(rpfx "$OP")"; rep="$(tstep "$nv")"; gusr "$rp"
+  [ "$U0" -eq 0 ] || [ "$ON" -eq 1 ] || fail "install needs root." "sudo: $rep"
+  an="$(arc "$nv")"; rf "$OF/$an"; mtd; cp "$OF/$an" "$TD/$an"
+  [ "$(h256 "$TD/$an")" = "$OS" ] || fail "TOCTOU mismatch."
+  vtar "$TD/$an"; ex="$TD/x"; mkdir -m 0700 "$ex"; untar "$TD/$an" "$ex"
+  vp "$ex" "$ex/$CR" "$OA" 0
+  set -- "$rp" "$rp/bin" "$rp/libexec" "$rp/$LD"
+  for d do if [ ! -e "$d" ] && [ ! -L "$d" ]; then mkdir -p "$d"; chmod 0755 "$d"; chr "$d"; fi; cst "$d" d "$OU"; done
+  for p in $M; do x="$rp/${p#*:}"; if [ -L "$x" ] || { [ -e "$x" ] && [ ! -f "$x" ]; }; then fail "Not a regular file: $x."; fi; prep "$x" "${x%/*}" "$ex/${p%%:*}"; done
+  tb="$rp/bin/$CR"; if adh "$tb" && ! adh "$ex/$CR"; then
     printf 'Cutover notice: re-provision with %s/%s/credentials-provisioner and verify %s/bin/credentials check --json.\n' "$UL" "$LD" "$UL"
   fi
-  for p do prep "$ld/${p#*:}" "$ld" "$ex/${p%%:*}"; done
-  prep "$tb" "$rp/bin" "$ex/$CR"
-  ok=1
-  while IFS= read -r d && IFS= read -r _ && IFS= read -r s; do
+  ok=1; while IFS= read -r d && IFS= read -r _ && IFS= read -r s; do
     [ "$d" = "$tb" ] && { nb="$s"; continue; }; mv -f "$s" "$d" || { ok=0; break; }
   done < "$TD/m"
-  if [ "$ok$ON$FH" = 111 ] && [ "$rp" != "$UL" ]; then ok=0; fi
-  if [ "$ok" -eq 1 ]; then if ! mv -f "$nb" "$tb" || ! iv="$(rdrv "$tb")" || [ "$iv" != "$nv" ] || ! (vhlp "$tb"); then ok=0; fi; fi
+  [ "$ok$ON$FH" = 111 ] && [ "$rp" != "$UL" ] && ok=0 || :
+  if [ "$ok" -eq 1 ]; then mv -f "$nb" "$tb" && iv="$(rdrv "$tb")" && [ "$iv" = "$nv" ] && (vhlp "$tb") || ok=0; fi
   if [ "$ok" -ne 1 ]; then
-    re=0;rk=
-    while IFS= read -r d && IFS= read -r b && IFS= read -r s; do
-      if [ -n "$b" ] && [ -f "$b" ]; then mv -f "$b" "$d" || { re=1; rk="${rk:+$rk, }$b"; printf 'Restore failed %s; preserved: %s\n' "$d" "$b" >&2; }
-      elif ! rm -f "$d"; then re=1; fi
-      [ -n "$s" ] && rm -f "$s" || true
-    done < "$TD/m"
-    rm -f "$TD/t"; [ "$re" -eq 0 ] || fail "Rollback incomplete; preserved: ${rk:-none}."; fail "Rolled back."
+    rk=; while IFS= read -r d && IFS= read -r b && IFS= read -r s; do
+      if [ -n "$b" ]; then mv -f "$b" "$d" || rk="$rk preserved: $b;"; else rm -f "$d" || { rk="$rk preserved: none;"; printf 'host-installer: Remove failed %s\n' "$d" >&2; }; fi; rm -f "$s" || :
+    done < "$TD/m"; : > "$TD/t"
+    [ -z "$rk" ] || fail "Rollback incomplete;${rk%;}."
+    fail "Install failed; rolled back."
   fi
   if [ "$OSN" = Linux ] && q command -v systemctl && q systemctl is-active --quiet credential-broker.service; then
     printf 'Restart notice: sudo systemctl restart credential-broker.service\n'
@@ -167,27 +175,30 @@ cinst() {
 }
 cchk() {
   nrt check; [ -z "$OM" ] || [ -z "$OV" ] || fail "Use --min-version or --version."
-  nm=;nr=;[ -z "$OM" ] || nm="$(rver "$OM" --min-version)"; [ -z "$OV" ] || nr="$(rver "$OV" --version)"
-  rp="$(rpfx "$OP")"; REP="$(ts "${nr:-${nm:-X.Y.Z}}")"; gusr "$rp"
+  nm=; [ -z "$OM" ] || nm="$(rver "$OM" --min-version)"; nr=; [ -z "$OV" ] || nr="$(rver "$OV" --version)"
+  rp="$(rpfx "$OP")"; rep="$(tstep "${nr:-${nm:-X.Y.Z}}")"; gusr "$rp"
   if [ "$rp" = "$UL" ]; then cst / d 0; cst /usr d 0; fi
-  ld="$rp/$LD";b="$rp/bin/$CR";lb="$ld/$LB"
-  for d in "$rp" "$rp/bin" "$rp/libexec" "$ld"; do cst "$d" d "$OU"; done
-  set -- "$b" "$lb" "$ld/$HI"; [ "$OSN" != Linux ] || set -- "$@" "$ld/$BR"
-  for f do cst "$f" f "$OU"; done
-  vp "$b" "$lb" "$OA" 0; iv="$(rdrv "$b")"; vhlp "$b"
+  for d in "$rp" "$rp/bin" "$rp/libexec" "$rp/$LD"; do cst "$d" d "$OU"; done
+  for p in $M; do cst "$rp/${p#*:}" f "$OU"; done
+  b="$rp/bin/$CR"; vp "$rp/$LD" "$b" "$OA" 0; iv="$(rdrv "$b")"
   [ -z "$nr" ] || [ "$iv" = "$nr" ] || fail "$iv != $nr."
   [ -z "$nm" ] || vge "$iv" "$nm" || fail "$iv < $nm."
   printf 'OK: v%s under %s\n' "$iv" "$rp"
 }
-[ "$#" -ge 1 ] || fail "Missing cmd."; cmd="$1"; shift
-OV=;OM=;OO=;OF=;OB=;OT=;OS=;OP="$UL";OU=0;OX=0;OK=0;OL=0;ON=0;OA=0
+[ "$#" -ge 1 ] || fail "Missing cmd."
+cmd="$1"; shift
+OV=; OM=; OO=; OF=; OB=; OT=; OS=; OP="$UL"; OU=0; OX=0; OK=0; OL=0; ON=0; OA=0
 while [ "$#" -gt 0 ]; do
-  k="$1"; shift
-  case "$k" in --skip-attestation) OK=1; continue;; --offline) OL=1; continue;; --allow-non-root-for-tests) ON=1; continue;; --allow-adhoc-for-tests) OA=1; continue;; esac
-  [ "$#" -ge 1 ] || fail "$k needs value."
-  case "$k" in --version) OV="$1";; --min-version) OM="$1";; --out-dir) OO="$1";; --from-dir) OF="$1";; --bundle) OB="$1";; --custom-trusted-root) OT="$1";; --sha256) OS="$1";; --prefix) OP="$1";; --expect-uid) OU="$1";OX=1;; *) fail "Unknown $k.";; esac
-  shift
+  case "$1" in
+    --skip-attestation) OK=1;; --offline) OL=1;; --allow-non-root-for-tests) ON=1;; --allow-adhoc-for-tests) OA=1;;
+    *) [ "$#" -ge 2 ] || fail "$1 needs value."
+       case "$1" in
+         --version) OV="$2";; --min-version) OM="$2";; --out-dir) OO="$2";; --from-dir) OF="$2";;
+         --bundle) OB="$2";; --custom-trusted-root) OT="$2";; --sha256) OS="$2";; --prefix) OP="$2";;
+         --expect-uid) OU="$2"; OX=1;; *) fail "Unknown '$1'.";;
+       esac; shift;;
+  esac; shift
 done
 [ -z "$OS" ] || isha "$OS" || fail "Bad --sha256." "pass 64 hex."
 case "$OU" in ""|*[!0-9]*) fail "Bad --expect-uid." "pass int.";; esac
-case "$cmd" in stage) cstage;; install) cinst;; check) cchk;; *) fail "Unknown $cmd.";; esac
+case "$cmd" in stage) cstage;; install) cinst;; check) cchk;; *) fail "Unknown '$cmd'.";; esac

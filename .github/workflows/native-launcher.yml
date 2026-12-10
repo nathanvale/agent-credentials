@@ -40,7 +40,7 @@ jobs:
           TMPDIR: ${{ runner.temp }}/ac-test-tmp
         run: |
           mkdir -p "$TMPDIR"
-          bun run test tests/contract/native-launcher.test.ts tests/contract/native-launcher-pipe.test.ts tests/contract/release-signing.test.ts tests/contract/release-archive.test.ts tests/contract/credential-policy-host.test.ts tests/contract/keychain-pipe-release.test.ts tests/contract/release-signing-policy.test.ts tests/contract/trust-anchor.test.ts tests/contract/launch-shim-refusal.test.ts tests/contract/host-installer.test.ts tests/contract/host-installer-signing.test.ts
+          bun run test tests/contract/native-launcher.test.ts tests/contract/build-release-output.test.ts tests/contract/native-launcher-pipe.test.ts tests/contract/keychain-provisioner.test.ts tests/contract/keychain-provisioner-cleanup.test.ts tests/contract/keychain-provisioner-refusal.test.ts tests/contract/release-signing.test.ts tests/contract/release-archive.test.ts tests/contract/credential-policy-host.test.ts tests/contract/keychain-pipe-release.test.ts tests/contract/release-signing-policy.test.ts tests/contract/trust-anchor.test.ts tests/contract/launch-shim-refusal.test.ts tests/contract/host-installer.test.ts tests/contract/host-installer-path.test.ts tests/contract/host-installer-signing.test.ts
       - name: Root-owned release artifact and production Keychain lookup smoke test
         env:
           TEST_KEYCHAIN: ${{ runner.temp }}/ac-ci-release.keychain-db
@@ -82,7 +82,7 @@ jobs:
             -Wl,-sectcreate,__RESTRICT,__restrict,/dev/null \
             -DCRED_TARGET_BIN='"/usr/local/libexec/agent-credentials/credentials-probe-bin"' \
             -DCRED_EXPECT_UID=0U \
-            native/keychain-pipe-frame.c native/native-launcher.c \
+            native/root-chain.c native/keychain-pipe-frame.c native/native-launcher.c \
             -o "$PROBE_TMP/credentials-probe"
           codesign --force --options runtime --sign - "$PROBE_TMP/credentials-probe"
           sudo install -o root -g wheel -m 0755 "$PROBE_TMP/credentials-probe" /usr/local/bin/credentials-probe
@@ -265,5 +265,6 @@ jobs:
           sudo rm -f \
             /usr/local/bin/credentials \
             /usr/local/libexec/agent-credentials/credentials-bin \
+            /usr/local/libexec/agent-credentials/credentials-provisioner \
             /usr/local/bin/credentials-probe \
             /usr/local/libexec/agent-credentials/credentials-probe-bin || true

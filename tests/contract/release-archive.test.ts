@@ -217,9 +217,11 @@ describe("deterministic release archive builder and checksum verification", () =
         mkdirSync(extractDir, { recursive: true });
         const launcherBytes = Buffer.alloc(size, (size % 251) + 1);
         const binBytes = Buffer.alloc(size + 7, 0x33);
+        const provBytes = Buffer.alloc(size + 3, 0x55);
         const installerBytes = Buffer.from("#!/bin/sh\necho installer\n");
         writeFileSync(join(inputDir, "credentials"), launcherBytes);
         writeFileSync(join(inputDir, "credentials-bin"), binBytes);
+        writeFileSync(join(inputDir, "credentials-provisioner"), provBytes);
         writeFileSync(join(inputDir, "host-installer.sh"), installerBytes);
         chmodSync(join(inputDir, "credentials"), 0o644);
         const built = runReleaseArchive(
@@ -236,6 +238,7 @@ describe("deterministic release archive builder and checksum verification", () =
         expectExtracted(extractDir, {
           credentials: launcherBytes,
           "credentials-bin": binBytes,
+          "credentials-provisioner": provBytes,
           "host-installer.sh": installerBytes,
         });
       }
@@ -270,26 +273,23 @@ describe("deterministic release archive builder and checksum verification", () =
       );
       writeLinuxFixture(inputDir, "bin", "broker", "#!/bin/sh\necho inst\n");
       expectFailure(runArchive("2.0.1", "linux-x64"), "version-mismatch");
-
       const missingDir = join(root, "missing-input");
       mkdirSync(missingDir, { recursive: true });
-      writeFileSync(join(missingDir, "credentials"), "launcher-only");
-      expectFailure(
-        runArchive("2.0.0", "darwin-arm64", missingDir),
-        "missing-input",
-        "credentials-bin",
-      );
-      writeFileSync(join(missingDir, "credentials-bin"), "bin-only");
-      expectFailure(
-        runArchive("2.0.0", "darwin-arm64", missingDir),
-        "missing-input",
-        "host-installer.sh",
-      );
-
+      for (const [present, missing] of [
+        ["credentials", "credentials-bin"],
+        ["credentials-bin", "credentials-provisioner"],
+        ["credentials-provisioner", "host-installer.sh"],
+      ] as const) {
+        writeFileSync(join(missingDir, present), present);
+        expectFailure(
+          runArchive("2.0.0", "darwin-arm64", missingDir),
+          "missing-input",
+          missing,
+        );
+      }
       const good = runArchive("2.0.0", "linux-x64");
       expect(good.ok).toBe(true);
       if (!good.ok) return;
-
       const tampered = Buffer.from(readFileSync(good.archivePath));
       const lastIndex = tampered.length - 1;
       tampered[lastIndex] = (tampered[lastIndex] ?? 0) ^ 0xff;
@@ -319,6 +319,7 @@ describe("deterministic release archive builder and checksum verification", () =
       writeLinuxFixture(linuxIn, "linux-bin-v1", "linux-broker-v1");
       writeFileSync(join(darwinIn, "credentials"), "darwin-launcher");
       writeFileSync(join(darwinIn, "credentials-bin"), "darwin-bin");
+      writeFileSync(join(darwinIn, "credentials-provisioner"), "darwin-prov");
       writeRepoInstaller(root, "#!/bin/sh\necho repo-fallback-installer\n");
 
       const linuxArgs = archiveArgs(

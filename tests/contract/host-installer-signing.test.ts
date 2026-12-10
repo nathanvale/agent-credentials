@@ -22,6 +22,7 @@ import {
   withInstallerTemp,
   withInstallerTempAsync,
   writeStubGh,
+  writeStubGhFailingAttestation,
   writeStubUnameDarwin,
 } from "../support/host-installer-fixtures.ts";
 
@@ -64,10 +65,10 @@ describe("host-installer signing, entitlements, Team ID, and cutover controls", 
       );
       expect(staged.exitCode).toBe(0);
       expect(staged.stdout).toContain(release.sha256);
-      const expectedSudoCmd = existsSync(installedHostInstallerPath)
-        ? `sudo ${installedHostInstallerPath} install --version v1.2.3 --sha256 ${release.sha256} --from-dir ${outDir}`
-        : `sudo sh ${outDir}/host-installer.sh install --version v1.2.3 --sha256 ${release.sha256} --from-dir ${outDir}`;
-      expect(staged.stdout).toContain(expectedSudoCmd);
+      expect(staged.stdout).toContain(
+        `sudo sh ${outDir}/host-installer.sh install --version v1.2.3 --sha256 ${release.sha256} --from-dir ${outDir}`,
+      );
+      expect(staged.stdout).not.toContain(installedHostInstallerPath);
       expect(readdirSync(outDir).sort()).toEqual([
         "SHA256SUMS.txt",
         release.archiveName,
@@ -108,6 +109,27 @@ describe("host-installer signing, entitlements, Team ID, and cutover controls", 
       );
       expect(failedAttest.exitCode).not.toBe(0);
       expect(failedAttest.stderr).toContain("Repair:");
+
+      for (const artifactName of [
+        release.archiveName,
+        "SHA256SUMS.txt",
+        "host-installer.sh",
+      ]) {
+        const attestOut = join(root, `out-attest-${artifactName}`);
+        writeStubGhFailingAttestation(binDir, artifactName);
+        const namedFailure = runHostInstaller(
+          testStageArgs("v1.2.3", attestOut, [
+            "--from-dir",
+            srcDir,
+            "--allow-adhoc-for-tests",
+          ]),
+          { env },
+        );
+        expect(namedFailure.exitCode, artifactName).not.toBe(0);
+        expect(namedFailure.stderr, artifactName).toContain(
+          `Attest failed: ${join(attestOut, artifactName)}. Repair:`,
+        );
+      }
 
       const noInstDir = join(root, "no-inst");
       const noInstRel = createFixtureReleaseDir(noInstDir, "1.2.3", {
