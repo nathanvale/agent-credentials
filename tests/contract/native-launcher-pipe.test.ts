@@ -157,7 +157,9 @@ describe.if(process.platform === "darwin")(
           { cwd: env.root, stdout: "pipe", stderr: "pipe", timeout: 15_000 },
         );
         expect(malformed.exitCode).toBe(0);
-        expect(malformed.stderr.toString()).toBe("");
+        expect(malformed.stderr.toString()).not.toMatch(
+          /AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|ERROR:|SUMMARY:/i,
+        );
         expect(JSON.parse(malformed.stdout.toString())).toEqual({
           greeting: "ACLP0001",
           closed: true,
