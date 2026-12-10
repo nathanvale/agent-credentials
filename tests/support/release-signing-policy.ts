@@ -322,21 +322,19 @@ const allowedSignedSiblingIdentifiers = new Set([
 ]);
 
 function hasForbiddenBuildReleaseFlags(line: string): boolean {
-  return (
-    /\bbuild:release\b/.test(line) &&
-    /--(?:identifier|credentials-bin-path|expect-uid)\b/.test(line)
-  );
+  return /--(?:credentials-bin-path|expect-uid)\b/.test(line);
 }
 
-function hasForbiddenCodesignIdentifier(line: string): boolean {
-  if (!/\bcodesign\b/.test(line)) return false;
-  for (const match of line.matchAll(
-    /--identifier(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/g,
-  )) {
-    const identifier = match[1] ?? match[2] ?? match[3] ?? "";
-    if (!allowedSignedSiblingIdentifiers.has(identifier)) return true;
-  }
-  return false;
+function hasForbiddenIdentifierArgument(line: string): boolean {
+  const occurrences = line.split("--identifier").length - 1;
+  if (occurrences === 0) return false;
+  if (!/^codesign\s/.test(line)) return true;
+  const allowed = [
+    ...line.matchAll(/--identifier(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/g),
+  ].filter((match) =>
+    allowedSignedSiblingIdentifiers.has(match[1] ?? match[2] ?? match[3] ?? ""),
+  );
+  return allowed.length !== occurrences;
 }
 
 function hasForbiddenProbeSigning(signedScript: string): boolean {
@@ -345,7 +343,7 @@ function hasForbiddenProbeSigning(signedScript: string): boolean {
     if (trimmed === "" || trimmed.startsWith("#")) return false;
     return (
       hasForbiddenBuildReleaseFlags(trimmed) ||
-      hasForbiddenCodesignIdentifier(trimmed)
+      hasForbiddenIdentifierArgument(trimmed)
     );
   });
 }

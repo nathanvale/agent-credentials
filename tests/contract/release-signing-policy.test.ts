@@ -206,6 +206,21 @@ describe("release workflow security policy and darwin CI guard", () => {
         '--identifier "com.nathanvale.agent-credentials"',
       ],
       [
+        "no-probe-signing",
+        '--identifier "${SIGNING_IDENTIFIER_PREFIX}.bin" "$SIBLING_TMP/bin-reader"',
+        '--identifier "${SIGNING_IDENTIFIER_PREFIX}.bin" "$SIBLING_TMP/bin-reader"\n          probe_args=(--identifier "${SIGNING_IDENTIFIER_PREFIX}")\n          codesign --force --sign "$SIGN_IDENTITY" "${probe_args[@]}" "$SIBLING_TMP/bin-reader"',
+      ],
+      [
+        "no-probe-signing",
+        'bun run build:release --out-dir "$BUILD_OUT" --sign "$SIGN_IDENTITY"',
+        'release_flags=(--expect-uid 501)\n          bun run build:release --out-dir "$BUILD_OUT" --sign "$SIGN_IDENTITY" "${release_flags[@]}"',
+      ],
+      [
+        "no-probe-signing",
+        '--identifier "${SIGNING_IDENTIFIER_PREFIX}.provisioner"',
+        '--identifier"${SIGNING_IDENTIFIER_PREFIX}.provisioner"',
+      ],
+      [
         "live-sibling-proof",
         join(
           "/",
