@@ -65,7 +65,6 @@ gusr() {
 }
 okc() { [ -e "$1" ] && [ ! -L "$1" ] && [ -n "$(find "$1" -prune -type "$2" -user "$3" ! \( -perm -020 -o -perm -002 \) 2>/dev/null || true)" ]; }
 cst() { okc "$1" "$2" "$3" || fail "Custody failed: $1." "$4"; }
-iok() { for d in / /usr "$UL" "$UL/libexec" "$UL/$LD"; do okc "$d" d 0 || return 1; done; okc "$INST" f 0; }
 vcs() {
   [ "$OSN" = Darwin ] || return 0
   vb="$1"; cid="$SIGNING_IDENTIFIER_PREFIX"; case "$2" in "$CB") cid="$cid.bin";; "$CP") cid="$cid.provisioner";; esac; va="$3"; vn="$4"; vr="$5"
@@ -80,7 +79,7 @@ vcs() {
   printf '%s\n' "$info" | grep -Fqx "Identifier=$cid" || fail "Bad Identifier." "$vr"
   [ -z "$(codesign -d --entitlements - "$vb" 2>/dev/null || true)" ] || fail "Entitlements set." "$vr"
 }
-vp() { for p in "$1:$CR" "$2:$CB" "$3:$CP"; do vcs "${p%%:*}" "${p#*:}" "$4" "$5" "$6"; done; }
+vp() { va="$1"; vn="$2"; vr="$3"; shift 3; for n in "$CR" "$CB" "$CP"; do vcs "$1" "$n" "$va" "$vn" "$vr"; shift; done; }
 vtar() {
   if ! tv="$(tar -tvzf "$1" 2>/dev/null)" || ! tl="$(tar -tzf "$1" 2>/dev/null)"; then fail "Bad tar." "$2"; fi
   vc=0; tc=0; sn=
@@ -112,7 +111,7 @@ ghv() {
   gf="$1"; gv="$2"; gb="$3"; gt="$4"; gr="$5"; ngh
   set -- attestation verify "$gf" --repo "$REPO" --signer-workflow "$WF" --source-ref "refs/tags/v$gv" --deny-self-hosted-runners
   [ -z "$gb" ] || set -- "$@" --bundle "$gb"; [ -z "$gt" ] || set -- "$@" --custom-trusted-root "$gt"
-  q gh "$@" || fail "Attest failed." "$gr"
+  q gh "$@" || fail "Attest failed: $gf." "$gr"
 }
 rdrv() {
   out="$("$1" --version 2>&1)" || fail "$1 --version failed." "$2"
@@ -154,9 +153,8 @@ cstage() {
   act="$(h256 "$OO/$an")"; vsum "$OO/$SM" "$an" "$act" "$rep"
   [ -z "$OS" ] || [ "$act" = "$OS" ] || fail "Digest mismatch." "$rep"
   vtar "$OO/$an" "$rep"; mtd; untar "$OO/$an" "$TD"
-  vp "$TD/$CR" "$TD/$CB" "$TD/$CP" "$OA" "$((1-OL))" "$rep"
-  rn="sh $OO/$HI"; if iok; then rn="$INST"; fi
-  printf 'Verified %s SHA-256: %s\n  sudo %s install --version v%s --sha256 %s --from-dir %s\n' "$an" "$act" "$rn" "$nv" "$act" "$OO"
+  vp "$OA" "$((1-OL))" "$rep" "$TD/$CR" "$TD/$CB" "$TD/$CP"; cp "$TD/$HI" "$OO/$HI"
+  printf 'Verified %s SHA-256: %s\n  sudo sh %s install --version v%s --sha256 %s --from-dir %s\n' "$an" "$act" "$OO/$HI" "$nv" "$act" "$OO"
 }
 cinst() {
   [ -n "$OV" ] && [ -n "$OS" ] && [ -n "$OF" ] || fail "Missing flags." "$U"
@@ -166,11 +164,11 @@ cinst() {
   an="$(arc "$nv")"; rf "$OF/$an" "$rep"; mtd; cp "$OF/$an" "$TD/$an"
   [ "$(h256 "$TD/$an")" = "$OS" ] || fail "TOCTOU mismatch." "$rep"
   vtar "$TD/$an" "$rep"; ex="$TD/ex"; mkdir "$ex"; chmod 0700 "$ex"; untar "$TD/$an" "$ex"
-  vp "$ex/$CR" "$ex/$CB" "$ex/$CP" "$OA" 0 "$rep"
+  vp "$OA" 0 "$rep" "$ex/$CR" "$ex/$CB" "$ex/$CP"
   ld="$rp/$LD"; set -- "$rp" "$rp/bin" "$rp/libexec" "$ld"
   for d do if [ ! -e "$d" ] && [ ! -L "$d" ]; then mkdir -p "$d"; chmod 0755 "$d"; chr "$d"; fi; cst "$d" d "$OU" "$rep"; done
   tb="$rp/bin/$CR"; tl="$ld/$CB"; tp="$ld/$CP"; ti="$ld/$HI"
-  for x in "$tb" "$tl" "$tp" "$ti"; do [ ! -L "$x" ] || fail "Symlink: $x." "$rep"; done
+  for x in "$tb" "$tl" "$tp" "$ti"; do if [ -L "$x" ] || { [ -e "$x" ] && [ ! -f "$x" ]; }; then fail "Not a regular file: $x." "$rep"; fi; done
   cutover "$tb" "$ex/$CR"
   PB="$(bk "$tb" "$rp/bin")"; PL="$(bk "$tl" "$ld")"; PP="$(bk "$tp" "$ld")"; PI="$(bk "$ti" "$ld")"
   NB="$(st "$ex/$CR" "$rp/bin")"; NL="$(st "$ex/$CB" "$ld")"; NP="$(st "$ex/$CP" "$ld")"; NI="$(st "$ex/$HI" "$ld")"
@@ -193,7 +191,7 @@ cchk() {
   ld="$rp/$LD"; b="$rp/bin/$CR"; lb="$ld/$CB"; lp="$ld/$CP"
   for d in "$rp" "$rp/bin" "$rp/libexec" "$ld"; do cst "$d" d "$OU" "$rep"; done
   for f in "$b" "$lb" "$lp" "$ld/$HI"; do cst "$f" f "$OU" "$rep"; done
-  vp "$b" "$lb" "$lp" "$OA" 0 "$rep"; iv="$(rdrv "$b" "$rep")"
+  vp "$OA" 0 "$rep" "$b" "$lb" "$lp"; iv="$(rdrv "$b" "$rep")"
   [ -z "$nr" ] || [ "$iv" = "$nr" ] || fail "$iv != $nr." "$rep"
   [ -z "$nm" ] || vge "$iv" "$nm" || fail "$iv < $nm." "$rep"
   printf 'OK: v%s under %s\n' "$iv" "$rp"

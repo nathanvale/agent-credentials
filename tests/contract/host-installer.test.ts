@@ -491,4 +491,81 @@ describe("host-installer POSIX contract", () => {
       );
     });
   });
+
+  test("stage, install and check verify each artifact at its own path when the temp folder and prefix names hold a colon", () => {
+    withInstallerTemp("ac-74-colon-", (root) => {
+      const colonTemp = join(root, "tmp:dir");
+      mkdirSync(colonTemp);
+      const env = stubCodesignEnv(join(root, "stub-bin"), {
+        TMPDIR: colonTemp,
+      });
+      const uid = currentUidString();
+      const srcDir = join(root, "src");
+      const prefix = join(root, "pre:fix");
+      const release = createFixtureReleaseDir(srcDir, "1.2.3");
+      assertOk(
+        stageOfflineArgs("v1.2.3", srcDir, join(root, "out"), release.sha256),
+        env,
+      );
+      assertOk(
+        testInstallArgs("1.2.3", release.sha256, srcDir, prefix, uid),
+        env,
+      );
+      assertOk(testCheckArgs(prefix, uid), env);
+    });
+  });
+
+  test("stage prints an install command that runs the installer from the verified archive", () => {
+    withInstallerTemp("ac-74-stage-installer-", (root) => {
+      const env = stubCodesignEnv(join(root, "stub-bin"));
+      const srcDir = join(root, "src");
+      const outDir = join(root, "out");
+      const release = createFixtureReleaseDir(srcDir, "1.2.3");
+      writeFileSync(
+        join(srcDir, "host-installer.sh"),
+        "#!/bin/sh\necho stale-standalone-installer\n",
+      );
+      const staged = runHostInstaller(
+        stageOfflineArgs("v1.2.3", srcDir, outDir, release.sha256),
+        { env },
+      );
+      expect(staged.exitCode, staged.stderr).toBe(0);
+      expect(staged.stdout).toContain(
+        `sudo sh ${join(outDir, "host-installer.sh")} install --version v1.2.3 --sha256 ${release.sha256} --from-dir ${outDir}`,
+      );
+      expect(readFileSync(join(outDir, "host-installer.sh"), "utf8")).toBe(
+        "#!/bin/sh\necho host-installer-1.2.3\n",
+      );
+    });
+  });
+
+  test("install refuses every destination that exists and is not a regular file before moving any artifact", () => {
+    withInstallerTemp("ac-74-dest-kind-", (root) => {
+      const env = stubCodesignEnv(join(root, "stub-bin"));
+      const uid = currentUidString();
+      const srcDir = join(root, "src");
+      const release = createFixtureReleaseDir(srcDir, "1.2.3");
+      const destinations: readonly (readonly string[])[] = [
+        ["bin", "credentials"],
+        ["libexec", "agent-credentials", "credentials-bin"],
+        ["libexec", "agent-credentials", "credentials-provisioner"],
+        ["libexec", "agent-credentials", "host-installer.sh"],
+      ];
+      for (const segments of destinations) {
+        const prefix = join(root, `prefix-${segments.join("-")}`);
+        const blocked = join(prefix, ...segments);
+        mkdirSync(blocked, { recursive: true });
+        const res = runHostInstaller(
+          testInstallArgs("1.2.3", release.sha256, srcDir, prefix, uid),
+          { env },
+        );
+        assertRefused(res, blocked, `Not a regular file: ${blocked}.`);
+        expect(readdirSync(blocked), blocked).toEqual([]);
+        const others = destinations.filter((other) => other !== segments);
+        for (const other of others) {
+          expect(existsSync(join(prefix, ...other)), blocked).toBe(false);
+        }
+      }
+    });
+  });
 });

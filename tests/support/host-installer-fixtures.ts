@@ -268,6 +268,21 @@ export function writeStubGh(
   chmodSync(ghPath, 0o755);
 }
 
+export function writeStubGhFailingAttestation(
+  binDir: string,
+  artifactName: string,
+): void {
+  mkdirSync(binDir, { recursive: true });
+  const ghPath = join(binDir, "gh");
+  const script = [
+    "#!/bin/sh",
+    `if [ "\${1:-}" = "attestation" ] && [ "\${3##*/}" = "${artifactName}" ]; then exit 1; fi`,
+    "exit 0",
+  ].join("\n");
+  writeFileSync(ghPath, `${script}\n`, "utf8");
+  chmodSync(ghPath, 0o755);
+}
+
 function writeStubCodesign(binDir: string): void {
   mkdirSync(binDir, { recursive: true });
   const csPath = join(binDir, "codesign");
@@ -276,6 +291,7 @@ function writeStubCodesign(binDir: string): void {
     "set -eu",
     'target=""',
     'for arg in "$@"; do target="$arg"; done',
+    '[ -e "$target" ] || { printf "%s: No such file or directory\\n" "$target" >&2; exit 1; }',
     'case " $* " in',
     '  *" --test-requirement "*)',
     '    if [ "${AC_STUB_CODESIGN_TEAM_FAIL:-0}" = "1" ]; then exit 3; fi',
