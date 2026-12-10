@@ -20,7 +20,7 @@ const keychainPipeTagReady = 0x00;
 const keychainPipeTagMissing = 0x01;
 const keychainPipeTagUnavailable = 0x02;
 
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 type KeychainPipeSecretRead =
   | { readonly kind: "secret"; readonly value: string }

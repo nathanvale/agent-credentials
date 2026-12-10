@@ -92,13 +92,14 @@ async function readKeychainToken(input: {
   readonly platform: NodeJS.Platform;
   readonly readKeychainSecret: ReadKeychainSecret | undefined;
   readonly timeoutMilliseconds: number;
-  readonly cache: Map<string, string | undefined>;
+  readonly cache: Map<string, string>;
 }): Promise<string | undefined> {
   if (input.platform !== "darwin") return undefined;
   if (input.readKeychainSecret === undefined) return undefined;
   const cacheKey = JSON.stringify([input.service, input.account]);
-  if (input.cache.has(cacheKey)) {
-    return input.cache.get(cacheKey);
+  const cached = input.cache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
   }
   const service = readKeychainService(input.service);
   const account = readKeychainAccount(input.account);
@@ -125,7 +126,7 @@ async function readKeychainToken(input: {
       resolved = trimmed;
     }
   }
-  if (input.cache.size < maxCachedKeychainTokens) {
+  if (resolved !== undefined && input.cache.size < maxCachedKeychainTokens) {
     input.cache.set(cacheKey, resolved);
   }
   return resolved;
@@ -137,7 +138,7 @@ async function readToken(input: {
   readonly platform: NodeJS.Platform;
   readonly readKeychainSecret: ReadKeychainSecret | undefined;
   readonly timeoutMilliseconds: number;
-  readonly cache: Map<string, string | undefined>;
+  readonly cache: Map<string, string>;
 }): Promise<string | undefined> {
   switch (input.tokenSource.kind) {
     case "host-secret-file":
@@ -198,7 +199,7 @@ export function buildServiceAccountAdapter(settings: {
   const timing = readOpMilliseconds(settings.helperTimeoutMilliseconds);
   const now = settings.now ?? ((): number => performance.now());
   const platform = settings.platform ?? process.platform;
-  const keychainTokenCache = new Map<string, string | undefined>();
+  const keychainTokenCache = new Map<string, string>();
 
   const runAuthorizedOp = async (
     scopeSettings: SecretScopeSettings,

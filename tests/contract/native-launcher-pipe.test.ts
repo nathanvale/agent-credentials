@@ -372,5 +372,52 @@ console.log(JSON.stringify({ outcome, fdClosed }));
         fdClosed: true,
       });
     });
+
+    test("idle gap longer than CRED_LOOKUP_TIMEOUT_MS between probes does not close the Keychain pipe", () => {
+      const env = requireWs();
+      const idleService = "ac6.native.idle.timeout";
+      const idleAccount = "idle-account";
+      const idleLauncher = join(env.root, "credentials-idle-timeout");
+      compileMacOsLauncher(
+        repoRoot,
+        env.root,
+        env.keychainPath,
+        idleLauncher,
+        env.probeBin,
+        env.uid,
+        ["-DCRED_LOOKUP_TIMEOUT_MS=200LL"],
+      );
+      const provisioned = Bun.spawnSync(
+        [
+          env.provisionerBin,
+          "delete-create",
+          env.keychainPath,
+          idleService,
+          idleAccount,
+          "IDLE_SECRET_VALUE",
+          idleLauncher,
+        ],
+        { cwd: env.root, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(provisioned.exitCode).toBe(0);
+
+      const ran = Bun.spawnSync(
+        [
+          idleLauncher,
+          "check",
+          "pipe-probe-idle",
+          idleService,
+          idleAccount,
+          "350",
+        ],
+        { cwd: env.root, stdout: "pipe", stderr: "pipe", timeout: 15_000 },
+      );
+      expect(ran.exitCode).toBe(0);
+      expect(JSON.parse(ran.stdout.toString())).toEqual({
+        greeting: "ACLP0001",
+        first: { tag: 0, len: 0 },
+        second: { tag: 0, len: 0 },
+      });
+    });
   },
 );

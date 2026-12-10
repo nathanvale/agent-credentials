@@ -56,6 +56,11 @@ describe("Keychain pipe FD 3 client and adapter contracts", () => {
           return encodePipeResponse(0x02, new Uint8Array(0));
         if (req.account === "bad-utf8")
           return encodePipeResponse(0x00, new Uint8Array([0xc0, 0xaf]));
+        if (req.account === "bom-secret")
+          return encodePipeResponse(
+            0x00,
+            new Uint8Array([0xef, 0xbb, 0xbf, 0x41]),
+          );
         return encodePipeResponse(
           0x00,
           Buffer.from(`secret:${req.account}`, "utf8"),
@@ -134,6 +139,14 @@ describe("Keychain pipe FD 3 client and adapter contracts", () => {
         maxBytes: 1_024,
       }),
     ).toEqual({ kind: "unavailable", reason: "keychain-pipe-invalid-utf8" });
+    expect(
+      await pipe.readSecret({
+        service: "svc",
+        account: "bom-secret",
+        timeoutMilliseconds: 2_000,
+        maxBytes: 1_024,
+      }),
+    ).toEqual({ kind: "secret", value: "\uFEFFA" });
     expect(
       await pipe.readSecret({
         service: "svc",
@@ -414,13 +427,19 @@ describe("Keychain pipe FD 3 client and adapter contracts", () => {
           throw new Error("Could not obtain socket fd for negative control.");
         }
         const pipeModule = join(repoRoot, "src/adapters/keychain-pipe.ts");
+        const adapterModule = join(
+          repoRoot,
+          "src/shared/credential-adapter.ts",
+        );
         const childScript = `
 import { fstatSync } from "node:fs";
-import { buildKeychainPipe } from ${JSON.stringify(pipeModule)};
+import { buildKeychainPipe, closeKeychainPipe } from ${JSON.stringify(pipeModule)};
+import { recordKeychainPipeClose } from ${JSON.stringify(adapterModule)};
 const pipe = buildKeychainPipe({ platform: "darwin" });
+recordKeychainPipeClose(() => { pipe.close(); });
 const probe = await pipe.probeSecret({ service: "svc", account: "acct", timeoutMilliseconds: 2000 });
 if (probe.kind !== "ready") process.exit(2);
-if (${String(shouldClose)}) pipe.close();
+if (${String(shouldClose)}) closeKeychainPipe();
 let fdState = "open";
 try { fstatSync(3); } catch (error) {
   fdState = error && typeof error === "object" && "code" in error ? String(error.code) : "error";

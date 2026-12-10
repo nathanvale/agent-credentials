@@ -32,7 +32,9 @@
 #define CRED_EXPECT_UID 0U
 #endif
 
+#ifndef CRED_LOOKUP_TIMEOUT_MS
 #define CRED_LOOKUP_TIMEOUT_MS 15000LL
+#endif
 
 extern char **environ;
 
@@ -56,10 +58,7 @@ static void write_stderr_message(const char *message) {
 }
 
 static bool standard_descriptors_open(void) {
-  for (int fd = 0; fd <= 2; fd += 1) {
-    if (fcntl(fd, F_GETFD) < 0) return false;
-  }
-  return true;
+  return fcntl(0, F_GETFD) >= 0 && fcntl(1, F_GETFD) >= 0 && fcntl(2, F_GETFD) >= 0;
 }
 
 static void reexec_with_empty_environment(char **safe_argv) {
@@ -71,9 +70,8 @@ static void reexec_with_empty_environment(char **safe_argv) {
   }
   char resolved_path[PATH_MAX];
   const char *exec_path = realpath(raw_path, resolved_path);
-  if (exec_path == NULL) exec_path = raw_path;
   char *empty_env[1] = { NULL };
-  execve(exec_path, safe_argv, empty_env);
+  execve(exec_path != NULL ? exec_path : raw_path, safe_argv, empty_env);
   write_stderr_message("credentials: failed to clear launcher environment.\n");
   _exit(3);
 }
@@ -92,9 +90,7 @@ static bool verify_directory_custody(const char *dir_path) {
 static bool verify_target_custody(const char *target_path) {
   if (target_path == NULL || target_path[0] != '/') return false;
   size_t target_len = strlen(target_path);
-  if (target_len < 2U || target_len >= PATH_MAX || !verify_directory_custody("/")) {
-    return false;
-  }
+  if (target_len < 2U || target_len >= PATH_MAX || !verify_directory_custody("/")) return false;
   char prefix[PATH_MAX];
   for (size_t index = 1U; index < target_len; index += 1U) {
     if (target_path[index] == '/') {
@@ -119,17 +115,15 @@ static void forward_signal(int sig) {
 }
 
 static bool install_signal_forwarders(void) {
-  struct sigaction ig;
-  memset(&ig, 0, sizeof(ig));
+  struct sigaction ig = { 0 };
+  struct sigaction sa = { 0 };
   ig.sa_handler = SIG_IGN;
   sigemptyset(&ig.sa_mask);
-  if (sigaction(SIGINT, &ig, NULL) != 0 || sigaction(SIGQUIT, &ig, NULL) != 0) return false;
-  struct sigaction sa;
-  memset(&sa, 0, sizeof(sa));
   sa.sa_handler = forward_signal;
   sigemptyset(&sa.sa_mask);
   sa.sa_flags = SA_RESTART;
-  return sigaction(SIGTERM, &sa, NULL) == 0 && sigaction(SIGHUP, &sa, NULL) == 0;
+  return sigaction(SIGINT, &ig, NULL) == 0 && sigaction(SIGQUIT, &ig, NULL) == 0 &&
+         sigaction(SIGTERM, &sa, NULL) == 0 && sigaction(SIGHUP, &sa, NULL) == 0;
 }
 
 static int64_t monotonic_milliseconds(void) {
@@ -141,10 +135,12 @@ static int64_t monotonic_milliseconds(void) {
 static bool read_exact_timeout(int fd, uint8_t *buffer, size_t length, int64_t deadline_ms) {
   size_t received = 0U;
   while (received < length) {
-    int64_t now_ms = monotonic_milliseconds();
-    if (now_ms >= deadline_ms) return false;
-    int64_t remaining = deadline_ms - now_ms;
-    int timeout_ms = remaining > (int64_t)INT_MAX ? INT_MAX : (int)remaining;
+    int timeout_ms = -1;
+    if (deadline_ms >= 0) {
+      int64_t remaining = deadline_ms - monotonic_milliseconds();
+      if (remaining <= 0) return false;
+      timeout_ms = remaining > (int64_t)INT_MAX ? INT_MAX : (int)remaining;
+    }
     struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
     int ready = poll(&pfd, 1U, timeout_ms);
     if (ready <= 0) {
@@ -305,10 +301,9 @@ static uint8_t lookup_keychain_secret(
 
   OSStatus status = api->copy_matching(query, &result);
   if (status == errSecSuccess && result != NULL && api->get_type_id(result) == api->data_type_id()) {
-    CFDataRef data = (CFDataRef)result;
-    CFIndex data_length = api->data_len(data);
+    CFIndex data_length = api->data_len((CFDataRef)result);
     if (data_length >= 0 && (size_t)data_length <= secret_capacity) {
-      if (data_length > 0) api->data_bytes(data, CFRangeMake(0, data_length), secret_buffer);
+      if (data_length > 0) api->data_bytes((CFDataRef)result, CFRangeMake(0, data_length), secret_buffer);
       *secret_length = (size_t)data_length;
       tag = KEYCHAIN_PIPE_OUTPUT_READ;
     }
@@ -329,29 +324,25 @@ cleanup:
 }
 
 static bool write_pipe_response(int fd, uint8_t tag, const uint8_t *payload, size_t len) {
-  uint8_t header[5];
-  header[0] = tag;
+  uint8_t header[5] = { tag, 0, 0, 0, 0 };
   keychain_pipe_record_limit(header + 1, (uint32_t)len);
-  if (!write_all(fd, header, sizeof(header))) return false;
-  return len == 0U ? true : write_all(fd, payload, len);
+  return write_all(fd, header, sizeof(header)) && (len == 0U || write_all(fd, payload, len));
 }
 
 static void serve_keychain_pipe(int parent_fd, uint32_t request_limit) {
   static uint8_t secret_buffer[KEYCHAIN_PIPE_OUTPUT_LIMIT];
   uint8_t request_payload[KEYCHAIN_PIPE_CALLER_LIMIT];
 
-  if (!write_all(parent_fd, (const uint8_t *)KEYCHAIN_PIPE_CONTRACT, KEYCHAIN_PIPE_CONTRACT_LIMIT) ||
-      request_limit == 0U) {
-    return;
-  }
+  if (request_limit == 0U) return;
 
   KeychainApi api;
   bool api_ready = load_keychain_api(&api);
 
   for (uint32_t served = 0U; served < request_limit; served += 1U) {
-    int64_t deadline_ms = monotonic_milliseconds() + CRED_LOOKUP_TIMEOUT_MS;
     uint8_t header[5];
-    if (!read_exact_timeout(parent_fd, header, sizeof(header), deadline_ms)) break;
+    if (!read_exact_timeout(parent_fd, header, 1U, -1)) break;
+    int64_t deadline_ms = monotonic_milliseconds() + CRED_LOOKUP_TIMEOUT_MS;
+    if (!read_exact_timeout(parent_fd, header + 1, sizeof(header) - 1U, deadline_ms)) break;
     uint8_t op = header[0];
     uint32_t payload_length = keychain_pipe_read_limit(header + 1);
     if ((op != KEYCHAIN_PIPE_OP_READ && op != KEYCHAIN_PIPE_OP_READINESS) ||
@@ -440,7 +431,8 @@ int main(int argc, char **argv) {
     return fail_launch(&mask, NULL, "credentials: failed to open keychain pipe.\n");
   int one = 1;
   if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 ||
-      setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) != 0)
+      setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) != 0 ||
+      !write_all(fds[0], (const uint8_t *)KEYCHAIN_PIPE_CONTRACT, KEYCHAIN_PIPE_CONTRACT_LIMIT))
     return fail_launch(&mask, fds, "credentials: failed to configure keychain pipe.\n");
   pid_t child_pid = -1;
   if (!spawn_release_child(safe_argv, fds[1], &child_pid))
@@ -449,8 +441,7 @@ int main(int argc, char **argv) {
   g_child_pid = (sig_atomic_t)child_pid;
   (void)sigprocmask(SIG_UNBLOCK, &mask, NULL);
 
-  uint32_t request_limit = keychain_pipe_command_limit(argc, (const char *const *)safe_argv);
-  serve_keychain_pipe(fds[0], request_limit);
+  serve_keychain_pipe(fds[0], keychain_pipe_command_limit(argc, (const char *const *)safe_argv));
   (void)close(fds[0]);
 
   int wait_status = 0;

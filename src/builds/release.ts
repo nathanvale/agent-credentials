@@ -324,4 +324,5 @@ if (import.meta.main) {
       keychainPipe: sharedKeychainPipe(),
     });
   });
+  process.exit(typeof process.exitCode === "number" ? process.exitCode : 0);
 }

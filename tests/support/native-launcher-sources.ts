@@ -205,6 +205,24 @@ if (mode === "check" && args[1] === "pipe-probe") {
   process.exit(0);
 }
 
+if (mode === "check" && args[1] === "pipe-probe-idle") {
+  const service = args[2] ?? "";
+  const account = args[3] ?? "";
+  const delayMs = Number(args[4] ?? "350");
+  const greeting = readExact(3, 8)?.toString("utf8") ?? null;
+  writeSync(3, encodeRequest(2, service, account));
+  const first = readExact(3, 5);
+  await new Promise((resolve) => setTimeout(resolve, delayMs));
+  writeSync(3, encodeRequest(2, service, account));
+  const second = readExact(3, 5);
+  console.log(JSON.stringify({
+    greeting,
+    first: first === null ? null : { tag: first.readUInt8(0), len: first.readUInt32BE(1) },
+    second: second === null ? null : { tag: second.readUInt8(0), len: second.readUInt32BE(1) },
+  }));
+  process.exit(0);
+}
+
 console.log(JSON.stringify({
   envCount: Object.keys(process.env).length,
   envKeys: Object.keys(process.env),
