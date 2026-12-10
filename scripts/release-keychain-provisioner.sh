@@ -104,7 +104,11 @@ EOF
       --account item-b \
       --launcher /usr/local/libexec/agent-credentials/sibling-bin-reader \
       --keychain "$SIBLING_KC"
+    set +e
     bin_b_out="$(/usr/local/libexec/agent-credentials/sibling-bin-reader read-value "$SIBLING_KC" ac7.release.sibling.acl item-b unused)"
+    bin_b_rc=$?
+    set -e
+    [ "$bin_b_rc" -eq 0 ] || refuse "sibling-bin-reader read of item-b exited $bin_b_rc, expected 0." "check that credentials-provisioner bound item-b to sibling-bin-reader, then rerun verify."
     [ "$bin_b_out" = "ITEM_B_BIN_SECRET" ] || refuse "sibling-bin-reader read of item-b did not return the provisioned value." "check that credentials-provisioner bound item-b to sibling-bin-reader, then rerun verify."
 
     set +e
