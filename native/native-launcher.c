@@ -345,8 +345,9 @@ static int fail_launch(const sigset_t *mask, const int *fds, const char *msg) {
 
 int main(int argc, char **argv) {
   if (!root_chain_safe_launch()) return 3;
+  int safe_argc = (argc > 0 && argv != NULL) ? argc : 0;
   char *empty_argv[1] = { NULL };
-  char **safe_argv = (argc > 0 && argv != NULL) ? argv : empty_argv;
+  char **safe_argv = (safe_argc > 0) ? argv : empty_argv;
   if (environ != NULL && environ[0] != NULL) root_chain_launch_safe_env(safe_argv, "credentials");
   if (!root_chain_safe_path(CRED_TARGET_BIN, (uid_t)CRED_EXPECT_UID))
     return fail_launch(NULL, NULL, "credentials: target binary failed custody check.\n");
@@ -372,7 +373,7 @@ int main(int argc, char **argv) {
   g_child_pid = (sig_atomic_t)child_pid;
   (void)sigprocmask(SIG_UNBLOCK, &mask, NULL);
 
-  serve_keychain_pipe(fds[0], keychain_pipe_command_limit(argc, (const char *const *)safe_argv));
+  serve_keychain_pipe(fds[0], keychain_pipe_command_limit(safe_argc, (const char *const *)safe_argv));
   (void)close(fds[0]);
 
   int wait_status = 0;

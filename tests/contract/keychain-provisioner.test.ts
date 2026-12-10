@@ -1,18 +1,22 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
-  chmodSync,
-  existsSync,
   mkdirSync,
   readFileSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { openSsfC17Flags, runNativeCheck } from "../../scripts/check-native.ts";
+import { runNativeCheck } from "../../scripts/check-native.ts";
 import { checkSecretZeroization } from "../../scripts/native-source-scan.ts";
-import { keychainProvisionerSource } from "../support/native-launcher-sources.ts";
+import {
+  assertSecretAbsent,
+  createDarwinProvisionerWorkspace,
+  type DarwinProvisionerWorkspace,
+  destroyDarwinProvisionerWorkspace,
+  runProvisionerCommand,
+  stripAsanSymbolizerWarnings,
+} from "../support/keychain-provisioner-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
 
 const repoRoot = join(import.meta.dir, "../..");
@@ -24,34 +28,7 @@ const provisionerSourcePath = join(
 const launcherSourcePath = join(repoRoot, "native", "native-launcher.c");
 const rootChainSourcePath = join(repoRoot, "native", "root-chain.c");
 
-function runCmd(
-  command: readonly string[],
-  cwd: string,
-  stdin?: Uint8Array | string,
-): {
-  readonly exitCode: number;
-  readonly stdout: string;
-  readonly stderr: string;
-} {
-  const ran = Bun.spawnSync([...command], {
-    cwd,
-    env: { ...process.env },
-    ...(stdin === undefined
-      ? {}
-      : { stdin: typeof stdin === "string" ? Buffer.from(stdin) : stdin }),
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: 30_000,
-    killSignal: "SIGKILL",
-  });
-  return {
-    exitCode: ran.exitCode ?? 128,
-    stdout: ran.stdout.toString(),
-    stderr: ran.stderr.toString(),
-  };
-}
-
-describe("keychain provisioner static memset_s gate (cross-platform)", () => {
+describe("keychain provisioner static gates and helpers (cross-platform)", () => {
   test("real native/keychain-provisioner.c and native/native-launcher.c satisfy checkSecretZeroization", () => {
     expect(
       checkSecretZeroization(readFileSync(provisionerSourcePath, "utf8")),
@@ -62,6 +39,37 @@ describe("keychain provisioner static memset_s gate (cross-platform)", () => {
     const repoCheck = runNativeCheck(repoRoot, { skipCompile: true });
     expect(repoCheck.code).toBe(0);
     expect(repoCheck.stderr).toBe("");
+  });
+
+  test("native C sources guard keychain file, unlock status, default keychain pin, and safe_argc", () => {
+    const provSrc = readFileSync(provisionerSourcePath, "utf8");
+    const launcherSrc = readFileSync(launcherSourcePath, "utf8");
+    expect(provSrc).toContain("O_NOFOLLOW");
+    expect(provSrc).toContain("S_ISREG");
+    expect(provSrc).toContain("SecKeychainGetStatus");
+    expect(provSrc).toContain("kSecUnlockStateStatus");
+    expect(provSrc).toContain("SecKeychainCopyDefault");
+    expect(provSrc).toContain("parse_options(safe_argc, safe_argv, &opts)");
+    expect(launcherSrc).toContain(
+      "keychain_pipe_command_limit(safe_argc, (const char *const *)safe_argv)",
+    );
+  });
+
+  test("calibrated leak detector throws on synthetic leak and ASan filter strips only symbolizer warnings", () => {
+    const secret = "SYNTHETIC_SECRET_VALUE_42";
+    expect(() =>
+      assertSecretAbsent(`leaked: ${secret}\n`, secret, "calibrated-leak"),
+    ).toThrow(/Secret leaked in calibrated-leak/);
+    expect(() =>
+      assertSecretAbsent("clean stderr without value", secret, "clean-output"),
+    ).not.toThrow();
+
+    const asanStderr =
+      "==12345==WARN: No external symbolizers found\nWARN: No external symbolizers found\n";
+    expect(stripAsanSymbolizerWarnings(asanStderr)).toBe("");
+    expect(stripAsanSymbolizerWarnings(`${asanStderr}real error line\n`)).toBe(
+      "real error line",
+    );
   });
 
   test("planted-fault class: rejects missing memset_s, missing Annex K macro, and comment/string decoys", () => {
@@ -128,53 +136,6 @@ describe("keychain provisioner static memset_s gate (cross-platform)", () => {
   });
 });
 
-type DarwinProvisionerWorkspace = {
-  readonly root: string;
-  readonly keychainPath: string;
-  readonly provisionerBin: string;
-  readonly asanProvisionerBin: string;
-  readonly rootUidProvisionerBin: string;
-  readonly launcherReaderBin: string;
-  readonly rogueReaderBin: string;
-  readonly uid: number;
-};
-
-function mustCompile(command: readonly string[], cwd: string): void {
-  const res = runCmd(command, cwd);
-  if (res.exitCode !== 0) {
-    throw new Error(
-      `${command[0]} failed (${String(res.exitCode)}): ${res.stderr}`,
-    );
-  }
-}
-
-function compileProvisioner(
-  cwd: string,
-  outfile: string,
-  expectUid: number,
-  extraFlags: readonly string[] = [],
-): void {
-  mustCompile(
-    [
-      "clang",
-      ...openSsfC17Flags,
-      ...extraFlags,
-      "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
-      `-DCRED_EXPECT_UID=${String(expectUid)}U`,
-      rootChainSourcePath,
-      provisionerSourcePath,
-      "-o",
-      outfile,
-    ],
-    cwd,
-  );
-  chmodSync(outfile, 0o755);
-  mustCompile(
-    ["codesign", "--force", "--options", "runtime", "--sign", "-", outfile],
-    cwd,
-  );
-}
-
 describe.if(process.platform === "darwin")(
   "macOS shipped keychain provisioner contract",
   () => {
@@ -186,94 +147,22 @@ describe.if(process.platform === "darwin")(
     }
 
     beforeAll(() => {
-      const root = realpathSync(testFolder("ac-74-"));
-      chmodSync(root, 0o700);
-      const uid = process.getuid ? process.getuid() : 0;
-      const keychainPath = join(root, "isolated.keychain-db");
-      const kcPass = "ac-74-throwaway-pass";
-      mustCompile(
-        ["security", "create-keychain", "-p", kcPass, keychainPath],
-        root,
-      );
-      mustCompile(
-        ["security", "unlock-keychain", "-p", kcPass, keychainPath],
-        root,
-      );
-
-      const provisionerBin = join(root, "credentials-provisioner");
-      compileProvisioner(root, provisionerBin, uid);
-
-      const asanProvisionerBin = join(root, "credentials-provisioner-asan");
-      compileProvisioner(root, asanProvisionerBin, uid, [
-        "-fsanitize=address,undefined",
-        "-fno-omit-frame-pointer",
-      ]);
-
-      const rootUidProvisionerBin = join(
-        root,
-        "credentials-provisioner-root-uid",
-      );
-      compileProvisioner(root, rootUidProvisionerBin, uid === 0 ? 1 : 0);
-
-      const readerSrc = join(root, "reader.c");
-      writeFileSync(readerSrc, keychainProvisionerSource);
-      const launcherReaderBin = join(root, "launcher-reader");
-      const rogueReaderBin = join(root, "rogue-reader");
-      for (const target of [launcherReaderBin, rogueReaderBin]) {
-        mustCompile(
-          [
-            "clang",
-            "-O2",
-            readerSrc,
-            "-framework",
-            "Security",
-            "-framework",
-            "CoreFoundation",
-            "-o",
-            target,
-          ],
-          root,
-        );
-        chmodSync(target, 0o755);
-        mustCompile(
-          [
-            "codesign",
-            "--force",
-            "--options",
-            "runtime",
-            "--sign",
-            "-",
-            target,
-          ],
-          root,
-        );
-      }
-
-      ws = {
-        root,
-        keychainPath,
-        provisionerBin,
-        asanProvisionerBin,
-        rootUidProvisionerBin,
-        launcherReaderBin,
-        rogueReaderBin,
-        uid,
-      };
+      ws = createDarwinProvisionerWorkspace({
+        rootChainSourcePath,
+        provisionerSourcePath,
+      });
     });
 
     afterAll(() => {
-      if (ws === undefined) return;
-      if (existsSync(ws.keychainPath)) {
-        runCmd(["security", "delete-keychain", ws.keychainPath], ws.root);
-      }
-      if (existsSync(ws.root)) {
-        rmSync(ws.root, { recursive: true, force: true });
-      }
+      destroyDarwinProvisionerWorkspace(ws);
     });
 
     test("links only /usr/lib/libSystem.B.dylib (post-scrub dlopen for Security and CoreFoundation)", () => {
       const env = requireWs();
-      const otool = runCmd(["otool", "-L", env.provisionerBin], env.root);
+      const otool = runProvisionerCommand(
+        ["otool", "-L", env.provisionerBin],
+        env.root,
+      );
       expect(otool.exitCode).toBe(0);
       const libs = otool.stdout
         .split("\n")
@@ -285,19 +174,19 @@ describe.if(process.platform === "darwin")(
       expect(libs.join("\n")).not.toMatch(/CoreFoundation|Security/);
     });
 
-    test("replaces hijacked rogue item and rotates multi-line PEM secret byte-for-byte under ASan/UBSan", () => {
+    test("replaces hijacked rogue item and rotates multi-line PEM secret byte-for-byte on release and ASan binaries", () => {
       const env = requireWs();
       const service = "ac74.contract.provisioner";
       const account = "hijack-rotate";
       const readItem = (bin: string, mode: "read" | "read-value") =>
-        runCmd(
+        runProvisionerCommand(
           [bin, mode, env.keychainPath, service, account, "unused"],
           env.root,
         );
-      const runProv = (secret: string) =>
-        runCmd(
+      const runProv = (bin: string, secret: string) =>
+        runProvisionerCommand(
           [
-            env.asanProvisionerBin,
+            bin,
             "--service",
             service,
             "--account",
@@ -311,7 +200,7 @@ describe.if(process.platform === "darwin")(
           secret,
         );
 
-      const plant = runCmd(
+      const plant = runProvisionerCommand(
         [
           env.rogueReaderBin,
           "delete-create",
@@ -330,11 +219,17 @@ describe.if(process.platform === "darwin")(
       });
 
       const firstSecret = "FIRST_LAUNCHER_SECRET_98765";
-      expect(runProv(firstSecret)).toEqual({
+      const releaseRes = runProv(env.provisionerBin, firstSecret);
+      expect(releaseRes).toEqual({
         exitCode: 0,
         stdout: "",
         stderr: "",
       });
+      assertSecretAbsent(
+        `${releaseRes.stdout}${releaseRes.stderr}`,
+        firstSecret,
+        "release-first-secret",
+      );
       const rogueAfter = readItem(env.rogueReaderBin, "read");
       expect(rogueAfter.exitCode).toBe(1);
       expect(rogueAfter.stdout.trim()).toBe("-25293");
@@ -345,18 +240,22 @@ describe.if(process.platform === "darwin")(
 
       const pemSecret =
         "-----BEGIN OPENSSH PRIVATE KEY-----\nLINE1\nLINE2==\n-----END OPENSSH PRIVATE KEY-----\n";
-      expect(runProv(pemSecret)).toEqual({
-        exitCode: 0,
-        stdout: "",
-        stderr: "",
-      });
+      const asanRes = runProv(env.asanProvisionerBin, pemSecret);
+      expect(asanRes.exitCode).toBe(0);
+      expect(asanRes.stdout).toBe("");
+      expect(stripAsanSymbolizerWarnings(asanRes.stderr)).toBe("");
+      assertSecretAbsent(
+        `${asanRes.stdout}${asanRes.stderr}`,
+        pemSecret,
+        "asan-pem-secret",
+      );
       expect(readItem(env.launcherReaderBin, "read-value")).toMatchObject({
         exitCode: 0,
         stdout: `${pemSecret}\n`,
       });
     });
 
-    test("refuses TTY stdin, empty stdin, 65537-byte stdin, bad CLI flags, symlink/wrong-UID launcher, and never leaks secret bytes", () => {
+    test("refuses TTY stdin, empty stdin, 65537-byte stdin, bad CLI flags, symlink/wrong-UID launcher, missing/locked keychain, and never leaks secret bytes", () => {
       const env = requireWs();
       const baseArgs = [
         "--service",
@@ -394,19 +293,21 @@ describe.if(process.platform === "darwin")(
         },
       ];
       for (const item of usageCases) {
-        const res = runCmd(
+        const res = runProvisionerCommand(
           [env.provisionerBin, ...item.args],
           env.root,
           "DO_NOT_LEAK_SECRET",
         );
         expect(res.exitCode, item.label).toBe(2);
         expect(res.stderr, item.label).toContain("Repair:");
-        expect(`${res.stdout}${res.stderr}`, item.label).not.toContain(
+        assertSecretAbsent(
+          `${res.stdout}${res.stderr}`,
           "DO_NOT_LEAK_SECRET",
+          item.label,
         );
       }
 
-      const emptyStdin = runCmd(
+      const emptyStdin = runProvisionerCommand(
         [env.provisionerBin, ...baseArgs],
         env.root,
         "",
@@ -415,35 +316,40 @@ describe.if(process.platform === "darwin")(
       expect(emptyStdin.stderr).toContain("Repair:");
 
       const maxExact = Buffer.alloc(65536, 0x41);
-      const maxOk = runCmd(
+      const maxOk = runProvisionerCommand(
         [env.provisionerBin, ...baseArgs],
         env.root,
         maxExact,
       );
       expect(maxOk.exitCode).toBe(0);
+      expect(maxOk.stderr).toBe("");
+      assertSecretAbsent(`${maxOk.stdout}${maxOk.stderr}`, "AAAAAAAA", "max");
 
       const oversized = Buffer.alloc(65537, 0x42);
-      const oversizedRes = runCmd(
+      const oversizedRes = runProvisionerCommand(
         [env.provisionerBin, ...baseArgs],
         env.root,
         oversized,
       );
       expect(oversizedRes.exitCode).toBe(3);
       expect(oversizedRes.stderr).toContain("Repair:");
-      expect(`${oversizedRes.stdout}${oversizedRes.stderr}`).not.toContain(
+      assertSecretAbsent(
+        `${oversizedRes.stdout}${oversizedRes.stderr}`,
         "BBBBBBBB",
+        "oversized",
       );
 
-      const ttyRes = runCmd(
+      const ttyRes = runProvisionerCommand(
         ["script", "-q", "/dev/null", env.provisionerBin, ...baseArgs],
         env.root,
       );
       expect(ttyRes.exitCode).not.toBe(0);
       expect(`${ttyRes.stdout}${ttyRes.stderr}`).toContain("Repair:");
+      expect(`${ttyRes.stdout}${ttyRes.stderr}`).toMatch(/terminal|TTY/i);
 
       const symlinkLauncher = join(env.root, "symlink-launcher");
       symlinkSync(env.launcherReaderBin, symlinkLauncher);
-      const symlinkRes = runCmd(
+      const symlinkRes = runProvisionerCommand(
         [
           env.provisionerBin,
           "--service",
@@ -459,23 +365,33 @@ describe.if(process.platform === "darwin")(
         "SYMLINK_SECRET_NEVER_LEAK",
       );
       expect(symlinkRes.exitCode).toBe(3);
+      expect(symlinkRes.stderr).toContain(
+        "launcher binary failed root-chain check.",
+      );
       expect(symlinkRes.stderr).toContain("Repair:");
-      expect(`${symlinkRes.stdout}${symlinkRes.stderr}`).not.toContain(
+      assertSecretAbsent(
+        `${symlinkRes.stdout}${symlinkRes.stderr}`,
         "SYMLINK_SECRET_NEVER_LEAK",
+        "symlink-launcher",
       );
 
-      const wrongUidRes = runCmd(
+      const wrongUidRes = runProvisionerCommand(
         [env.rootUidProvisionerBin, ...baseArgs],
         env.root,
         "WRONG_UID_SECRET_NEVER_LEAK",
       );
       expect(wrongUidRes.exitCode).toBe(3);
+      expect(wrongUidRes.stderr).toContain(
+        "launcher binary failed root-chain check.",
+      );
       expect(wrongUidRes.stderr).toContain("Repair:");
-      expect(`${wrongUidRes.stdout}${wrongUidRes.stderr}`).not.toContain(
+      assertSecretAbsent(
+        `${wrongUidRes.stdout}${wrongUidRes.stderr}`,
         "WRONG_UID_SECRET_NEVER_LEAK",
+        "wrong-uid-launcher",
       );
 
-      const badKeychainRes = runCmd(
+      const badKeychainRes = runProvisionerCommand(
         [
           env.provisionerBin,
           "--service",
@@ -491,9 +407,36 @@ describe.if(process.platform === "darwin")(
         "BAD_KC_SECRET_NEVER_LEAK",
       );
       expect(badKeychainRes.exitCode).toBe(3);
+      expect(badKeychainRes.stderr).toContain("regular file");
       expect(badKeychainRes.stderr).toContain("Repair:");
-      expect(`${badKeychainRes.stdout}${badKeychainRes.stderr}`).not.toContain(
+      assertSecretAbsent(
+        `${badKeychainRes.stdout}${badKeychainRes.stderr}`,
         "BAD_KC_SECRET_NEVER_LEAK",
+        "missing-keychain",
+      );
+
+      const lockedKeychainRes = runProvisionerCommand(
+        [
+          env.provisionerBin,
+          "--service",
+          "ac74.contract.nc",
+          "--account",
+          "locked-kc",
+          "--launcher",
+          env.launcherReaderBin,
+          "--keychain",
+          env.lockedKeychainPath,
+        ],
+        env.root,
+        "LOCKED_KC_SECRET_NEVER_LEAK",
+      );
+      expect(lockedKeychainRes.exitCode).toBe(3);
+      expect(lockedKeychainRes.stderr).toContain("locked");
+      expect(lockedKeychainRes.stderr).toContain("Repair:");
+      assertSecretAbsent(
+        `${lockedKeychainRes.stdout}${lockedKeychainRes.stderr}`,
+        "LOCKED_KC_SECRET_NEVER_LEAK",
+        "locked-keychain",
       );
     });
   },

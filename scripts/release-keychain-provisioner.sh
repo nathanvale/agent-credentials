@@ -40,6 +40,8 @@ case "$mode" in
     sudo chown root:wheel /private/etc/agent-credentials
     sudo chmod 0755 /private/etc/agent-credentials
     bun - <<'EOF'
+      import { realpathSync } from "node:fs";
+      const siblingRoot = realpathSync(process.env.SIBLING_TMP ?? "");
       const policy = {
         scopes: {
           "sibling-proof": { adapter: "keychain", service: "ac7.release.sibling.acl" },
@@ -52,19 +54,21 @@ case "$mode" in
             reference: "keychain://ac7.release.sibling.acl/item-a",
             program: "/bin/sh",
             args: ["-c", 'test "$(cat)" = "ITEM_A_DEV_ID_SECRET"'],
-            cwd: process.env.SIBLING_TMP + "/workdir",
+            cwd: `${siblingRoot}/workdir`,
+            delivery: { kind: "stdin" },
+            timeoutMs: 30_000,
           },
         ],
       };
       const anchor = {
         kind: "local-macos",
         policyPath: "/private/etc/agent-credentials/sibling-proof-policy.json",
-        stateRoot: process.env.SIBLING_TMP + "/state",
+        stateRoot: `${siblingRoot}/state`,
       };
-      await Bun.write(process.env.SIBLING_TMP + "/policy.json", JSON.stringify(policy));
-      await Bun.write(process.env.SIBLING_TMP + "/trust-anchor.json", JSON.stringify(anchor));
+      await Bun.write(`${siblingRoot}/policy.json`, JSON.stringify(policy));
+      await Bun.write(`${siblingRoot}/trust-anchor.json`, JSON.stringify(anchor));
 EOF
-    sudo install -o root -g wheel -m 0644 "$SIBLING_TMP/policy.json" /private/etc/agent-credentials/sibling-proof-policy.json
+    sudo install -o root -g "$(id -gn)" -m 0640 "$SIBLING_TMP/policy.json" /private/etc/agent-credentials/sibling-proof-policy.json
     sudo install -o root -g wheel -m 0644 "$SIBLING_TMP/trust-anchor.json" /private/etc/agent-credentials/trust-anchor.json
 
     bun -e '

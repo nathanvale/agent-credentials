@@ -7,11 +7,13 @@
 #include <Security/Security.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #ifndef CRED_DEFAULT_LAUNCHER
@@ -45,6 +47,8 @@ typedef struct {
   void (*release)(CFTypeRef);
   OSStatus (*set_ui)(Boolean);
   OSStatus (*kc_open)(const char *, SecKeychainRef *);
+  OSStatus (*kc_copy_default)(SecKeychainRef *);
+  OSStatus (*kc_get_status)(SecKeychainRef, SecKeychainStatus *);
   OSStatus (*find_generic_pw)(
       CFTypeRef, UInt32, const char *, UInt32, const char *, UInt32 *, void **, SecKeychainItemRef *);
   OSStatus (*item_delete)(SecKeychainItemRef);
@@ -243,6 +247,8 @@ static bool load_provisioner_api(ProvisionerApi *api) {
       LOAD_FN(cf, "CFRelease", release) &&
       LOAD_FN(sec, "SecKeychainSetUserInteractionAllowed", set_ui) &&
       LOAD_FN(sec, "SecKeychainOpen", kc_open) &&
+      LOAD_FN(sec, "SecKeychainCopyDefault", kc_copy_default) &&
+      LOAD_FN(sec, "SecKeychainGetStatus", kc_get_status) &&
       LOAD_FN(sec, "SecKeychainFindGenericPassword", find_generic_pw) &&
       LOAD_FN(sec, "SecKeychainItemDelete", item_delete) &&
       LOAD_FN(sec, "SecTrustedApplicationCreateFromPath", trusted_app_create) &&
@@ -255,6 +261,15 @@ static bool load_provisioner_api(ProvisionerApi *api) {
 
 #undef LOAD_REF
 #undef LOAD_FN
+
+static bool verify_keychain_file(const char *path) {
+  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) return false;
+  struct stat st;
+  bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+  (void)close(fd);
+  return ok;
+}
 
 static int provision_keychain_item(
     const ProvisionerApi *api,
@@ -286,6 +301,22 @@ static int provision_keychain_item(
           "verify --keychain points to an existing unlocked keychain.");
       goto cleanup;
     }
+  } else {
+    if (api->kc_copy_default(&kc) != errSecSuccess || kc == NULL) {
+      (void)fail_runtime(
+          "failed to open default keychain.",
+          "unlock the default login keychain or pass --keychain <path>.");
+      goto cleanup;
+    }
+  }
+
+  SecKeychainStatus kc_status = 0U;
+  if (api->kc_get_status(kc, &kc_status) != errSecSuccess ||
+      (kc_status & (SecKeychainStatus)kSecUnlockStateStatus) == 0U) {
+    (void)fail_runtime(
+        "target keychain is locked or unreadable.",
+        "unlock the target keychain and rerun credentials-provisioner.");
+    goto cleanup;
   }
 
   SecKeychainItemRef existing = NULL;
@@ -361,9 +392,7 @@ static int provision_keychain_item(
   api->dict_set(add_dict, api->k_account, cf_account);
   api->dict_set(add_dict, api->k_value_data, cf_secret_data);
   api->dict_set(add_dict, api->k_attr_access, access);
-  if (kc != NULL) {
-    api->dict_set(add_dict, api->k_use_keychain, kc);
-  }
+  api->dict_set(add_dict, api->k_use_keychain, kc);
 
   if (api->item_add(add_dict, NULL) != errSecSuccess) {
     (void)fail_runtime(
@@ -388,19 +417,26 @@ cleanup:
 int main(int argc, char **argv) {
   static uint8_t secret_buffer[PROVISIONER_SECRET_LIMIT];
   if (!root_chain_safe_launch()) return 3;
+  int safe_argc = (argc > 0 && argv != NULL) ? argc : 0;
   char *empty_argv[1] = { NULL };
-  char **safe_argv = (argc > 0 && argv != NULL) ? argv : empty_argv;
+  char **safe_argv = (safe_argc > 0) ? argv : empty_argv;
   if (environ != NULL && environ[0] != NULL) {
     root_chain_launch_safe_env(safe_argv, "credentials-provisioner");
   }
 
   ProvisionerOptions opts;
-  if (!parse_options(argc, safe_argv, &opts)) return 2;
+  if (!parse_options(safe_argc, safe_argv, &opts)) return 2;
 
   if (!root_chain_safe_path(opts.launcher, (uid_t)CRED_EXPECT_UID)) {
     return fail_runtime(
         "launcher binary failed root-chain check.",
         "install the signed launcher under a root-owned path and pass --launcher.");
+  }
+
+  if (opts.keychain != NULL && !verify_keychain_file(opts.keychain)) {
+    return fail_runtime(
+        "target keychain path does not exist or is not a regular file.",
+        "pass --keychain pointing to an existing regular keychain file.");
   }
 
   size_t secret_length = 0U;
