@@ -1,18 +1,9 @@
-import { join } from "node:path";
 import {
   pinnedAppleTeamId,
   pinnedSigningIdentifierPrefix,
 } from "../../scripts/release-signing.ts";
 
-const installedProvisionerPath = join(
-  "/",
-  "usr",
-  "local",
-  "libexec",
-  "agent-credentials",
-  "credentials-provisioner",
-);
-const installedLauncherPath = join("/", "usr", "local", "bin", "credentials");
+const proofScriptCall = "bash scripts/release-keychain-provisioner.sh";
 
 const miseActionRef = "jdx/mise-action@v5";
 const shaPinnedUsesPattern = /^[^@\s]+@[0-9a-f]{40}$/;
@@ -421,10 +412,9 @@ function checkSignedBuildGuards(
     ],
     [
       "live-sibling-proof",
-      signedScript.includes(installedProvisionerPath) &&
-        signedScript.includes(`${installedLauncherPath} exec`) &&
-        signedScript.includes("-25293") &&
-        signedScript.includes("$SIBLING_KC"),
+      signedScript.includes(`${proofScriptCall} setup\n`) &&
+        signedScript.includes(`${proofScriptCall} provision\n`) &&
+        signedScript.includes(`${proofScriptCall} verify -25293`),
     ],
     [
       "notary-accepted",
