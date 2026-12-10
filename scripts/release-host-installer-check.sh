@@ -31,10 +31,10 @@ failure="$(mkdir "$src" "$out" 2>&1)" || refuse "Could not make the from and out
 failure="$(cp "$DIST_DIR/$archive" "$DIST_DIR/SHA256SUMS.txt" "$src/" 2>&1)" || refuse "Could not copy $archive and SHA256SUMS.txt into the staging folder ($failure)." "$temp_repair"
 failure="$(cp "$installer" "$src/host-installer.sh" 2>&1)" || refuse "Could not copy host-installer.sh into the staging folder ($failure)." "$temp_repair"
 sh "$installer" stage --version "v$RELEASE_VERSION" --from-dir "$src" --out-dir "$out" --skip-attestation --sha256 "$sha"
-case "$1:${GITHUB_ACTIONS:-}" in
-  linux-*:true)
-    if ! { sudo chown 0:0 /usr/local/bin && sudo chmod 0755 /usr/local/bin; }; then
-      refuse "Could not give the runner's /usr/local/bin root custody." "run this check on a GitHub-hosted runner with passwordless sudo, then rerun it."
+case "${RUNNER_ENVIRONMENT:-}" in
+  github-hosted)
+    if ! { sudo -n chown 0:0 /usr/local/bin && sudo -n chmod 0755 /usr/local/bin; }; then
+      refuse "Could not give the GitHub-hosted runner's /usr/local/bin root custody." "give /usr/local/bin owner 0:0 and mode 0755 with passwordless sudo, then rerun this check."
     fi
     ;;
 esac
