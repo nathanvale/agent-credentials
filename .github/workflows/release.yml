@@ -356,7 +356,8 @@ jobs:
                 } else if (f === "SHA256SUMS.txt") {
                   for (const line of fs.readFileSync(src, "utf8").split(/\r?\n/).filter(Boolean)) {
                     const m = /^([0-9a-f]{64})  ([^\s/]+)$/.exec(line);
-                    if (!m || entries.has(m[2])) throw new Error("Invalid or duplicate SHA256SUMS line: " + line + ". Repair: regenerate with bun run release:archive.");
+                    if (!m) throw new Error("Malformed SHA256SUMS.txt line: " + line + ". Repair: regenerate it with bun run release:archive.");
+                    if (entries.has(m[2])) throw new Error("Duplicate checksum entry: " + m[2] + ". Repair: give each build job a distinct platform.");
                     entries.set(m[2], m[1]);
                   }
                 }
@@ -367,8 +368,7 @@ jobs:
             fs.writeFileSync(path.join(stage, "SHA256SUMS.txt"), names.map((n) => `${entries.get(n)}  ${n}`).join("\n") + "\n");
           ' "$ARTIFACTS_DIR" "$STAGE_DIR"
           (cd "$STAGE_DIR" && sha256sum -c SHA256SUMS.txt)
-          cp scripts/host-installer.sh "$STAGE_DIR/host-installer.sh"
-          chmod 0755 "$STAGE_DIR/host-installer.sh"
+          install -m 0755 scripts/host-installer.sh "$STAGE_DIR/host-installer.sh"
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: |
