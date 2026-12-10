@@ -40,7 +40,7 @@ jobs:
           TMPDIR: ${{ runner.temp }}/ac-test-tmp
         run: |
           mkdir -p "$TMPDIR"
-          bun run test tests/contract/native-launcher.test.ts tests/contract/native-launcher-pipe.test.ts tests/contract/keychain-provisioner.test.ts tests/contract/keychain-provisioner-refusal.test.ts tests/contract/release-signing.test.ts tests/contract/release-archive.test.ts tests/contract/credential-policy-host.test.ts tests/contract/keychain-pipe-release.test.ts tests/contract/release-signing-policy.test.ts tests/contract/trust-anchor.test.ts tests/contract/launch-shim-refusal.test.ts tests/contract/host-installer.test.ts tests/contract/host-installer-signing.test.ts
+          bun run test tests/contract/native-launcher.test.ts tests/contract/build-release-output.test.ts tests/contract/native-launcher-pipe.test.ts tests/contract/keychain-provisioner.test.ts tests/contract/keychain-provisioner-refusal.test.ts tests/contract/release-signing.test.ts tests/contract/release-archive.test.ts tests/contract/credential-policy-host.test.ts tests/contract/keychain-pipe-release.test.ts tests/contract/release-signing-policy.test.ts tests/contract/trust-anchor.test.ts tests/contract/launch-shim-refusal.test.ts tests/contract/host-installer.test.ts tests/contract/host-installer-signing.test.ts
       - name: Root-owned release artifact and production Keychain lookup smoke test
         env:
           TEST_KEYCHAIN: ${{ runner.temp }}/ac-ci-release.keychain-db

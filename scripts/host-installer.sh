@@ -5,7 +5,7 @@ SIGNING_IDENTIFIER_PREFIX="com.nathanvale.agent-credentials"
 REPO=nathanvale/agent-credentials
 WF="$REPO/.github/workflows/release.yml"
 CR=credentials; CB=credentials-bin; CP=credentials-provisioner; HI=host-installer.sh; SM=SHA256SUMS.txt
-UL=/usr/local; LD=libexec/agent-credentials; INST="$UL/$LD/$HI"
+UL=/usr/local; LD=libexec/agent-credentials
 U="$HI <stage|install|check> [flags]"
 FH="${AC_HOST_INSTALLER_FAULT_AFTER_LIBEXEC:-0}"
 U0="$(id -u)"; OSN="$(uname -s)"; TD=
@@ -23,7 +23,7 @@ ruid() { case "$OU" in ""|*[!0-9]*) fail "Bad --expect-uid." "pass int.";; esac;
 ngh() { q command -v gh || fail "gh required." "install gh."; }
 mtd() { d="${TMPDIR:-/tmp}"; [ "$U0" -eq 0 ] && d=/tmp; TD="$(mktemp -d "$d/ac.XXXXXX")"; chmod 0700 "$TD"; }
 untar() { tar --no-same-owner --no-same-permissions -xzf "$1" -C "$2"; }
-tstep() { v="${1:-X.Y.Z}"; printf '%s stage --version v%s --out-dir /tmp/ac-stage && sudo %s install --version v%s --sha256 <digest> --from-dir /tmp/ac-stage' "$HI" "$v" "$INST" "$v"; }
+tstep() { v="${1:-X.Y.Z}"; printf '%s stage --version v%s --out-dir /tmp/ac-stage && sudo sh /tmp/ac-stage/%s install --version v%s --sha256 <digest> --from-dir /tmp/ac-stage' "$HI" "$v" "$HI" "$v"; }
 isha() { case "$1" in ""|*[!0-9a-f]*) return 1;; esac; [ "${#1}" -eq 64 ]; }
 ipart() { case "$1" in 0) ;; ""|0*|*[!0-9]*) return 1;; esac; }
 nver() {

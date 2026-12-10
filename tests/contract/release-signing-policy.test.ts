@@ -286,6 +286,7 @@ describe("release workflow security policy and darwin CI guard", () => {
       )
       .map(([name]) => name);
     expect(detectedDarwinFiles).toEqual([
+      "build-release-output.test.ts",
       "credential-policy-host.test.ts",
       "host-installer-signing.test.ts",
       "keychain-pipe-release.test.ts",
