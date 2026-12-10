@@ -14,8 +14,6 @@ import { buildChildEnvironment, type HostSeam } from "../shared/host-seam.ts";
 import {
   type AbsolutePath,
   type Milliseconds,
-  readKeychainAccount,
-  readKeychainService,
   type SecretReference,
 } from "../shared/secret-references.ts";
 import { readTokenSecretFile } from "../shared/token-secret-file.ts";
@@ -100,15 +98,20 @@ async function readKeychainToken(input: {
   if (cached !== undefined) {
     return cached;
   }
-  const service = readKeychainService(input.service);
-  const account = readKeychainAccount(input.account);
-  if (service === undefined || account === undefined) return undefined;
+  if (
+    input.service.length === 0 ||
+    input.service.includes("\0") ||
+    input.account.length === 0 ||
+    input.account.includes("\0")
+  ) {
+    return undefined;
+  }
   const rawToken = await readSecretWithTimeout(
     Promise.resolve().then(
       () =>
         input.readKeychainSecret?.({
-          service,
-          account,
+          service: { value: input.service },
+          account: { value: input.account },
           timeoutMilliseconds: input.timeoutMilliseconds,
           maxBytes: tokenOutputLimitBytes,
         }) ?? Promise.resolve(null),

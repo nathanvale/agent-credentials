@@ -82,8 +82,8 @@ export type OpVerifier = (
 ) => Promise<OpVerifierCheck>;
 
 export type ReadKeychainSecret = (input: {
-  readonly service: KeychainService;
-  readonly account: KeychainAccount;
+  readonly service: { readonly value: string };
+  readonly account: { readonly value: string };
   readonly timeoutMilliseconds?: number;
   readonly maxBytes?: number;
 }) => Promise<string | null>;

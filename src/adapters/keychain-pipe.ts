@@ -234,9 +234,11 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
   const closeFd = seam.closeFd ?? defaultCloseFd;
 
   let state: PipeState = "uninitialized";
+  let closeRequested = false;
   let queue: Promise<void> = Promise.resolve();
 
   const closeAdoptedPipe = (): void => {
+    closeRequested = true;
     if (state !== "adopted") return;
     state = "closed";
     closeFd(fd);
@@ -304,7 +306,8 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
     { readonly ok: true } | { readonly ok: false; readonly reason: string }
   > => {
     if (state === "adopted") return { ok: true };
-    if (state === "closed") {
+    if (state === "closed" || closeRequested) {
+      state = "closed";
       return { ok: false, reason: "keychain-pipe-closed" };
     }
     if (state === "rejected") {
@@ -325,6 +328,11 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
     if (!greeting.ok || !matchesGreeting(greeting.bytes)) {
       state = "rejected";
       return { ok: false, reason: "keychain-pipe-unavailable" };
+    }
+    if (closeRequested) {
+      state = "closed";
+      closeFd(fd);
+      return { ok: false, reason: "keychain-pipe-closed" };
     }
     state = "adopted";
     return { ok: true };
@@ -386,8 +394,15 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
       closeAdoptedPipe();
       return { kind: "unavailable", reason: "keychain-pipe-protocol-error" };
     }
-    if (bodyLength > input.maxBodyBytes) {
+    if (bodyLength > keychainPipeOutputLimit) {
       closeAdoptedPipe();
+      return { kind: "unavailable", reason: "keychain-pipe-oversized" };
+    }
+    if (bodyLength > input.maxBodyBytes) {
+      const drained = await readExact(bodyLength, deadlineMs);
+      if (!drained.ok) {
+        closeAdoptedPipe();
+      }
       return { kind: "unavailable", reason: "keychain-pipe-oversized" };
     }
     if (bodyLength === 0) {

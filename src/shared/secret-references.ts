@@ -428,7 +428,7 @@ export function readKeychainService(raw: unknown): KeychainService | undefined {
   });
 }
 
-export function readKeychainAccount(raw: unknown): KeychainAccount | undefined {
+function readKeychainAccount(raw: unknown): KeychainAccount | undefined {
   if (typeof raw !== "string" || !isValidKeychainPart(raw)) return undefined;
   return Object.freeze({
     [keychainAccountBrand]: "KeychainAccount" as const,

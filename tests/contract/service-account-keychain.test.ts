@@ -9,21 +9,22 @@ import {
   buildKeychainPipe,
   closeKeychainPipe,
 } from "../../src/adapters/keychain-pipe.ts";
-import { buildServiceAccountAdapter } from "../../src/adapters/service-account-adapter.ts";
 import { testBuild } from "../../src/builds/test.ts";
 import {
-  makeFixtureId,
   rootChainHostForPolicy,
   writeOpDouble,
   writePolicyFile,
 } from "../support/credentials-fixtures.ts";
 import {
-  buildFixtureHost,
+  buildFd3ProbeChildScript,
+  buildKeychainDedupeScopes,
   buildKeychainPipeFixtureSeam,
   buildKeychainPipeTestFixtures,
   buildNoSecurityPrograms,
-  buildOkOpResult,
+  createDeferredGate,
   encodePipeResponse,
+  extractSocketFd,
+  readServiceAccountKeychainSecret,
 } from "../support/keychain-pipe-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
 
@@ -70,36 +71,23 @@ describe("Keychain pipe FD 3 client and adapter contracts", () => {
       },
     });
     const pipe = buildKeychainPipe(mock.seam);
+    const read = (account: string, maxBytes = 1_024) =>
+      pipe.readSecret({
+        service: "svc",
+        account,
+        timeoutMilliseconds: 2_000,
+        maxBytes,
+      });
+    const probe = (account: string) =>
+      pipe.probeSecret({ service: "svc", account, timeoutMilliseconds: 2_000 });
     expect(pipe.isAdopted()).toBe(false);
 
     const batchPromise = Promise.all([
-      pipe.readSecret({
-        service: "svc",
-        account: "slow",
-        timeoutMilliseconds: 2_000,
-        maxBytes: 1_024,
-      }),
-      pipe.readSecret({
-        service: "svc",
-        account: "fast",
-        timeoutMilliseconds: 2_000,
-        maxBytes: 1_024,
-      }),
-      pipe.probeSecret({
-        service: "svc",
-        account: "ok",
-        timeoutMilliseconds: 2_000,
-      }),
-      pipe.probeSecret({
-        service: "svc",
-        account: "missing",
-        timeoutMilliseconds: 2_000,
-      }),
-      pipe.probeSecret({
-        service: "svc",
-        account: "acl-denied",
-        timeoutMilliseconds: 2_000,
-      }),
+      read("slow"),
+      read("fast"),
+      probe("ok"),
+      probe("missing"),
+      probe("acl-denied"),
     ]);
     await slowStartedPromise;
     expect(mock.recordedRequests).toHaveLength(1);
@@ -117,47 +105,24 @@ describe("Keychain pipe FD 3 client and adapter contracts", () => {
       reason: "keychain-unavailable",
     });
 
-    expect(
-      await pipe.readSecret({
-        service: "svc",
-        account: "missing",
-        timeoutMilliseconds: 2_000,
-        maxBytes: 1_024,
-      }),
-    ).toEqual({ kind: "missing" });
-    expect(
-      await pipe.readSecret({
-        service: "svc",
-        account: "unavailable",
-        timeoutMilliseconds: 2_000,
-        maxBytes: 1_024,
-      }),
-    ).toEqual({ kind: "unavailable", reason: "keychain-unavailable" });
-    expect(
-      await pipe.readSecret({
-        service: "svc",
-        account: "bad-utf8",
-        timeoutMilliseconds: 2_000,
-        maxBytes: 1_024,
-      }),
-    ).toEqual({ kind: "unavailable", reason: "keychain-pipe-invalid-utf8" });
-    expect(
-      await pipe.readSecret({
-        service: "svc",
-        account: "bom-secret",
-        timeoutMilliseconds: 2_000,
-        maxBytes: 1_024,
-      }),
-    ).toEqual({ kind: "secret", value: "\uFEFFA" });
-    expect(
-      await pipe.readSecret({
-        service: "svc",
-        account: "fast",
-        timeoutMilliseconds: 2_000,
-        maxBytes: 4,
-      }),
-    ).toEqual({ kind: "unavailable", reason: "keychain-pipe-oversized" });
-    expect(mock.closedCount()).toBe(1);
+    expect(await read("missing")).toEqual({ kind: "missing" });
+    expect(await read("unavailable")).toEqual({
+      kind: "unavailable",
+      reason: "keychain-unavailable",
+    });
+    expect(await read("bad-utf8")).toEqual({
+      kind: "unavailable",
+      reason: "keychain-pipe-invalid-utf8",
+    });
+    expect(await read("bom-secret")).toEqual({
+      kind: "secret",
+      value: "\uFEFFA",
+    });
+    expect(await read("fast", 4)).toEqual({
+      kind: "unavailable",
+      reason: "keychain-pipe-oversized",
+    });
+    expect(mock.closedCount()).toBe(0);
     pipe.close();
     expect(mock.closedCount()).toBe(1);
 
@@ -211,92 +176,156 @@ describe("Keychain pipe FD 3 client and adapter contracts", () => {
     expect(pipe.isAdopted()).toBe(false);
   });
 
-  test("service-account macos-keychain never spawns /usr/bin/security and fails closed on non-darwin", async () => {
-    const fx = buildKeychainPipeTestFixtures();
-    const strict = buildNoSecurityPrograms(() =>
-      buildOkOpResult("op-secret\n"),
-    );
-    const tokenScope = {
-      scope: fx.scope,
-      adapter: "service-account" as const,
-      vaultId: fx.vaultId,
-      tokenSource: {
-        kind: "macos-keychain" as const,
+  test("drains in-ceiling oversized bodies without closing the shared pipe and closes on above-ceiling bodies", async () => {
+    const mock = buildKeychainPipeFixtureSeam({
+      onRequest: (req) => {
+        if (req.account === "over-max") {
+          return encodePipeResponse(0x00, Buffer.from("x".repeat(16_385)));
+        }
+        if (req.account === "over-ceiling") {
+          return encodePipeResponse(0x00, Buffer.from("y".repeat(65_537)));
+        }
+        return encodePipeResponse(0x00, Buffer.from("next-scope-secret"));
+      },
+    });
+    const pipe = buildKeychainPipe(mock.seam);
+    const read = (account: string) =>
+      pipe.readSecret({
+        service: "svc",
+        account,
+        timeoutMilliseconds: 2_000,
+        maxBytes: 16_384,
+      });
+    expect(await read("over-max")).toEqual({
+      kind: "unavailable",
+      reason: "keychain-pipe-oversized",
+    });
+    expect(mock.closedCount()).toBe(0);
+    expect(await read("ok")).toEqual({
+      kind: "secret",
+      value: "next-scope-secret",
+    });
+    expect(await read("over-ceiling")).toEqual({
+      kind: "unavailable",
+      reason: "keychain-pipe-oversized",
+    });
+    expect(mock.closedCount()).toBe(1);
+    expect(await read("ok")).toEqual({
+      kind: "unavailable",
+      reason: "keychain-pipe-closed",
+    });
+  });
+
+  test("close during in-flight greeting closes verified launcher FD and refuses adoption without closing unverified FD", async () => {
+    const runInFlightClose = async (options: {
+      readonly greeting?: Buffer;
+      readonly greetingHangs?: boolean;
+      readonly timeoutMilliseconds: number;
+    }) => {
+      const started = createDeferredGate();
+      const gate = createDeferredGate();
+      const mock = buildKeychainPipeFixtureSeam({
+        ...(options.greeting === undefined
+          ? {}
+          : { greeting: options.greeting }),
+        ...(options.greetingHangs === true
+          ? { greetingHangs: true }
+          : { greetingGate: gate.promise }),
+        onGreetingReadStarted: started.release,
+      });
+      const pipe = buildKeychainPipe({
+        ...mock.seam,
+        greetingTimeoutMilliseconds: options.timeoutMilliseconds,
+      });
+      const probePromise = pipe.probeSecret({
         service: "svc",
         account: "acct",
-      },
+        timeoutMilliseconds: options.timeoutMilliseconds,
+      });
+      await started.promise;
+      pipe.close();
+      const closedBeforeGreeting = mock.closedCount();
+      gate.release();
+      return {
+        result: await probePromise,
+        adopted: pipe.isAdopted(),
+        closedBeforeGreeting,
+        closedAfter: mock.closedCount(),
+      };
     };
-    const darwinAdapter = buildServiceAccountAdapter({
-      opPath: fx.opPath,
-      opVerifier: () => Promise.resolve({ ok: true }),
-      userHome: fx.userHome,
-      host: buildFixtureHost("darwin", fx.userHome),
+
+    expect(await runInFlightClose({ timeoutMilliseconds: 2_000 })).toEqual({
+      result: { kind: "unavailable", reason: "keychain-pipe-closed" },
+      adopted: false,
+      closedBeforeGreeting: 0,
+      closedAfter: 1,
+    });
+    expect(
+      await runInFlightClose({
+        greeting: Buffer.from("WRONG001"),
+        timeoutMilliseconds: 2_000,
+      }),
+    ).toEqual({
+      result: { kind: "unavailable", reason: "keychain-pipe-unavailable" },
+      adopted: false,
+      closedBeforeGreeting: 0,
+      closedAfter: 0,
+    });
+    expect(
+      await runInFlightClose({ greetingHangs: true, timeoutMilliseconds: 30 }),
+    ).toEqual({
+      result: { kind: "unavailable", reason: "keychain-pipe-unavailable" },
+      adopted: false,
+      closedBeforeGreeting: 0,
+      closedAfter: 0,
+    });
+  });
+
+  test("service-account macos-keychain never spawns /usr/bin/security and fails closed on non-darwin", async () => {
+    const darwin = await readServiceAccountKeychainSecret({
       platform: "darwin",
       readKeychainSecret: () => Promise.resolve("ops_token_value\n"),
     });
-    expect(
-      (
-        await darwinAdapter.readSecret(
-          fx.opRef.reference,
-          tokenScope,
-          strict.capability,
-        )
-      ).kind,
-    ).toBe("secret");
-    expect(strict.requests).toHaveLength(1);
-    expect(String(strict.requests[0]?.executable)).toBe(fx.opPath.value);
+    expect(darwin.result.kind).toBe("secret");
+    expect(darwin.requests).toHaveLength(1);
+    expect(String(darwin.requests[0]?.executable)).toBe(darwin.opPath.value);
 
     let linuxReaderCalled = false;
-    const linuxAdapter = buildServiceAccountAdapter({
-      opPath: fx.opPath,
-      opVerifier: () => Promise.resolve({ ok: true }),
-      userHome: fx.userHome,
-      host: buildFixtureHost("linux", fx.userHome),
+    const linux = await readServiceAccountKeychainSecret({
       platform: "linux",
       readKeychainSecret: () => {
         linuxReaderCalled = true;
         return Promise.resolve("should-not-be-called");
       },
     });
-    expect(
-      await linuxAdapter.readSecret(
-        fx.opRef.reference,
-        tokenScope,
-        strict.capability,
-      ),
-    ).toEqual({ kind: "unavailable", reason: "token-unavailable" });
+    expect(linux.result).toEqual({
+      kind: "unavailable",
+      reason: "token-unavailable",
+    });
     expect(linuxReaderCalled).toBe(false);
   });
 
+  test("service-account macos-keychain preserves policy-valid service and account names containing slashes", async () => {
+    const seen: Array<{ service: string; account: string }> = [];
+    const { result } = await readServiceAccountKeychainSecret({
+      service: "org/service",
+      account: "team/account",
+      readKeychainSecret: ({ service, account }) => {
+        seen.push({ service: service.value, account: account.value });
+        return Promise.resolve("ops_slash_token\n");
+      },
+    });
+    expect(result.kind).toBe("secret");
+    expect(seen).toEqual([{ service: "org/service", account: "team/account" }]);
+  });
+
   test("service-account macos-keychain enforces exact 16,384-byte UTF-8 boundary including multibyte characters", async () => {
-    const fx = buildKeychainPipeTestFixtures();
-    const runWithToken = async (tokenValue: string) => {
-      const strict = buildNoSecurityPrograms(() =>
-        buildOkOpResult("secret-ok\n"),
-      );
-      const adapter = buildServiceAccountAdapter({
-        opPath: fx.opPath,
-        opVerifier: () => Promise.resolve({ ok: true }),
-        userHome: fx.userHome,
-        host: buildFixtureHost("darwin", fx.userHome),
-        platform: "darwin",
-        readKeychainSecret: () => Promise.resolve(tokenValue),
-      });
-      return await adapter.readSecret(
-        fx.opRef.reference,
-        {
-          scope: fx.scope,
-          adapter: "service-account",
-          vaultId: fx.vaultId,
-          tokenSource: {
-            kind: "macos-keychain",
-            service: "svc",
-            account: "acct",
-          },
-        },
-        strict.capability,
-      );
-    };
+    const runWithToken = async (tokenValue: string) =>
+      (
+        await readServiceAccountKeychainSecret({
+          readKeychainSecret: () => Promise.resolve(tokenValue),
+        })
+      ).result;
 
     const exactAscii = "a".repeat(16_384);
     expect(Buffer.byteLength(exactAscii, "utf8")).toBe(16_384);
@@ -331,21 +360,8 @@ describe("Keychain pipe FD 3 client and adapter contracts", () => {
         secretValue: "unused-secret-value",
         mode: "normal",
       });
-      const scopes: Record<string, unknown> = {};
-      for (let index = 0; index < 20; index += 1) {
-        const char = String.fromCharCode(97 + (index % 20));
-        scopes[`sa-scope-${String(index)}`] = {
-          adapter: "service-account",
-          vaultId: makeFixtureId(char),
-          tokenSource: {
-            kind: "macos-keychain",
-            service: "shared-service-account",
-            account: "shared-account",
-          },
-        };
-      }
       const policyPath = writePolicyFile(join(root, "policy"), "policy.json", {
-        scopes,
+        scopes: buildKeychainDedupeScopes(20),
         rules: [],
       });
       let readCount = 0;
@@ -431,38 +447,18 @@ describe("Keychain pipe FD 3 client and adapter contracts", () => {
         await new Promise<void>((resolve) => {
           client.once("connect", resolve);
         });
-        const handle: unknown = Reflect.get(client, "_handle");
-        const clientFd: unknown =
-          typeof handle === "object" && handle !== null
-            ? Reflect.get(handle, "fd")
-            : undefined;
-        if (typeof clientFd !== "number") {
+        let clientFd: number;
+        try {
+          clientFd = extractSocketFd(client);
+        } catch (error) {
           client.destroy();
-          throw new Error("Could not obtain socket fd for negative control.");
+          throw error;
         }
-        const pipeModule = join(repoRoot, "src/adapters/keychain-pipe.ts");
-        const adapterModule = join(
-          repoRoot,
-          "src/shared/credential-adapter.ts",
+        const child = spawn(
+          process.execPath,
+          ["-e", buildFd3ProbeChildScript(repoRoot, shouldClose)],
+          { stdio: ["ignore", "pipe", "pipe", clientFd] },
         );
-        const childScript = `
-import { fstatSync } from "node:fs";
-import { buildKeychainPipe, closeKeychainPipe } from ${JSON.stringify(pipeModule)};
-import { recordKeychainPipeClose } from ${JSON.stringify(adapterModule)};
-const pipe = buildKeychainPipe({ platform: "darwin" });
-recordKeychainPipeClose(() => { pipe.close(); });
-const probe = await pipe.probeSecret({ service: "svc", account: "acct", timeoutMilliseconds: 2000 });
-if (probe.kind !== "ready") process.exit(2);
-if (${String(shouldClose)}) closeKeychainPipe();
-let fdState = "open";
-try { fstatSync(3); } catch (error) {
-  fdState = error && typeof error === "object" && "code" in error ? String(error.code) : "error";
-}
-console.log(fdState);
-`;
-        const child = spawn(process.execPath, ["-e", childScript], {
-          stdio: ["ignore", "pipe", "pipe", clientFd],
-        });
         client.destroy();
         let stdout = "";
         let stderr = "";
@@ -472,8 +468,9 @@ console.log(fdState);
         child.stderr?.on("data", (chunk: Buffer) => {
           stderr += chunk.toString("utf8");
         });
-        const exitCode = await new Promise<number | null>((resolve) => {
-          child.on("exit", resolve);
+        const exitCode = await new Promise<number | null>((resolve, reject) => {
+          child.once("error", reject);
+          child.once("close", resolve);
         });
         if (exitCode !== 0) {
           throw new Error(
