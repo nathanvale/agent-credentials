@@ -299,7 +299,7 @@ int main(int argc, char **argv) {
   const void *kcs[1] = { kc };
   CFArrayRef search = CFArrayCreate(kCFAllocatorDefault, kcs, 1, &kCFTypeArrayCallBacks);
 
-  if (strcmp(mode, "read") == 0) {
+  if (strcmp(mode, "read") == 0 || strcmp(mode, "read-value") == 0) {
     CFMutableDictionaryRef q = CFDictionaryCreateMutable(kCFAllocatorDefault, 6, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     CFDictionarySetValue(q, kSecClass, kSecClassGenericPassword);
     CFDictionarySetValue(q, kSecAttrService, cf_svc);
@@ -309,7 +309,13 @@ int main(int argc, char **argv) {
     CFDictionarySetValue(q, kSecMatchSearchList, search);
     CFTypeRef res = NULL;
     OSStatus st = SecItemCopyMatching(q, &res);
-    printf("%d\\n", (int)st);
+    if (strcmp(mode, "read-value") == 0 && st == errSecSuccess && res != NULL && CFGetTypeID(res) == CFDataGetTypeID()) {
+      CFDataRef secret_data = (CFDataRef)res;
+      (void)fwrite(CFDataGetBytePtr(secret_data), 1U, (size_t)CFDataGetLength(secret_data), stdout);
+      printf("\\n");
+    } else {
+      printf("%d\\n", (int)st);
+    }
     if (res != NULL) CFRelease(res);
     CFRelease(q);
     CFRelease(search);
