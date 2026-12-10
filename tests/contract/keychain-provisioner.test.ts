@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
+  existsSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -148,6 +149,7 @@ describe.if(process.platform === "darwin")(
 
     beforeAll(() => {
       ws = createDarwinProvisionerWorkspace({
+        root: testFolder("ac-74-"),
         rootChainSourcePath,
         provisionerSourcePath,
       });
@@ -438,6 +440,51 @@ describe.if(process.platform === "darwin")(
         "LOCKED_KC_SECRET_NEVER_LEAK",
         "locked-keychain",
       );
+    });
+  },
+);
+
+describe.if(process.platform === "darwin")(
+  "macOS keychain provisioner workspace cleans up its keychains",
+  () => {
+    test("a failed workspace setup deletes the keychains it created and its folder", () => {
+      const root = testFolder("ac-74-setup-fail-");
+      expect(() =>
+        createDarwinProvisionerWorkspace({
+          root,
+          rootChainSourcePath,
+          provisionerSourcePath: join(root, "missing-provisioner.c"),
+        }),
+      ).toThrow(/clang failed/);
+      const keychainsLeft = [
+        join(root, "isolated.keychain-db"),
+        join(root, "locked.keychain-db"),
+      ].filter((path) => existsSync(path));
+      rmSync(root, { recursive: true, force: true });
+      expect(keychainsLeft).toEqual([]);
+    });
+
+    test("a failed keychain deletion is reported with its path and a Repair after the folder is removed", () => {
+      const root = testFolder("ac-74-teardown-fail-");
+      const notAKeychain = join(root, "folder.keychain-db");
+      mkdirSync(notAKeychain);
+      const unused = join(root, "unused");
+      expect(() =>
+        destroyDarwinProvisionerWorkspace({
+          root,
+          keychainPath: notAKeychain,
+          lockedKeychainPath: join(root, "absent.keychain-db"),
+          provisionerBin: unused,
+          asanProvisionerBin: unused,
+          rootUidProvisionerBin: unused,
+          launcherReaderBin: unused,
+          rogueReaderBin: unused,
+          uid: 0,
+        }),
+      ).toThrow(`security delete-keychain ${notAKeychain} failed`);
+      const rootLeft = existsSync(root);
+      rmSync(root, { recursive: true, force: true });
+      expect(rootLeft).toBe(false);
     });
   },
 );

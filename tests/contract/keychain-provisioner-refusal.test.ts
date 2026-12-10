@@ -9,6 +9,7 @@ import {
   destroyDarwinProvisionerWorkspace,
   runProvisionerCommand,
 } from "../support/keychain-provisioner-fixtures.ts";
+import { testFolder } from "../support/test-folder.ts";
 
 const repoRoot = join(import.meta.dir, "../..");
 const provisionerSourcePath = join(
@@ -80,6 +81,7 @@ describe.if(process.platform === "darwin")(
 
     beforeAll(() => {
       ws = createDarwinProvisionerWorkspace({
+        root: testFolder("ac-74-"),
         rootChainSourcePath,
         provisionerSourcePath,
       });

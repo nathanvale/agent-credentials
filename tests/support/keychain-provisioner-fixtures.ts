@@ -8,7 +8,6 @@ import {
 import { join } from "node:path";
 import { openSsfC17Flags } from "../../scripts/check-native.ts";
 import { keychainProvisionerSource } from "./native-launcher-sources.ts";
-import { testFolder } from "./test-folder.ts";
 
 type ProvisionerScriptFinding = {
   readonly rule: string;
@@ -102,11 +101,52 @@ function compileProvisionerBinary(options: {
   );
 }
 
-export function createDarwinProvisionerWorkspace(options: {
+type DarwinProvisionerWorkspaceOptions = {
+  readonly root: string;
   readonly rootChainSourcePath: string;
   readonly provisionerSourcePath: string;
-}): DarwinProvisionerWorkspace {
-  const root = realpathSync(testFolder("ac-74-"));
+};
+
+function deleteKeychains(
+  keychainPaths: readonly string[],
+  cwd: string,
+): readonly string[] {
+  const failures: string[] = [];
+  for (const keychainPath of keychainPaths) {
+    if (!existsSync(keychainPath)) continue;
+    const deleted = runProvisionerCommand(
+      ["security", "delete-keychain", keychainPath],
+      cwd,
+    );
+    if (deleted.exitCode !== 0) {
+      failures.push(
+        `security delete-keychain ${keychainPath} failed (${String(deleted.exitCode)}): ${deleted.stderr.trim()}. Repair: run security delete-keychain ${keychainPath}, then confirm security list-keychains -d user no longer lists it.`,
+      );
+    }
+  }
+  return failures;
+}
+
+export function createDarwinProvisionerWorkspace(
+  options: DarwinProvisionerWorkspaceOptions,
+): DarwinProvisionerWorkspace {
+  const root = realpathSync(options.root);
+  const createdKeychains: string[] = [];
+  try {
+    return buildDarwinProvisionerWorkspace(root, options, createdKeychains);
+  } catch (error) {
+    const failures = deleteKeychains(createdKeychains, root);
+    rmSync(root, { recursive: true, force: true });
+    if (failures.length === 0) throw error;
+    throw new Error(failures.join("\n"), { cause: error });
+  }
+}
+
+function buildDarwinProvisionerWorkspace(
+  root: string,
+  options: DarwinProvisionerWorkspaceOptions,
+  createdKeychains: string[],
+): DarwinProvisionerWorkspace {
   chmodSync(root, 0o700);
   const uid = process.getuid ? process.getuid() : 0;
   const keychainPath = join(root, "isolated.keychain-db");
@@ -116,6 +156,7 @@ export function createDarwinProvisionerWorkspace(options: {
     ["security", "create-keychain", "-p", kcPass, keychainPath],
     root,
   );
+  createdKeychains.push(keychainPath);
   mustCompileBinary(
     ["security", "unlock-keychain", "-p", kcPass, keychainPath],
     root,
@@ -124,6 +165,7 @@ export function createDarwinProvisionerWorkspace(options: {
     ["security", "create-keychain", "-p", kcPass, lockedKeychainPath],
     root,
   );
+  createdKeychains.push(lockedKeychainPath);
   mustCompileBinary(["security", "lock-keychain", lockedKeychainPath], root);
 
   const provisionerBin = join(root, "credentials-provisioner");
@@ -197,14 +239,12 @@ export function destroyDarwinProvisionerWorkspace(
   ws: DarwinProvisionerWorkspace | undefined,
 ): void {
   if (ws === undefined) return;
-  for (const kc of [ws.keychainPath, ws.lockedKeychainPath]) {
-    if (existsSync(kc)) {
-      runProvisionerCommand(["security", "delete-keychain", kc], ws.root);
-    }
-  }
-  if (existsSync(ws.root)) {
-    rmSync(ws.root, { recursive: true, force: true });
-  }
+  const failures = deleteKeychains(
+    [ws.keychainPath, ws.lockedKeychainPath],
+    ws.root,
+  );
+  rmSync(ws.root, { recursive: true, force: true });
+  if (failures.length > 0) throw new Error(failures.join("\n"));
 }
 
 export function stripAsanSymbolizerWarnings(stderr: string): string {
