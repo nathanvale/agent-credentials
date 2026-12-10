@@ -39,7 +39,11 @@ function changedPaths(...range: readonly string[]): string[] {
 }
 
 function isGatedPath(path: string): boolean {
-  return path === "package.json" || path.startsWith("src/");
+  return (
+    path === "package.json" ||
+    path.startsWith("src/") ||
+    path.startsWith("native/")
+  );
 }
 
 git("cat-file", "-e", `${baseRef}^{commit}`);

@@ -1,0 +1,498 @@
+import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
+import { openSsfC17Flags } from "./check-native.ts";
+
+export type BuildReleaseTarget = "release" | "broker";
+
+export type BuildReleaseErrorCode =
+  | "usage"
+  | "toolchain-unavailable"
+  | "build-failed"
+  | "codesign-failed";
+
+export type BuildReleaseOptions = {
+  readonly outDir: string;
+  readonly target: BuildReleaseTarget;
+  readonly sign: string;
+  readonly identifier?: string;
+  readonly timestamp: boolean;
+  readonly credentialsBinPath: string;
+  readonly expectUid: number;
+  readonly allowNonRootForTests: boolean;
+};
+
+export type BuildReleaseResult =
+  | {
+      readonly ok: true;
+      readonly artifacts: readonly string[];
+    }
+  | {
+      readonly ok: false;
+      readonly code: BuildReleaseErrorCode;
+      readonly message: string;
+    };
+
+const defaultCredentialsBinPath = join(
+  "/",
+  "usr",
+  "local",
+  "libexec",
+  "agent-credentials",
+  "credentials-bin",
+);
+
+const runtimeFlagPattern = /flags=0x[0-9a-f]+\([^)]*\bruntime\b[^)]*\)/i;
+
+const usageLine =
+  "Usage: bun run build:release --out-dir <dir> [--target release|broker] [--sign <identity>] [--identifier <id>] [--no-timestamp] [--credentials-bin-path <abs-path>] [--expect-uid <n>] [--allow-non-root-for-tests]";
+
+function fail(
+  code: BuildReleaseErrorCode,
+  message: string,
+): BuildReleaseResult {
+  return { ok: false, code, message };
+}
+
+function readOptionValue(
+  argv: readonly string[],
+  index: number,
+  flag: string,
+):
+  | { readonly ok: true; readonly value: string }
+  | { readonly ok: false; readonly message: string } {
+  const value = argv[index + 1];
+  if (value === undefined || value.startsWith("--")) {
+    return {
+      ok: false,
+      message: `${flag} requires a value. Repair: ${usageLine}`,
+    };
+  }
+  return { ok: true, value };
+}
+
+function parseExpectUid(raw: string): number | undefined {
+  if (!/^\d+$/.test(raw)) return undefined;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+type MutableArgs = {
+  outDir?: string;
+  target: BuildReleaseTarget;
+  sign: string;
+  identifier?: string;
+  timestampOverride?: boolean;
+  credentialsBinPath: string;
+  expectUid: number;
+  allowNonRootForTests: boolean;
+};
+
+function applyArgFlag(
+  state: MutableArgs,
+  flag: string,
+  value: string,
+): string | undefined {
+  switch (flag) {
+    case "--out-dir": {
+      state.outDir = value;
+      return undefined;
+    }
+    case "--target": {
+      if (value !== "release" && value !== "broker") {
+        return `Invalid --target "${value}". Repair: pass --target release or --target broker.`;
+      }
+      state.target = value;
+      return undefined;
+    }
+    case "--sign": {
+      state.sign = value;
+      return undefined;
+    }
+    case "--identifier": {
+      state.identifier = value;
+      return undefined;
+    }
+    case "--credentials-bin-path": {
+      if (!isAbsolute(value) || value.includes('"') || value.includes("\0")) {
+        return `--credentials-bin-path must be a clean absolute path. Repair: pass an absolute path such as ${defaultCredentialsBinPath}.`;
+      }
+      state.credentialsBinPath = value;
+      return undefined;
+    }
+    case "--expect-uid": {
+      const parsed = parseExpectUid(value);
+      if (parsed === undefined) {
+        return `Invalid --expect-uid "${value}". Repair: pass a non-negative integer UID.`;
+      }
+      state.expectUid = parsed;
+      return undefined;
+    }
+    default: {
+      return `Unknown option "${flag}". Repair: ${usageLine}`;
+    }
+  }
+}
+
+function applyBooleanFlag(state: MutableArgs, flag: string): boolean {
+  if (flag === "--allow-non-root-for-tests") {
+    state.allowNonRootForTests = true;
+    return true;
+  }
+  if (flag === "--no-timestamp") {
+    state.timestampOverride = false;
+    return true;
+  }
+  if (flag === "--timestamp") {
+    state.timestampOverride = true;
+    return true;
+  }
+  return false;
+}
+
+function validateBuildReleaseState(state: MutableArgs): string | undefined {
+  if (state.outDir === undefined || state.outDir.trim() === "") {
+    return `Missing required --out-dir. Repair: ${usageLine}`;
+  }
+  if (state.expectUid !== 0 && !state.allowNonRootForTests) {
+    return `Non-zero --expect-uid (${String(state.expectUid)}) requires --allow-non-root-for-tests. Repair: omit --expect-uid for root-owned release builds or pass --allow-non-root-for-tests for local test builds.`;
+  }
+  if (state.allowNonRootForTests && state.sign !== "-") {
+    return `--allow-non-root-for-tests cannot be combined with non-ad-hoc --sign "${state.sign}". Repair: use --expect-uid 0 for signed release builds or --sign - for local test builds.`;
+  }
+  return undefined;
+}
+
+export function parseBuildReleaseArgs(
+  argv: readonly string[],
+  cwd: string = process.cwd(),
+):
+  | { readonly ok: true; readonly options: BuildReleaseOptions }
+  | { readonly ok: false; readonly code: "usage"; readonly message: string } {
+  const state: MutableArgs = {
+    target: "release",
+    sign: "-",
+    credentialsBinPath: defaultCredentialsBinPath,
+    expectUid: 0,
+    allowNonRootForTests: false,
+  };
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === undefined) continue;
+    if (!token.startsWith("--")) {
+      return {
+        ok: false,
+        code: "usage",
+        message: `Unexpected positional argument "${token}". Repair: ${usageLine}`,
+      };
+    }
+    if (applyBooleanFlag(state, token)) continue;
+    const read = readOptionValue(argv, index, token);
+    if (!read.ok) {
+      return { ok: false, code: "usage", message: read.message };
+    }
+    const error = applyArgFlag(state, token, read.value);
+    if (error !== undefined) {
+      return { ok: false, code: "usage", message: error };
+    }
+    index += 1;
+  }
+  const validationError = validateBuildReleaseState(state);
+  if (validationError !== undefined) {
+    return { ok: false, code: "usage", message: validationError };
+  }
+  return {
+    ok: true,
+    options: {
+      outDir: resolve(cwd, state.outDir ?? ""),
+      target: state.target,
+      sign: state.sign,
+      ...(state.identifier === undefined
+        ? {}
+        : { identifier: state.identifier }),
+      timestamp: state.timestampOverride ?? state.sign !== "-",
+      credentialsBinPath: state.credentialsBinPath,
+      expectUid: state.expectUid,
+      allowNonRootForTests: state.allowNonRootForTests,
+    },
+  };
+}
+
+function cleanupPaths(paths: readonly string[]): void {
+  for (const filePath of paths) {
+    if (existsSync(filePath)) {
+      rmSync(filePath, { force: true });
+    }
+  }
+}
+
+function runTool(
+  command: readonly string[],
+  cwd: string,
+  timeoutMs = 60_000,
+): {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+} {
+  const ran = Bun.spawnSync([...command], {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: timeoutMs,
+    killSignal: "SIGKILL",
+  });
+  return {
+    exitCode: ran.exitedDueToTimeout ? 124 : ran.exitCode,
+    stdout: ran.stdout.toString(),
+    stderr: ran.stderr.toString(),
+  };
+}
+
+function buildCodesignArgs(
+  codesignPath: string,
+  binaryPath: string,
+  options: BuildReleaseOptions,
+): string[] {
+  const signArgs = [
+    codesignPath,
+    "--force",
+    "--options",
+    "runtime",
+    "--sign",
+    options.sign,
+  ];
+  if (options.timestamp) {
+    signArgs.push("--timestamp");
+  }
+  if (options.identifier !== undefined) {
+    signArgs.push("--identifier", options.identifier);
+  }
+  signArgs.push(binaryPath);
+  return signArgs;
+}
+
+function signAndVerifyBinary(
+  codesignPath: string,
+  binaryPath: string,
+  options: BuildReleaseOptions,
+  repoRoot: string,
+): BuildReleaseResult | undefined {
+  const signed = runTool(
+    buildCodesignArgs(codesignPath, binaryPath, options),
+    repoRoot,
+  );
+  if (signed.exitCode !== 0) {
+    return fail(
+      "codesign-failed",
+      `codesign failed for ${binaryPath}: ${signed.stderr.trim()}. Repair: verify signing identity "${options.sign}" and rerun bun run build:release.`,
+    );
+  }
+  const verified = runTool(
+    [codesignPath, "--verify", "--deep", "--strict", binaryPath],
+    repoRoot,
+  );
+  if (verified.exitCode !== 0) {
+    return fail(
+      "codesign-failed",
+      `codesign --verify failed for ${binaryPath}: ${verified.stderr.trim()}. Repair: rebuild and re-sign with bun run build:release.`,
+    );
+  }
+  const details = runTool([codesignPath, "-dv", binaryPath], repoRoot);
+  const detailsOutput = `${details.stdout}\n${details.stderr}`;
+  if (details.exitCode !== 0 || !runtimeFlagPattern.test(detailsOutput)) {
+    return fail(
+      "codesign-failed",
+      `${binaryPath} is missing the hardened runtime flag. Repair: sign with --options runtime using bun run build:release.`,
+    );
+  }
+  const entitlements = runTool(
+    [codesignPath, "-d", "--entitlements", "-", binaryPath],
+    repoRoot,
+  );
+  if (entitlements.exitCode !== 0) {
+    return fail(
+      "codesign-failed",
+      `codesign -d --entitlements failed for ${binaryPath}: ${entitlements.stderr.trim()}. Repair: rebuild and re-sign with bun run build:release.`,
+    );
+  }
+  if (entitlements.stdout.trim() !== "") {
+    return fail(
+      "codesign-failed",
+      `${binaryPath} carries non-empty entitlements. Repair: sign with zero entitlements using bun run build:release.`,
+    );
+  }
+  return undefined;
+}
+
+function formatBuildError(error: unknown): string {
+  if (error instanceof AggregateError) {
+    const messages = error.errors.map((entry) =>
+      entry instanceof Error ? entry.message : String(entry),
+    );
+    return messages.length > 0 ? messages.join("; ") : error.message;
+  }
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
+function setExecutableMode(filePath: string): BuildReleaseResult | undefined {
+  try {
+    chmodSync(filePath, 0o755);
+    return undefined;
+  } catch (error) {
+    return fail(
+      "build-failed",
+      `chmod failed for ${filePath}: ${formatBuildError(error)}. Repair: verify permissions on ${filePath} and rerun bun run build:release.`,
+    );
+  }
+}
+
+async function compileBunBinary(
+  entrypoint: string,
+  outfile: string,
+): Promise<BuildReleaseResult | undefined> {
+  let built: Awaited<ReturnType<typeof Bun.build>>;
+  try {
+    built = await Bun.build({
+      entrypoints: [entrypoint],
+      compile: {
+        outfile,
+        autoloadDotenv: false,
+        autoloadBunfig: false,
+        autoloadTsconfig: false,
+        autoloadPackageJson: false,
+      },
+    });
+  } catch (error) {
+    return fail(
+      "build-failed",
+      `Bun.build failed for ${entrypoint}: ${formatBuildError(error)}. Repair: fix the build error and rerun bun run build:release.`,
+    );
+  }
+  if (!built.success) {
+    const logs = built.logs.map((entry) => entry.message).join("; ");
+    return fail(
+      "build-failed",
+      `Bun.build failed for ${entrypoint}: ${logs}. Repair: fix the build error and rerun bun run build:release.`,
+    );
+  }
+  return setExecutableMode(outfile);
+}
+
+function buildMacOsLauncher(
+  repoRoot: string,
+  options: BuildReleaseOptions,
+  launcherOutfile: string,
+  clangPath: string,
+): BuildReleaseResult | undefined {
+  const frameSource = join(repoRoot, "native", "keychain-pipe-frame.c");
+  const launcherSource = join(repoRoot, "native", "native-launcher.c");
+  const compiled = runTool(
+    [
+      clangPath,
+      ...openSsfC17Flags,
+      "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
+      `-DCRED_TARGET_BIN="${options.credentialsBinPath}"`,
+      `-DCRED_EXPECT_UID=${String(options.expectUid)}U`,
+      frameSource,
+      launcherSource,
+      "-o",
+      launcherOutfile,
+    ],
+    repoRoot,
+  );
+  if (compiled.exitCode !== 0) {
+    return fail(
+      "build-failed",
+      `clang failed building native launcher: ${compiled.stderr.trim()}. Repair: fix the C build error and rerun bun run build:release.`,
+    );
+  }
+  return setExecutableMode(launcherOutfile);
+}
+
+export async function runBuildRelease(
+  argv: readonly string[],
+  repoRoot: string = join(import.meta.dir, ".."),
+  platform: NodeJS.Platform = process.platform,
+): Promise<BuildReleaseResult> {
+  const parsed = parseBuildReleaseArgs(argv);
+  if (!parsed.ok) return parsed;
+  const { options } = parsed;
+  if (options.target === "broker" && platform === "darwin") {
+    return fail(
+      "usage",
+      "Target broker is Linux-only. Repair: pass --target release on macOS.",
+    );
+  }
+  const created: string[] = [];
+  try {
+    mkdirSync(options.outDir, { recursive: true });
+  } catch (error) {
+    cleanupPaths(created);
+    return fail(
+      "build-failed",
+      `mkdir failed for ${options.outDir}: ${formatBuildError(error)}. Repair: pass a writable folder to --out-dir and rerun bun run build:release.`,
+    );
+  }
+  const entrypoint = join(
+    repoRoot,
+    "src",
+    "builds",
+    options.target === "broker" ? "broker.ts" : "release.ts",
+  );
+  const compiledOutfile = join(
+    options.outDir,
+    options.target === "broker" ? "credentials-broker" : "credentials-bin",
+  );
+  created.push(compiledOutfile);
+  const bunFailure = await compileBunBinary(entrypoint, compiledOutfile);
+  if (bunFailure !== undefined) {
+    cleanupPaths(created);
+    return bunFailure;
+  }
+  if (platform !== "darwin") {
+    return { ok: true, artifacts: created };
+  }
+  const clangPath = Bun.which("clang");
+  const codesignPath = Bun.which("codesign");
+  if (clangPath === null || codesignPath === null) {
+    cleanupPaths(created);
+    return fail(
+      "toolchain-unavailable",
+      "macOS release builds require clang and codesign. Repair: install Xcode Command Line Tools with xcode-select --install, then rerun bun run build:release.",
+    );
+  }
+  const launcherOutfile = join(options.outDir, "credentials");
+  created.push(launcherOutfile);
+  const launcherFailure = buildMacOsLauncher(
+    repoRoot,
+    options,
+    launcherOutfile,
+    clangPath,
+  );
+  if (launcherFailure !== undefined) {
+    cleanupPaths(created);
+    return launcherFailure;
+  }
+  for (const artifact of [compiledOutfile, launcherOutfile]) {
+    const signFailure = signAndVerifyBinary(
+      codesignPath,
+      artifact,
+      options,
+      repoRoot,
+    );
+    if (signFailure !== undefined) {
+      cleanupPaths(created);
+      return signFailure;
+    }
+  }
+  return { ok: true, artifacts: created };
+}
+
+if (import.meta.main) {
+  const result = await runBuildRelease(process.argv.slice(2));
+  if (!result.ok) {
+    process.stderr.write(`build:release [${result.code}]: ${result.message}\n`);
+    process.exitCode = result.code === "usage" ? 2 : 1;
+  }
+}

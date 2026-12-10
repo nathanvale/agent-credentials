@@ -160,8 +160,21 @@ The compiled `credentials` binary with neutral fixture roots that registers the 
 _Avoid_: dev build, debug build, fixture build
 
 **Launch shim**:
-The platform environment-resetting script that invokes a compiled `credentials` binary with an empty environment; on macOS it acts as a security boundary, while on Linux it provides environment hygiene alongside **Broker user** privilege separation; see also **Release build** and **Broker user**.
+The platform environment-resetting entry point that invokes a compiled `credentials` binary with an empty environment: on macOS its compiled kind is the **Native launcher**, while on Linux a shell script provides environment hygiene alongside **Broker user** privilege separation; see also **Native launcher**, **Release build**, and **Broker user**.
 _Avoid_: wrapper script (for the launch shim), Linux launch shim
+
+**Native launcher**:
+A compiled macOS kind of **Launch shim** signed with **Hardened runtime** that verifies the **Root chain**, starts the **Release build** with an empty environment, and serves Keychain lookups over the **Keychain pipe**.
+Here Native launcher means the macOS compiled entry executable, not the Linux shell **Launch shim**.
+_Avoid_: C launcher, wrapper binary, macos-launcher
+
+**Keychain pipe**:
+The private anonymous channel between the **Native launcher** and a **Release build** used to read or probe macOS Keychain items without granting the **Release build** Keychain access. See also **Keychain adapter** and **Service-account token**.
+_Avoid_: FD 3 channel, keychain socket, secret pipe
+
+**Hardened runtime**:
+The macOS code-signing protection that strips dynamic-linker injection and blocks unauthorized process attachment on the **Native launcher** and **Release build**. See also **Codesign verifier**.
+_Avoid_: hardened mode, runtime flag
 
 **Credential execution**:
 Running one approved program via the **Exec command** with a secret from an **Access rule** inside a kernel state transaction.

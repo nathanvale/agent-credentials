@@ -319,12 +319,12 @@ describe("release build isolation and compiled binary guards", () => {
     }
   });
 
-  test("buildLaunchShim produces #!/bin/zsh -f with /usr/bin/env -i", () => {
+  test("buildLaunchShim produces #!/usr/bin/dash with /usr/bin/env -i", () => {
     const binaryPath = readAbsolutePath(join("/", "bin", "credentials-bin"));
     expect(binaryPath).toBeDefined();
     if (binaryPath === undefined) return;
     const shim = buildLaunchShim(binaryPath);
-    expect(shim.startsWith("#!/bin/zsh -f\n")).toBe(true);
+    expect(shim.startsWith("#!/usr/bin/dash\n")).toBe(true);
     expect(shim).toContain("env -i");
     expect(shim).toContain(binaryPath.value);
   });
@@ -389,10 +389,10 @@ describe("release build isolation and compiled binary guards", () => {
     }
   });
 
-  test.skipIf(process.platform !== "darwin")(
-    "macOS: launch shim executed via /bin/zsh -f runs compiled test binary cleanly with planted PATH, HOME, SHELLOPTS, and PS4",
+  test.skipIf(!existsSync(join("/", "usr", "bin", "dash")))(
+    "Linux: launch shim executed via /usr/bin/dash runs compiled test binary cleanly with planted PATH, HOME, SHELLOPTS, and PS4",
     () => {
-      const root = testFolder("ac3-shim-macos-");
+      const root = testFolder("ac3-shim-linux-");
       try {
         const binaryPath = join(root, "credentials-test");
         const compile = Bun.spawnSync(
@@ -415,7 +415,7 @@ describe("release build isolation and compiled binary guards", () => {
         if (absoluteBinary === undefined) return;
 
         const shimPath = join(root, "credentials");
-        writeFileSync(shimPath, buildLaunchShim(absoluteBinary), {
+        writeFileSync(shimPath, buildLaunchShim(absoluteBinary, "linux"), {
           mode: 0o700,
         });
         chmodSync(shimPath, 0o700);
@@ -429,18 +429,18 @@ describe("release build isolation and compiled binary guards", () => {
           SHELLOPTS: "xtrace",
           PS4: `$(${touchPath} '${markerFile}')`,
         };
-        const zshPath = join("/", "bin", "zsh");
+        const dashPath = join("/", "usr", "bin", "dash");
 
-        const viaZsh = Bun.spawnSync([zshPath, "-f", shimPath, "--help"], {
+        const viaDash = Bun.spawnSync([dashPath, shimPath, "--help"], {
           cwd: root,
           env: plantedEnv,
           stdout: "pipe",
           stderr: "pipe",
           timeout: 15_000,
         });
-        expect(viaZsh.exitCode).toBe(0);
-        expect(viaZsh.stdout.toString()).toContain("exec");
-        expect(viaZsh.stdout.toString()).toContain("pending");
+        expect(viaDash.exitCode).toBe(0);
+        expect(viaDash.stdout.toString()).toContain("exec");
+        expect(viaDash.stdout.toString()).toContain("pending");
         expect(existsSync(markerFile)).toBe(false);
 
         const directShim = Bun.spawnSync([shimPath, "--help"], {

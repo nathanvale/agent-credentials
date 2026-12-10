@@ -1,0 +1,143 @@
+name: Native launcher macOS check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  native-launcher-macos:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: mise-install
+        uses: jdx/mise-action@v5
+        with:
+          version: "2026.11.13"
+          cache: false
+      - name: Report macOS mise lock mismatch (D15)
+        if: failure() && steps.mise-install.outcome == 'failure'
+        run: |
+          echo "D15: mise install --locked failed on macOS runner (Renovate did not refresh the lock). Repair: mise lock bun --platform linux-x64,linux-arm64,macos-arm64" >&2
+          exit 1
+      - run: bun install --frozen-lockfile
+      - name: Run polyglot native C gate
+        run: bun run check:native
+      - name: Run native launcher contract tests
+        env:
+          TMPDIR: ${{ runner.temp }}/ac-test-tmp
+        run: |
+          mkdir -p "$TMPDIR"
+          bun run test tests/contract/native-launcher.test.ts tests/contract/native-launcher-pipe.test.ts
+      - name: Root-owned release artifact and production Keychain lookup smoke test
+        env:
+          TEST_KEYCHAIN: ${{ runner.temp }}/ac-ci-release.keychain-db
+          ORIG_SEARCH_LIST: ${{ runner.temp }}/ac-ci-orig-search-list.txt
+          BUILD_OUT: ${{ runner.temp }}/ac-ci-release-out
+          PROBE_TMP: ${{ runner.temp }}/ac-ci-probe
+        run: |
+          set -euo pipefail
+          security list-keychains -d user | sed 's/^[[:space:]]*"//;s/"[[:space:]]*$//' > "$ORIG_SEARCH_LIST"
+          security create-keychain -p "ci-throwaway-pass" "$TEST_KEYCHAIN"
+          security unlock-keychain -p "ci-throwaway-pass" "$TEST_KEYCHAIN"
+          bun run build:release \
+            --out-dir "$BUILD_OUT" \
+            --credentials-bin-path /usr/local/libexec/agent-credentials/credentials-bin \
+            --expect-uid 0
+          sudo mkdir -p /usr/local/bin /usr/local/libexec/agent-credentials
+          sudo chown root:wheel /usr/local/bin /usr/local/libexec /usr/local/libexec/agent-credentials
+          sudo chmod 0755 /usr/local/bin /usr/local/libexec /usr/local/libexec/agent-credentials
+          sudo install -o root -g wheel -m 0755 "$BUILD_OUT/credentials-bin" /usr/local/libexec/agent-credentials/credentials-bin
+          sudo install -o root -g wheel -m 0755 "$BUILD_OUT/credentials" /usr/local/bin/credentials
+          BUN_BE_BUN=1 /usr/local/bin/credentials --help | grep -q "exec"
+          for bin in /usr/local/bin/credentials /usr/local/libexec/agent-credentials/credentials-bin; do
+            codesign -dv "$bin" 2>&1 | grep -E "flags=0x[0-9a-f]+\([^)]*\bruntime\b[^)]*\)"
+            entitlements="$(codesign -d --entitlements - "$bin" 2>/dev/null)"
+            test -z "$entitlements"
+          done
+
+          mkdir -p "$PROBE_TMP"
+          bun -e '
+            import { writeFileSync } from "node:fs";
+            import { childProbeSource, keychainProvisionerSource } from "./tests/support/native-launcher-sources.ts";
+            writeFileSync(process.env.PROBE_TMP + "/probe.ts", childProbeSource);
+            writeFileSync(process.env.PROBE_TMP + "/provisioner.c", keychainProvisionerSource);
+          '
+          bun build --compile "$PROBE_TMP/probe.ts" --outfile "$PROBE_TMP/credentials-probe-bin"
+          codesign --force --options runtime --sign - "$PROBE_TMP/credentials-probe-bin"
+          sudo install -o root -g wheel -m 0755 "$PROBE_TMP/credentials-probe-bin" /usr/local/libexec/agent-credentials/credentials-probe-bin
+          clang -std=c17 -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wformat=2 -Wstrict-prototypes -fno-common -fstack-protector-strong \
+            -Wl,-sectcreate,__RESTRICT,__restrict,/dev/null \
+            -DCRED_TARGET_BIN='"/usr/local/libexec/agent-credentials/credentials-probe-bin"' \
+            -DCRED_EXPECT_UID=0U \
+            native/keychain-pipe-frame.c native/native-launcher.c \
+            -o "$PROBE_TMP/credentials-probe"
+          codesign --force --options runtime --sign - "$PROBE_TMP/credentials-probe"
+          sudo install -o root -g wheel -m 0755 "$PROBE_TMP/credentials-probe" /usr/local/bin/credentials-probe
+          clang -O2 "$PROBE_TMP/provisioner.c" -framework Security -framework CoreFoundation -o "$PROBE_TMP/provisioner"
+          clang -O2 "$PROBE_TMP/provisioner.c" -framework Security -framework CoreFoundation -o "$PROBE_TMP/rogue-reader"
+          codesign --force --options runtime --sign - "$PROBE_TMP/provisioner"
+          codesign --force --options runtime --sign - "$PROBE_TMP/rogue-reader"
+
+          existing_kcs=()
+          while IFS= read -r kc; do
+            if [ -n "$kc" ]; then
+              existing_kcs+=("$kc")
+            fi
+          done < "$ORIG_SEARCH_LIST"
+          security list-keychains -d user -s "$TEST_KEYCHAIN" "${existing_kcs[@]}"
+
+          "$PROBE_TMP/provisioner" delete-create "$TEST_KEYCHAIN" ac6.ci.prod secret-account "CI_PROD_SECRET_VALUE" /usr/local/bin/credentials-probe
+          probe_json="$(BUN_BE_BUN=1 /usr/local/bin/credentials-probe exec pipe-read ac6.ci.prod secret-account)"
+          bun -e '
+            const parsed = JSON.parse(process.argv[1]);
+            if (parsed.greeting !== "ACLP0001" || parsed.tag !== 0 || parsed.body !== "CI_PROD_SECRET_VALUE" || parsed.envCount !== 0 || parsed.secondClosed !== true) {
+              console.error("Unexpected probe output:", parsed);
+              process.exit(1);
+            }
+          ' "$probe_json"
+          set +e
+          rogue_out="$("$PROBE_TMP/rogue-reader" read "$TEST_KEYCHAIN" ac6.ci.prod secret-account unused)"
+          rogue_rc=$?
+          set -e
+          test "$rogue_rc" -eq 1
+          test "$rogue_out" = "-25293"
+      - name: Clean up runner keychain and installed test artifacts
+        if: always()
+        env:
+          TEST_KEYCHAIN: ${{ runner.temp }}/ac-ci-release.keychain-db
+          ORIG_SEARCH_LIST: ${{ runner.temp }}/ac-ci-orig-search-list.txt
+          TEST_TMPDIR: ${{ runner.temp }}/ac-test-tmp
+        run: |
+          rm -rf "$TEST_TMPDIR" || true
+          if [ -f "$ORIG_SEARCH_LIST" ]; then
+            orig_kcs=()
+            while IFS= read -r kc; do
+              if [ -n "$kc" ]; then
+                orig_kcs+=("$kc")
+              fi
+            done < "$ORIG_SEARCH_LIST"
+            if [ "${#orig_kcs[@]}" -gt 0 ]; then
+              security list-keychains -d user -s "${orig_kcs[@]}" || true
+            fi
+          fi
+          if [ -f "$TEST_KEYCHAIN" ]; then
+            security delete-keychain "$TEST_KEYCHAIN" || true
+          fi
+          sudo rm -f \
+            /usr/local/bin/credentials \
+            /usr/local/libexec/agent-credentials/credentials-bin \
+            /usr/local/bin/credentials-probe \
+            /usr/local/libexec/agent-credentials/credentials-probe-bin || true

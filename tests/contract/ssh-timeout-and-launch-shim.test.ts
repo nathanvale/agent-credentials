@@ -37,10 +37,7 @@ const mvPath = join("/", "bin", "mv");
 const standInPidFileName = "stand-in.pid";
 const emptyEnvironmentRefusal =
   "requires an empty environment from the launch shim";
-const shimShellPath =
-  process.platform === "darwin"
-    ? join("/", "bin", "zsh")
-    : join("/", "usr", "bin", "dash");
+const shimShellPath = join("/", "usr", "bin", "dash");
 const cleanupDirs: string[] = [];
 const cleanupPids: number[] = [];
 
@@ -157,14 +154,11 @@ function compileShimmedBinary(
   });
   expect(compiled.exitCode).toBe(0);
   const shimPath = join(rootDir, shimName);
-  writeFileSync(
-    shimPath,
-    buildLaunchShim(
-      requireAbsolutePath(binaryPath, "binaryPath"),
-      process.platform === "darwin" ? "darwin" : "linux",
-    ),
-    { mode: 0o700 },
+  const shimContent = buildLaunchShim(
+    requireAbsolutePath(binaryPath, "binaryPath"),
+    "linux",
   );
+  writeFileSync(shimPath, shimContent, { mode: 0o700 });
   chmodSync(shimPath, 0o700);
   mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
   return shimPath;
@@ -298,7 +292,11 @@ describe("spec 5 check 4: credentials ssh timeout cleanup and Launch shim", () =
     expect(outputs[1]).not.toContain("exec=id");
   }, 30_000);
 
-  test.if(existsSync(sshdPath) && existsSync(shimShellPath))(
+  test.if(
+    process.platform === "linux" &&
+      existsSync(sshdPath) &&
+      existsSync(shimShellPath),
+  )(
     "compiled binary through the Launch shim runs credentials ssh from a caller folder with poisoned .env and bunfig.toml, runs no preload, and writes only the remote bytes",
     async () => {
       const rootDir = makeTrackedFolder("ssh-shim-");
@@ -342,7 +340,7 @@ describe("spec 5 check 4: credentials ssh timeout cleanup and Launch shim", () =
     90_000,
   );
 
-  test.if(existsSync(shimShellPath))(
+  test.if(process.platform === "linux" && existsSync(shimShellPath))(
     "planted fault: the same Launch shim over a binary compiled with dotenv autoload reads the caller folder .env and is refused for a non-empty environment before any ssh run",
     async () => {
       const rootDir = makeTrackedFolder("ssh-shim-dotenv-fault-");

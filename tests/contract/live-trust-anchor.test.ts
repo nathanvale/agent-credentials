@@ -26,10 +26,12 @@ import {
   compileAndRunLiveCredentialsCheck,
   ensureDefaultNegativeControlCredentialPolicy,
   hasApfsUserReadAcl,
+  hasMachOBinaryHeader,
   isPathInsideUserConfig,
   isSameFileInode,
   isValidCredentialsCheckEnvelope,
   isValidLaunchShimScript,
+  isValidMacOsNativeLauncher,
   isValidPolicyInvalidEnvelope,
   liveTrustAnchorPaths,
   readApfsAclListing,
@@ -61,6 +63,12 @@ describe("live trust-anchor helper verification", () => {
   test("liveTrustAnchorPaths resolves expected macOS custody and legacy paths", () => {
     const etcRoot = join("/", "private", "etc", "agent-credentials");
     const usrLocal = join("/", "usr", "local");
+    const ncPolicy = join(
+      sampleHome,
+      ".config",
+      "agent-credentials",
+      "nc-live-policy.json",
+    );
     expect(liveTrustAnchorPaths(sampleHome)).toEqual({
       trustAnchorPath: join(etcRoot, "trust-anchor.json"),
       defaultCanaryPath: join(etcRoot, "canary.txt"),
@@ -76,12 +84,7 @@ describe("live trust-anchor helper verification", () => {
         "credentials-bin",
       ),
       legacyShimPath: join(sampleHome, ".local", "bin", "credentials"),
-      defaultNegativeControlCredentialPolicyPath: join(
-        sampleHome,
-        ".config",
-        "agent-credentials",
-        "nc-live-policy.json",
-      ),
+      defaultNegativeControlCredentialPolicyPath: ncPolicy,
     });
   });
 
@@ -193,6 +196,28 @@ describe("live trust-anchor helper verification", () => {
     }
   });
 
+  test("hasMachOBinaryHeader accepts Mach-O 64-bit, 32-bit, and fat magic bytes and rejects scripts, empty buffers, and random bytes", () => {
+    for (const bytes of [
+      [0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01],
+      [0xfe, 0xed, 0xfa, 0xcf, 0x00, 0x00, 0x00, 0x00],
+      [0xce, 0xfa, 0xed, 0xfe, 0x07, 0x00, 0x00, 0x00],
+      [0xfe, 0xed, 0xfa, 0xce, 0x00, 0x00, 0x00, 0x00],
+      [0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x02],
+      [0xbe, 0xba, 0xfe, 0xca, 0x02, 0x00, 0x00, 0x00],
+    ]) {
+      expect(hasMachOBinaryHeader(new Uint8Array(bytes))).toBe(true);
+    }
+    for (const candidate of [
+      new Uint8Array([]),
+      new Uint8Array([0xcf, 0xfa, 0xed]),
+      new TextEncoder().encode("#!/bin/dash\nexec env -i -- /usr/local/bin\n"),
+      new Uint8Array([0x7f, 0x45, 0x4c, 0x46]),
+      new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
+    ]) {
+      expect(hasMachOBinaryHeader(candidate)).toBe(false);
+    }
+  });
+
   test("isPathInsideUserConfig distinguishes descendant paths from sibling prefixes", () => {
     const inside = join(
       sampleHome,
@@ -266,30 +291,24 @@ describe("live trust-anchor helper verification", () => {
   });
 
   test("ensureDefaultNegativeControlCredentialPolicy creates missing default policy exclusively and skips existing files or dangling symlinks", () => {
+    const ensure = ensureDefaultNegativeControlCredentialPolicy;
     withTempDir("live-trust-anchor-nc-create-", (tempDir) => {
       const defaultPath = join(tempDir, "nested", "nc-live-policy.json");
-      expect(
-        ensureDefaultNegativeControlCredentialPolicy(defaultPath, defaultPath),
-      ).toBe(true);
+      expect(ensure(defaultPath, defaultPath)).toBe(true);
       expect(lstatSync(defaultPath).mode & 0o777).toBe(0o600);
-      expect(
-        ensureDefaultNegativeControlCredentialPolicy(defaultPath, defaultPath),
-      ).toBe(false);
+      expect(ensure(defaultPath, defaultPath)).toBe(false);
 
       const danglingTarget = join(tempDir, "missing-target.json");
       const danglingLink = join(tempDir, "dangling-policy.json");
       symlinkSync(danglingTarget, danglingLink);
-      expect(
-        ensureDefaultNegativeControlCredentialPolicy(
-          danglingLink,
-          danglingLink,
-        ),
-      ).toBe(false);
+      expect(ensure(danglingLink, danglingLink)).toBe(false);
       expect(existsSync(danglingTarget)).toBe(false);
     });
   });
 
   test("assertValidUserOwnedDirectPolicyFixture accepts valid 0600 policy and refuses symlink, 0644 mode, malformed JSON, and digest mismatch", () => {
+    const check = (path: string, sha?: string) => () =>
+      assertValidUserOwnedDirectPolicyFixture(path, sha);
     withTempDir("live-trust-anchor-pol-", (tempDir) => {
       const writePolicy = (
         name: string,
@@ -304,31 +323,17 @@ describe("live trust-anchor helper verification", () => {
       const validJson = JSON.stringify({ scopes: {}, rules: [] });
       const validPath = writePolicy("valid-policy.json", validJson, 0o600);
       const validDigest = createHash("sha256").update(validJson).digest("hex");
-      expect(() =>
-        assertValidUserOwnedDirectPolicyFixture(validPath, validDigest),
-      ).not.toThrow();
-      expect(() =>
-        assertValidUserOwnedDirectPolicyFixture(validPath, "0".repeat(64)),
-      ).toThrow("policySha256");
+      expect(check(validPath, validDigest)).not.toThrow();
+      expect(check(validPath, "0".repeat(64))).toThrow("policySha256");
 
       const symlinkPath = join(tempDir, "symlink-policy.json");
       symlinkSync(validPath, symlinkPath);
-      expect(() =>
-        assertValidUserOwnedDirectPolicyFixture(symlinkPath),
-      ).toThrow("regular non-symlink file");
-
-      const looseModePath = writePolicy("loose-policy.json", validJson, 0o644);
-      expect(() =>
-        assertValidUserOwnedDirectPolicyFixture(looseModePath),
-      ).toThrow("mode 0600");
-
-      const malformedPath = writePolicy(
-        "malformed-policy.json",
-        "{not-json",
-        0o600,
+      expect(check(symlinkPath)).toThrow("regular non-symlink file");
+      expect(check(writePolicy("loose-policy.json", validJson, 0o644))).toThrow(
+        "mode 0600",
       );
-      expect(() =>
-        assertValidUserOwnedDirectPolicyFixture(malformedPath),
+      expect(
+        check(writePolicy("malformed-policy.json", "{not-json", 0o600)),
       ).toThrow("policy-json-invalid");
     });
   });
@@ -376,10 +381,7 @@ describe.skipIf(!isLiveTrustAnchor)(
       assertRootOwnedFileWithMode(paths.launchShimPath, executableModes);
       assertRootOwnedFileWithMode(paths.compiledBinaryPath, executableModes);
 
-      const shimContent = readFileSync(paths.launchShimPath, "utf8");
-      expect(
-        isValidLaunchShimScript(shimContent, paths.compiledBinaryPath),
-      ).toBe(true);
+      expect(isValidMacOsNativeLauncher(paths.launchShimPath)).toBe(true);
       expect(existsSync(paths.legacyShimPath)).toBe(false);
       expect(captureErrorCode(() => lstatSync(paths.legacyShimPath))).toBe(
         "ENOENT",

@@ -410,13 +410,13 @@ await runProcess(contract, setup)(process.argv.slice(2));
     }
   });
 
-  test("spec 4 check 5: buildLaunchShim emits #!/bin/zsh -f on darwin and #!/usr/bin/dash on linux", () => {
+  test("spec 4 check 5: buildLaunchShim emits #!/usr/bin/dash on linux", () => {
     const bin = requireAbsolutePath(
       join("/", "usr", "local", "bin", "credentials-bin"),
       "binaryPath",
     );
-    expect(buildLaunchShim(bin, "darwin")).toBe(
-      `#!/bin/zsh -f\nexec ${envBinary} -i -- '${bin.value}' "$@"\n`,
+    expect(buildLaunchShim(bin)).toBe(
+      `#!${dashBinary}\nexec ${envBinary} -i -- '${bin.value}' "$@"\n`,
     );
     expect(buildLaunchShim(bin, "linux")).toBe(
       `#!${dashBinary}\nexec ${envBinary} -i -- '${bin.value}' "$@"\n`,
