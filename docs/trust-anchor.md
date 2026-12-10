@@ -8,8 +8,8 @@ Replace `<owner>` with your macOS short username (`id -un`). Keep every **Creden
 
 | Path | Owner | Mode | Role |
 | --- | --- | --- | --- |
-| `/usr/local/libexec/agent-credentials/credentials-bin` | `root:wheel` | `0755` | Compiled **Release build** binary (`--no-compile-autoload-bunfig --no-compile-autoload-dotenv`) |
-| `/usr/local/bin/credentials` | `root:wheel` | `0755` | `#!/bin/zsh -f` **Launch shim** invoking the compiled binary under `/usr/bin/env -i` |
+| `/usr/local/libexec/agent-credentials/credentials-bin` | `root:wheel` | `0755` | Compiled **Release build** binary (`autoload* = false`, **Hardened runtime**, zero entitlements) |
+| `/usr/local/bin/credentials` | `root:wheel` | `0755` | Compiled C **Native launcher** (`__RESTRICT,__restrict`, **Hardened runtime**, zero entitlements, FD 3 **Keychain pipe**) |
 | `/private/etc/agent-credentials/` | `root:wheel` | `0755` | Ancestor folder in the **Root chain** holding the **Trust anchor** and **Credential policy** |
 | `/private/etc/agent-credentials/policy.json` | `root:wheel` | `0400` + APFS read ACL | Host-owned **Credential policy** (max 256 KiB; outside git) |
 | `/private/etc/agent-credentials/trust-anchor.json` | `root:wheel` | `0644` (or `0444`) | Fixed `local-macos` **Trust anchor** (max 64 KiB; outside git) |
@@ -19,28 +19,21 @@ Before the **Trust anchor** exists, `--help`, `--version`, and `--discover*` exi
 
 If you are migrating from an existing `~/.local/bin/credentials` install, complete Section 5 step 1 to stop callers and drain any **Pending case** records before starting Section 1.
 
-## 1. Compile the Release Build and Launch Shim
+## 1. Compile the Release Build and Native Launcher
 
-Run these commands from the repository root after `bun install`. Compile `src/builds/release.ts` with both `--no-compile-autoload-bunfig` and `--no-compile-autoload-dotenv` so a `.env` or `bunfig.toml` in the **Caller folder** can never load environment variables or preload code into the compiled binary.
+Run `bun run build:release` from the repository root after `bun install`. It compiles `src/builds/release.ts` with `autoloadDotenv`, `autoloadBunfig`, `autoloadTsconfig`, and `autoloadPackageJson` disabled, compiles the C17 **Native launcher** (`native/native-launcher.c`, `native/keychain-pipe-frame.c`) with `__RESTRICT,__restrict` and OpenSSF hardening flags, and signs both binaries with **Hardened runtime** (`--options runtime`) and zero entitlements.
 
 ```sh
 BUILD_DIR="$(mktemp -d)"
 
-bun build --compile \
-  --no-compile-autoload-bunfig \
-  --no-compile-autoload-dotenv \
-  src/builds/release.ts \
-  --outfile "${BUILD_DIR}/credentials-bin"
-
-cat <<'EOF' > "${BUILD_DIR}/credentials"
-#!/bin/zsh -f
-exec /usr/bin/env -i -- '/usr/local/libexec/agent-credentials/credentials-bin' "$@"
-EOF
+bun run build:release --out-dir "${BUILD_DIR}"
 ```
 
-Keep the exact `#!/bin/zsh -f` shebang and `/usr/bin/env -i` invocation (matching `buildLaunchShim` in `src/builds/launch-shim.ts` and [ADR 0001](2026-12-09-root-trust-anchor.md)). On macOS, `/bin/sh` invokes Bash 3.2 where inherited `SHELLOPTS=xtrace` and `PS4` execute commands before the script body runs; `#!/bin/zsh -f` avoids that vector, and `/usr/bin/env -i` starts the binary with an empty environment.
+The **Native launcher** replaces the retired macOS `zsh` **Launch shim** (see [ADR 0003](2026-12-10-native-launcher.md)). It links only `libSystem`, scrubs its environment to empty before lazily loading `CoreFoundation` and `Security` via `dlopen`, verifies the **Root chain** of `/usr/local/libexec/agent-credentials/credentials-bin`, launches `credentials-bin` with an empty environment, and serves Keychain lookups over the private FD 3 **Keychain pipe**.
 
-## 2. Install Root-Owned Binary and Launch Shim
+Local builds default to ad-hoc signing (`--sign -`), which changes each binary's `cdhash` on rebuild and requires re-pinning Keychain item ACLs locally. Pass `--sign "<Developer ID Application: ...>"` when signing with an Apple Developer ID (automated in Spec 7 with `xcrun notarytool` notarization so upgrades keep a stable Keychain identity).
+
+## 2. Install Root-Owned Binary and Native Launcher
 
 Install both files as `0755 root:wheel` under `/usr/local/` and remove the temporary build folder. Every ancestor folder (`/`, `/usr`, `/usr/local`, `/usr/local/bin`, `/usr/local/libexec`, `/usr/local/libexec/agent-credentials`) must be **Root-owned** (`uid 0`) and not group-writable or world-writable (`(mode & 0o022) === 0`).
 
@@ -154,7 +147,7 @@ Follow this order so no held **Pending case** is orphaned during cutover:
    - For any `held` (in-flight) case, wait for the running command to finish and rerun `pending --json` until no `held` cases remain.
    - For any `unresolved` case (which stays listed because `pending` is read-only), inspect its record, verify the underlying command externally, and confirm no unverified side effects remain. Once the owner lease is free, rerunning `exec` for the same **Access rule** supersedes the unresolved case (if `exec` refuses with `DOMAIN_CREDENTIALS_UNRESOLVED`, follow the repair guidance emitted by the CLI), then rerun `pending --json` to confirm the list is empty before cutover. If the **Trust anchor** points at a new `stateRoot`, it does not read previous case records from an earlier state folder.
 
-2. **Install the root-owned binary, Launch shim, Credential policy, and Trust anchor** using sections 1 through 4.
+2. **Install the root-owned binary, Native launcher, Credential policy, and Trust anchor** using sections 1 through 4.
 3. **Remove the legacy user-owned install** so a same-UID process cannot shadow or re-invoke it. If the old shim pointed at a separate user-owned compiled binary, remove that specific binary file as well rather than running `rm -rf` on an unowned folder:
 
    ```sh
@@ -167,7 +160,7 @@ Follow this order so no held **Pending case** is orphaned during cutover:
 
 ### Smoke-Check Readiness
 
-Run `check --json` through the installed **Launch shim** as your normal non-root user:
+Run `check --json` through the installed **Native launcher** as your normal non-root user:
 
 ```sh
 /usr/local/bin/credentials check --json
@@ -215,11 +208,13 @@ sudo rm -f \
   /private/etc/agent-credentials/nc-user-policy-anchor.json
 ```
 
-## 7. Accepted Residual Risks (`local-macos` Same-UID)
+## 7. Native Keychain Provisioning and Accepted Residual Risks
 
-The `local-macos` **Trust anchor** hardens **Credential policy** custody and binary placement against same-UID agents, but it operates inside the logged-in macOS user session. The following residual risks remain by design:
+For `macos-keychain` **Token sources** and **Keychain adapter** items, provision each item using hijack-proof delete-then-create with a native `Security.framework` ACL bound solely to `/usr/local/bin/credentials`. Never grant ACL access to `/usr/local/libexec/agent-credentials/credentials-bin` or `/usr/bin/security`. Both the **Keychain adapter** and the **Service-account adapter** read macOS Keychain items solely over the FD 3 **Keychain pipe**, with zero `/usr/bin/security` secret-read spawns.
+
+The `local-macos` **Trust anchor** and **Native launcher** harden policy custody, environment hygiene, and Keychain access against same-UID agents inside the logged-in macOS user session. The following residual risks remain (tracked with owning tests in the [Security Ledger](security-ledger.md) and [ADR 0003](2026-12-10-native-launcher.md)):
 
 - **Owner-writable `stateRoot`:** Touch ID and the macOS login Keychain require the logged-in user session, so `stateRoot` remains writable by `<owner>`.
-- **Same-UID token access:** User-owned `host-secret-file` tokens and `/usr/bin/security -w` Keychain tokens used by the **Service-account adapter** remain reachable by same-UID processes.
+- **Same-UID `host-secret-file` reads:** User-owned `host-secret-file` tokens remain reachable by same-UID processes. Prefer `macos-keychain` over the **Keychain pipe** on macOS or the Linux three-UID **Credential broker**.
+- **Same-UID Keychain item deletion and ad-hoc `cdhash` re-pinning:** macOS allows a same-UID process to delete a login Keychain item (mitigated by hijack-proof delete-then-create reprovisioning), and ad-hoc local rebuilds change `cdhash` until Spec 7 Apple Developer ID signing and notarization ship.
 - **Writable approved programs and Working folders:** User-owned approved programs and **Working folders** remain writable by same-UID processes unless they are **Root-owned** (`validateProgramCustody` accepts `uid 0`). Install approved programs under a **Root-owned** folder where possible.
-- **No cryptographic binary binding:** The **Trust anchor** does not cryptographically bind one compiled binary; **Root-owned** `/usr/local/` custody prevents casual swap by a same-UID process.

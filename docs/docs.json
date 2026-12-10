@@ -12,13 +12,19 @@
       },
       {
         "group": "Guides",
-        "pages": ["trust-anchor", "credential-broker", "ssh-signing"]
+        "pages": [
+          "trust-anchor",
+          "credential-broker",
+          "ssh-signing",
+          "security-ledger"
+        ]
       },
       {
         "group": "Architecture Decisions",
         "pages": [
           "2026-12-09-root-trust-anchor",
-          "2026-12-09-credential-broker"
+          "2026-12-09-credential-broker",
+          "2026-12-10-native-launcher"
         ]
       }
     ]

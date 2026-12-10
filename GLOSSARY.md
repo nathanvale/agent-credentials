@@ -87,6 +87,10 @@ The check in the **Exec command** on local macOS runs that refuses execution whe
 Once the **Credential policy** is valid, whether a **Secret scope**'s **Credential adapter** can serve secrets (scope readiness: `ready` or `unavailable`) or whether a **Secret label**'s **Secret reference** across **Access rules** and **SSH access rules** is present (label readiness: `ready`, `missing`, or `unavailable`), reported without reading a secret value.
 _Avoid_: custody (for readiness; custody means safekeeping or ownership of secrets or records); health, status
 
+**Security ledger**:
+The repository's canonical record of verified security defenses, closed defects, accepted operating-system residuals, owning tests, and calibrated **Negative controls**, anchored by commit SHAs and repository-relative paths.
+_Avoid_: threat ledger, security tracker, risk register
+
 ### Credential adapters and builds
 
 **Credential adapter**:

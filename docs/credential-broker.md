@@ -58,17 +58,15 @@ sudo install -d -o cred-broker -g cred-broker -m 0755 /run/agent-credentials
 
 ## 2. Compile Release Build, Credential Broker, and Launch Shim
 
-From the repo root after `bun install`, compile `src/builds/release.ts` and `src/builds/broker.ts` and install the `#!/usr/bin/dash` **Launch shim** (matching `buildLaunchShim(..., "linux")` in `src/builds/launch-shim.ts`):
+From the repo root after `bun install`, build `credentials-bin` and `credentials-broker` via `bun run build:release` and install the `#!/usr/bin/dash` **Launch shim** (matching `buildLaunchShim(..., "linux")` in `src/builds/launch-shim.ts`):
 
 ```sh
 BUILD_DIR="$(mktemp -d)"
-bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv \
-  src/builds/release.ts --outfile "${BUILD_DIR}/credentials"
-bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv \
-  src/builds/broker.ts --outfile "${BUILD_DIR}/credential-broker"
+bun run build:release --out-dir "${BUILD_DIR}" --target release
+bun run build:release --out-dir "${BUILD_DIR}" --target broker
 printf '#!/usr/bin/dash\nexec /usr/bin/env -i -- '\''/usr/local/libexec/agent-credentials/credentials'\'' "$@"\n' > "${BUILD_DIR}/credentials-shim"
-sudo install -o root -g root -m 0755 "${BUILD_DIR}/credentials" /usr/local/libexec/agent-credentials/credentials
-sudo install -o root -g root -m 0755 "${BUILD_DIR}/credential-broker" /usr/local/libexec/agent-credentials/credential-broker
+sudo install -o root -g root -m 0755 "${BUILD_DIR}/credentials-bin" /usr/local/libexec/agent-credentials/credentials
+sudo install -o root -g root -m 0755 "${BUILD_DIR}/credentials-broker" /usr/local/libexec/agent-credentials/credential-broker
 sudo install -o root -g root -m 0755 "${BUILD_DIR}/credentials-shim" /usr/local/bin/credentials
 rm -rf "${BUILD_DIR}"
 ```
@@ -234,7 +232,7 @@ The harness proves:
 
 ### Residual Risks
 
-- **Client `LD_PRELOAD` / `LD_LIBRARY_PATH`:** dynamic linker vars run before `/usr/bin/env -i`; the **Launch shim** on Linux is environment hygiene only, while **Broker user** UID separation, `SO_PEERCRED`, and `0440`/`0400`/`0700` custody are the boundary.
+- **Client `LD_PRELOAD` / `LD_LIBRARY_PATH`:** dynamic linker vars affect only the unprivileged caller-UID client; **Broker user** UID separation, root-owned **Trust anchor**, and `SO_PEERCRED` are the security seam (see [Security Ledger](security-ledger.md)).
 - **`CAP_SETUID` residual:** permits `setuid(0)` unless bounded by Linux SafeSetID LSM (`cred-broker -> cred-runner` only) or a setuid helper; see [ADR 0002](2026-12-09-credential-broker.md).
 - **`agent` preconditions:** never grant `sudo`, `docker` group membership, or `CAP_SYS_PTRACE`.
 - **`op` TOCTOU:** verified before `exec`, mitigated by **Root chain** custody on `opPath`.
