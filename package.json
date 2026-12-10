@@ -18,6 +18,7 @@
     "build": "bun scripts/build-bundles.ts",
     "build:bundles": "bun scripts/build-bundles.ts",
     "build:release": "bun scripts/build-release.ts",
+    "release:archive": "bun scripts/release-archive.ts",
     "check:bundles": "bun scripts/build-bundles.ts --check",
     "check:native": "bun --no-install scripts/check-native.ts",
     "regenerate": "bun run build:bundles",
