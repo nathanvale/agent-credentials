@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -11,6 +13,23 @@ import { runBuildRelease } from "../../scripts/build-release.ts";
 import { testFolder } from "../support/test-folder.ts";
 
 const repoRoot = join(import.meta.dir, "../..");
+const outputNames = [
+  "credentials-bin",
+  "credentials",
+  "credentials-provisioner",
+] as const;
+
+function writeEarlierOutputs(outDir: string): void {
+  mkdirSync(outDir, { recursive: true });
+  for (const outputName of outputNames) {
+    writeFileSync(join(outDir, outputName), `earlier ${outputName}\n`);
+  }
+}
+
+function writeReleaseEntrypoint(root: string, source: string): void {
+  mkdirSync(join(root, "src", "builds"), { recursive: true });
+  writeFileSync(join(root, "src", "builds", "release.ts"), source);
+}
 
 describe("build:release output folder guards", () => {
   test("build:release fails closed when out-dir parent is a regular file", async () => {
@@ -72,5 +91,123 @@ describe("build:release output folder guards", () => {
       }
     },
     60_000,
+  );
+
+  test.skipIf(process.getuid?.() === 0)(
+    "build:release returns build-failed naming the output path and the permission it needs when the out-dir cannot be searched",
+    async () => {
+      const root = testFolder("ac-74-out-search-");
+      const outDir = join(root, "out");
+      try {
+        mkdirSync(outDir, { mode: 0o700 });
+        chmodSync(outDir, 0o600);
+        const failed = await runBuildRelease(
+          ["--out-dir", outDir],
+          repoRoot,
+          "linux",
+        );
+        expect(failed).toMatchObject({ ok: false, code: "build-failed" });
+        if (!failed.ok) {
+          expect(failed.message).toContain(
+            `Output path ${join(outDir, "credentials-bin")} cannot be inspected:`,
+          );
+          expect(failed.message).toContain(
+            `It needs search and write permission on ${outDir}. Repair: run chmod u+wx ${outDir}, or pass another --out-dir, and rerun bun run build:release.`,
+          );
+        }
+      } finally {
+        chmodSync(outDir, 0o700);
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  test("a failed credentials-bin compile removes only the output it attempted and keeps the earlier launcher and provisioner", async () => {
+    const root = testFolder("ac-74-attempted-");
+    try {
+      writeReleaseEntrypoint(root, "export const broken = ;\n");
+      const outDir = join(root, "out");
+      writeEarlierOutputs(outDir);
+      const failed = await runBuildRelease(
+        ["--out-dir", outDir],
+        root,
+        "darwin",
+      );
+      expect(failed).toMatchObject({ ok: false, code: "build-failed" });
+      expect(readdirSync(outDir).sort()).toEqual([
+        "credentials",
+        "credentials-provisioner",
+      ]);
+      for (const outputName of ["credentials", "credentials-provisioner"]) {
+        expect(readFileSync(join(outDir, outputName), "utf8")).toBe(
+          `earlier ${outputName}\n`,
+        );
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test.skipIf(process.platform !== "darwin")(
+    "a failed native build removes the outputs it attempted and keeps the ones it did not reach",
+    async () => {
+      const root = testFolder("ac-74-attempted-native-");
+      try {
+        writeReleaseEntrypoint(root, 'console.log("release");\n');
+        mkdirSync(join(root, "native"));
+        for (const source of [
+          "root-chain.c",
+          "keychain-pipe-frame.c",
+          "keychain-pipe-frame.h",
+          "root-chain.h",
+          "native-launcher.c",
+        ]) {
+          symlinkSync(
+            join(repoRoot, "native", source),
+            join(root, "native", source),
+          );
+        }
+        const cases = [
+          {
+            label: "launcher",
+            remove: "native-launcher.c",
+            kept: ["credentials-provisioner"],
+          },
+          {
+            label: "provisioner",
+            remove: undefined,
+            kept: [],
+          },
+        ] as const;
+        for (const failingCase of cases) {
+          if (failingCase.remove !== undefined) {
+            rmSync(join(root, "native", failingCase.remove));
+          } else {
+            symlinkSync(
+              join(repoRoot, "native", "native-launcher.c"),
+              join(root, "native", "native-launcher.c"),
+            );
+          }
+          const outDir = join(root, `out-${failingCase.label}`);
+          writeEarlierOutputs(outDir);
+          const failed = await runBuildRelease(
+            ["--out-dir", outDir],
+            root,
+            "darwin",
+          );
+          expect(failed, failingCase.label).toMatchObject({
+            ok: false,
+            code: "build-failed",
+          });
+          expect(readdirSync(outDir).sort(), failingCase.label).toEqual([
+            ...failingCase.kept,
+          ]);
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    30_000,
   );
 });

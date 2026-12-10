@@ -1,5 +1,10 @@
-import { chmodSync, lstatSync, mkdirSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
+import {
+  cleanupPaths,
+  formatBuildError,
+  refuseUnusableOutput,
+} from "./build-release-output.ts";
 import { openSsfC17Flags } from "./check-native.ts";
 import {
   releaseSigningIdentifier,
@@ -237,14 +242,6 @@ export function parseBuildReleaseArgs(
   };
 }
 
-function cleanupPaths(paths: readonly string[]): void {
-  for (const filePath of paths) {
-    if (lstatSync(filePath, { throwIfNoEntry: false })?.isFile() === true) {
-      rmSync(filePath, { force: true });
-    }
-  }
-}
-
 function resolveSigningIdentifier(
   binary: SignedReleaseBinary,
   options: BuildReleaseOptions,
@@ -253,17 +250,6 @@ function resolveSigningIdentifier(
     return options.identifier;
   }
   return releaseSigningIdentifier(binary);
-}
-
-function formatBuildError(error: unknown): string {
-  if (error instanceof AggregateError) {
-    const messages = error.errors.map((entry) =>
-      entry instanceof Error ? entry.message : String(entry),
-    );
-    return messages.length > 0 ? messages.join("; ") : error.message;
-  }
-  if (error instanceof Error) return error.message;
-  return String(error);
 }
 
 function setExecutableMode(filePath: string): BuildReleaseResult | undefined {
@@ -379,28 +365,46 @@ type MacOsReleaseOutputs = {
   readonly provisionerOutfile: string;
 };
 
+type AttemptedBuildFailure = {
+  readonly failure: BuildReleaseResult;
+  readonly attempted: readonly string[];
+};
+
 function buildAndSignMacOsArtifacts(
   repoRoot: string,
   options: BuildReleaseOptions,
   outputs: MacOsReleaseOutputs,
-): BuildReleaseResult | undefined {
+): AttemptedBuildFailure | undefined {
   const clangPath = Bun.which("clang");
   const codesignPath = Bun.which("codesign");
   if (clangPath === null || codesignPath === null) {
-    return fail(
-      "toolchain-unavailable",
-      "macOS release builds require clang and codesign. Repair: install Xcode Command Line Tools with xcode-select --install, then rerun bun run build:release.",
-    );
+    return {
+      failure: fail(
+        "toolchain-unavailable",
+        "macOS release builds require clang and codesign. Repair: install Xcode Command Line Tools with xcode-select --install, then rerun bun run build:release.",
+      ),
+      attempted: [],
+    };
   }
-  const nativeFailure =
-    buildMacOsLauncher(repoRoot, options, outputs.launcherOutfile, clangPath) ??
-    buildMacOsProvisioner(
-      repoRoot,
-      options,
-      outputs.provisionerOutfile,
-      clangPath,
-    );
-  if (nativeFailure !== undefined) return nativeFailure;
+  const launcherFailure = buildMacOsLauncher(
+    repoRoot,
+    options,
+    outputs.launcherOutfile,
+    clangPath,
+  );
+  if (launcherFailure !== undefined) {
+    return { failure: launcherFailure, attempted: [outputs.launcherOutfile] };
+  }
+  const nativeOutputs = [outputs.launcherOutfile, outputs.provisionerOutfile];
+  const provisionerFailure = buildMacOsProvisioner(
+    repoRoot,
+    options,
+    outputs.provisionerOutfile,
+    clangPath,
+  );
+  if (provisionerFailure !== undefined) {
+    return { failure: provisionerFailure, attempted: nativeOutputs };
+  }
   const signedTargets: readonly {
     readonly binary: SignedReleaseBinary;
     readonly path: string;
@@ -418,7 +422,8 @@ function buildAndSignMacOsArtifacts(
       timestamp: options.timestamp,
       cwd: repoRoot,
     });
-    if (!signResult.ok) return signResult;
+    if (!signResult.ok)
+      return { failure: signResult, attempted: nativeOutputs };
   }
   return undefined;
 }
@@ -461,24 +466,25 @@ export async function runBuildRelease(
   };
   const artifacts =
     platform === "darwin" ? Object.values(outputs) : [outputs.compiledOutfile];
-  const blockedOutput = artifacts.find(
-    (filePath) =>
-      lstatSync(filePath, { throwIfNoEntry: false })?.isFile() === false,
-  );
-  if (blockedOutput !== undefined) {
-    return fail(
-      "build-failed",
-      `Output path ${blockedOutput} exists and is not a regular file. Repair: move ${blockedOutput} out of --out-dir and rerun bun run build:release.`,
-    );
+  for (const filePath of artifacts) {
+    const outputRefusal = refuseUnusableOutput(filePath);
+    if (outputRefusal !== undefined) return fail("build-failed", outputRefusal);
   }
-  const buildFailure =
-    (await compileBunBinary(entrypoint, outputs.compiledOutfile)) ??
-    (platform === "darwin"
+  const compileFailure = await compileBunBinary(
+    entrypoint,
+    outputs.compiledOutfile,
+  );
+  if (compileFailure !== undefined) {
+    cleanupPaths([outputs.compiledOutfile]);
+    return compileFailure;
+  }
+  const macOsFailure =
+    platform === "darwin"
       ? buildAndSignMacOsArtifacts(repoRoot, options, outputs)
-      : undefined);
-  if (buildFailure !== undefined) {
-    cleanupPaths(artifacts);
-    return buildFailure;
+      : undefined;
+  if (macOsFailure !== undefined) {
+    cleanupPaths([outputs.compiledOutfile, ...macOsFailure.attempted]);
+    return macOsFailure.failure;
   }
   return { ok: true, artifacts };
 }
