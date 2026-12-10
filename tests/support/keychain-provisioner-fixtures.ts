@@ -321,6 +321,14 @@ export function verifyReleaseProvisionerScript(
         scriptText.includes('[ "$prov_a_out" = "$expected_denied" ] || refuse'),
     ],
     [
+      "provision-exec",
+      scriptText.includes("provision)") &&
+        scriptText.includes("--launcher /usr/local/bin/credentials") &&
+        scriptText.includes(
+          "credentials exec --label sibling-item-a --program /bin/sh --arg -c",
+        ),
+    ],
+    [
       "verify-item-b-secret",
       scriptText.includes("ITEM_B_BIN_SECRET") &&
         scriptText.includes(

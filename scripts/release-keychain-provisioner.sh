@@ -85,6 +85,21 @@ EOF
     clang -O2 "$SIBLING_TMP/reader.c" -framework Security -framework CoreFoundation -o "$SIBLING_TMP/bin-reader"
     clang -O2 "$SIBLING_TMP/reader.c" -framework Security -framework CoreFoundation -o "$SIBLING_TMP/prov-reader"
     ;;
+  provision)
+    printf '%s' "ITEM_A_DEV_ID_SECRET" | /usr/local/libexec/agent-credentials/credentials-provisioner \
+      --service ac7.release.sibling.acl \
+      --account item-a \
+      --launcher /usr/local/bin/credentials \
+      --keychain "$SIBLING_KC"
+    set +e
+    exec_out="$(/usr/local/bin/credentials exec --label sibling-item-a --program /bin/sh --arg -c --arg "test \"\$(cat)\" = \"ITEM_A_DEV_ID_SECRET\"" --json)"
+    exec_rc=$?
+    set -e
+    if [ "$exec_rc" -ne 0 ]; then
+      exec_cause="$(printf '%s' "$exec_out" | bun -e 'try { const d = JSON.parse(await Bun.stdin.text()); console.log(String(d.result?.causeCode ?? "no cause") + ": " + String(d.message ?? "no message")); } catch { console.log("no JSON envelope"); }')"
+      refuse "credentials exec of sibling-item-a exited $exec_rc ($exec_cause)." "fix the cause it names in the proof policy or the provisioned item-a, then rerun provision."
+    fi
+    ;;
   verify)
     expected_denied="${2:--25293}"
     set +e
@@ -130,6 +145,6 @@ EOF
       /usr/local/libexec/agent-credentials/sibling-bin-reader || true
     ;;
   *)
-    refuse "unknown mode '$mode'." "run scripts/release-keychain-provisioner.sh <setup|verify|cleanup>." 2
+    refuse "unknown mode '$mode'." "run scripts/release-keychain-provisioner.sh <setup|provision|verify|cleanup>." 2
     ;;
 esac

@@ -223,15 +223,8 @@ describe("release workflow security policy and darwin CI guard", () => {
       ],
       [
         "live-sibling-proof",
-        join(
-          "/",
-          "usr",
-          "local",
-          "libexec",
-          "agent-credentials",
-          "credentials-provisioner",
-        ),
-        "unshipped-provisioner",
+        "release-keychain-provisioner.sh provision",
+        "release-keychain-provisioner.sh skipped",
       ],
       [
         "always-cleanup",
@@ -390,6 +383,7 @@ describe("release workflow security policy and darwin CI guard", () => {
       ],
       ["verify-acl-denial", "-25293", "-00000"],
       ["verify-item-b-secret", "ITEM_B_BIN_SECRET", "REMOVED_SECRET"],
+      ["provision-exec", "--program /bin/sh", "--program /bin/zsh"],
     ];
     for (const [expectedRule, target, replacement] of mutations) {
       const mutated = scriptText.replaceAll(target, replacement);

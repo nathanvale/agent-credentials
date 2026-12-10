@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
+import { extractProvisionerSetupGenerator } from "../support/keychain-provisioner-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
 
 const repoRoot = join(import.meta.dir, "../..");
@@ -39,6 +46,41 @@ function runProof(
     };
   }
   return { exitCode: ran.exitCode ?? 128, stderr: ran.stderr.toString() };
+}
+
+const installedLauncherPath = join("/", "usr", "local", "bin", "credentials");
+
+type PolicyRule = {
+  readonly label: string;
+  readonly program: string;
+  readonly args: readonly string[];
+};
+
+function ownField(value: unknown, key: string): unknown {
+  return typeof value === "object" &&
+    value !== null &&
+    Object.hasOwn(value, key)
+    ? Reflect.get(value, key)
+    : undefined;
+}
+
+function firstPolicyRule(policy: unknown): PolicyRule | undefined {
+  const rules = ownField(policy, "rules");
+  const rule: unknown = Array.isArray(rules) ? rules[0] : undefined;
+  const label = ownField(rule, "label");
+  const program = ownField(rule, "program");
+  const args = ownField(rule, "args");
+  if (typeof label !== "string" || typeof program !== "string") {
+    return undefined;
+  }
+  const argList: readonly unknown[] = Array.isArray(args) ? args : [];
+  if (!Array.isArray(args)) return undefined;
+  const stringArgs: string[] = [];
+  for (const arg of argList) {
+    if (typeof arg !== "string") return undefined;
+    stringArgs.push(arg);
+  }
+  return { label, program, args: stringArgs };
 }
 
 describe("release keychain provisioner proof names each failed check", () => {
@@ -119,4 +161,74 @@ describe("release keychain provisioner proof names each failed check", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("provision runs credentials exec with every required option and the program and arguments of the proof's access rule", () => {
+    const scriptText = readFileSync(proofScriptPath, "utf8");
+    const execLine =
+      /^\s*exec_out="\$\((\/usr\/local\/bin\/credentials exec [^\n]*)\)"$/m.exec(
+        scriptText,
+      )?.[1];
+    expect(execLine, "provision has no credentials exec call").toBeDefined();
+    const generator = extractProvisionerSetupGenerator(scriptText);
+    expect(generator).toBeDefined();
+    if (execLine === undefined || generator === undefined) return;
+    const root = testFolder("ac-release-proof-exec-");
+    try {
+      const generated = Bun.spawnSync(["bun", "-"], {
+        cwd: root,
+        env: { ...process.env, SIBLING_TMP: root },
+        stdin: Buffer.from(generator),
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 15_000,
+      });
+      expect(generated.exitCode, generated.stderr.toString()).toBe(0);
+      const rule = firstPolicyRule(
+        JSON.parse(readFileSync(join(root, "policy.json"), "utf8")),
+      );
+      expect(rule).toBeDefined();
+      if (rule === undefined) return;
+
+      const stub = join(root, "credentials");
+      writeFileSync(
+        stub,
+        '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n',
+      );
+      chmodSync(stub, 0o755);
+      const ran = Bun.spawnSync(
+        ["bash", "-c", execLine.replace(installedLauncherPath, stub)],
+        { stdout: "pipe", stderr: "pipe", timeout: 15_000 },
+      );
+      expect(ran.exitCode, ran.stderr.toString()).toBe(0);
+      const argv = ran.stdout.toString().split("\n").slice(0, -1);
+      expect(argv).toEqual([
+        "exec",
+        "--label",
+        rule.label,
+        "--program",
+        rule.program,
+        ...rule.args.flatMap((arg) => ["--arg", arg]),
+        "--json",
+      ]);
+
+      const help = Bun.spawnSync(
+        ["bun", "run", "src/cli.ts", "exec", "--help"],
+        {
+          cwd: repoRoot,
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 15_000,
+        },
+      ).stdout.toString();
+      const required = [
+        ...help.matchAll(/^\s+(--[a-z-]+) <[^>]*>\s+required/gm),
+      ].map((match) => match[1] ?? "");
+      expect(required.length).toBeGreaterThan(0);
+      for (const option of required) {
+        expect(argv, option).toContain(option);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
