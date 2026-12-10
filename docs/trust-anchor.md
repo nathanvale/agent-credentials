@@ -179,7 +179,7 @@ Run `check --json` through the installed **Native launcher** as your normal non-
 /usr/local/bin/credentials check --json
 ```
 
-Confirm exit code `0` and `"causeCode": "SUCCESS_UNCHANGED"` with the expected **Secret scope** **Readiness** entries.
+Confirm exit code `0` and `"causeCode": "SUCCESS_UNCHANGED"` with the expected **Secret scope** **Readiness** entries. Scope readiness never probes your Keychain items; prove each item with `check --label` (Section 7).
 
 ### Run the Attended Check 3 Custody Contract
 
@@ -226,11 +226,12 @@ sudo rm -f \
 Provision every `macos-keychain` **Token source** and **Keychain adapter** item with the shipped **Keychain provisioner**, piping the secret on stdin from its source of record:
 
 ```sh
-op read "<secret reference>" | /usr/local/libexec/agent-credentials/credentials-provisioner \
+op read -n "<secret reference>" | /usr/local/libexec/agent-credentials/credentials-provisioner \
   --service <service> --account <account>
+/usr/local/bin/credentials check --label <label> --json
 ```
 
-It verifies the **Root chain** of `/usr/local/bin/credentials`, builds a replacement item whose ACL trusts only that launcher, then deletes any prior item (including a rogue pre-planted one) and adds the replacement in your default keychain (pass `--keychain <path>` for another). It refuses a terminal on stdin, an empty secret, more than 65,536 bytes, and any secret on the command line. Re-run it after every ad-hoc rebuild, and once when moving to a Developer ID release (see the [Release Runbook](release-archive.md)). Never grant ACL access to `/usr/local/libexec/agent-credentials/credentials-bin` or `/usr/bin/security`. Both the **Keychain adapter** and the **Service-account adapter** read macOS Keychain items solely over the FD 3 **Keychain pipe**, with zero `/usr/bin/security` secret-read spawns.
+Use `op read -n`, because the provisioner stores every byte and a trailing newline would reach the child. Then require `"readiness": "ready"` from `check --label` for every label that uses the item, since only a label check probes the item against its ACL. The provisioner verifies the **Root chain** of `/usr/local/bin/credentials`, builds a replacement item whose ACL trusts only that launcher, then deletes any prior item (including a rogue pre-planted one) and adds the replacement in your default keychain (pass `--keychain <path>` for another). It refuses a terminal on stdin, an empty secret, more than 65,536 bytes, and any secret on the command line. Re-run it after every ad-hoc rebuild, and once when moving to a Developer ID release (see the [Release Runbook](release-archive.md)). Never grant ACL access to `/usr/local/libexec/agent-credentials/credentials-bin` or `/usr/bin/security`. Both the **Keychain adapter** and the **Service-account adapter** read macOS Keychain items solely over the FD 3 **Keychain pipe**, with zero `/usr/bin/security` secret-read spawns.
 
 The `local-macos` **Trust anchor** and **Native launcher** harden policy custody, environment hygiene, and Keychain access against same-UID agents inside the logged-in macOS user session. The following residual risks remain (tracked with owning tests in the [Security Ledger](security-ledger.md) and [ADR 0003](2026-12-10-native-launcher.md)):
 

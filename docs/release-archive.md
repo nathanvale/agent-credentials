@@ -117,26 +117,26 @@ An ad-hoc install binds each Keychain item to one launcher `cdhash`, so the firs
    /usr/local/bin/credentials pending --json
    ```
 
-2. **List the items.** From your **Credential policy**, note the service and account of every `keychain://` reference and every `macos-keychain` **Token source**. Note the commit of your current build for rollback.
-3. **Install the release** with section 3 or 4. `install` prints `Cutover notice:` because the old launcher shows `Signature=adhoc`.
+2. **List the items.** From your **Credential policy**, note the service and account of every `keychain://` reference and every `macos-keychain` **Token source**, and every label that uses one. Note the commit of your current build for rollback.
+3. **Install the release** with section 3 (a source install has no host installer, so section 4 does not apply). `install` prints `Cutover notice:` because the old launcher shows `Signature=adhoc`.
 4. **Re-provision every item** by piping the secret from its source of record:
 
    ```sh
-   op read "<secret reference>" | /usr/local/libexec/agent-credentials/credentials-provisioner \
+   op read -n "<secret reference>" | /usr/local/libexec/agent-credentials/credentials-provisioner \
      --service <service> --account <account>
    ```
 
-   The provisioner pins the item to `/usr/local/bin/credentials` in your default keychain, refuses a terminal on stdin, and never takes the secret as an argument.
+   Use `op read -n`, because the provisioner stores every byte and a trailing newline would reach the child. The provisioner pins the item to `/usr/local/bin/credentials` in your default keychain, refuses a terminal on stdin, and never takes the secret as an argument.
 5. **Verify**, then resume callers by absolute path:
 
    ```sh
-   /usr/local/bin/credentials check --json
+   /usr/local/bin/credentials check --label <label> --json
    /usr/local/libexec/agent-credentials/host-installer.sh check --min-version X.Y.Z
    ```
 
-   `check --json` exits `0` even when an item is unreadable, so confirm every scope shows `"readiness": "ready"`; for one item, run `check --label <label> --json`.
+   Run the first command for every label noted in step 2 and require `"readiness": "ready"` for each. It probes each item through the new launcher, so Keychain enforces the item ACL; scope readiness in plain `check --json` probes a stand-in account, never your items.
 
-**Rollback.** Fix forward first: re-run step 4 for any item `check --json` reports. To return to the ad-hoc build, rebuild the noted commit with `bun run build:release`, reinstall it with sections 1 and 2 of the [macOS Trust Anchor Setup and Migration Guide](trust-anchor.md), and re-provision every item with that build's `credentials-provisioner`, since items pinned to the Developer ID launcher are unreadable to an ad-hoc one.
+**Rollback.** Fix forward first: re-run step 4 for any label step 5 does not report ready. To return to the ad-hoc build, rebuild the noted commit with `bun run build:release`, reinstall it with sections 1 and 2 of the [macOS Trust Anchor Setup and Migration Guide](trust-anchor.md), and re-provision every item with that build's `credentials-provisioner`, since items pinned to the Developer ID launcher are unreadable to an ad-hoc one.
 
 ## 6. Linux Notes
 
