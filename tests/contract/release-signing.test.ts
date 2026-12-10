@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   parseBuildReleaseArgs,
@@ -14,6 +14,7 @@ import {
   readAppleTeamId,
   releaseSigningIdentifier,
   runToolSync,
+  signAndVerifyReleaseBinary,
   type SignedReleaseBinary,
 } from "../../scripts/release-signing.ts";
 import { testFolder } from "../support/test-folder.ts";
@@ -216,6 +217,95 @@ describe("release signing identities, requirements, and guards", () => {
       50,
     );
     expect(timeoutRun.exitCode).toBe(124);
+  });
+
+  test("verifies Developer ID requirement for non-ad-hoc signing and skips it for ad-hoc builds", () => {
+    const root = testFolder("ac-70-codesign-stub-");
+    try {
+      const binaryPath = join(root, "credentials");
+      const logPath = join(root, "codesign.log");
+      const stubPath = join(root, "codesign-stub.sh");
+      const identifier = releaseSigningIdentifier("credentials");
+      const expectedRequirement = buildDeveloperIdRequirement(identifier);
+      writeFileSync(binaryPath, "stub-binary");
+
+      const writeStub = (failTestRequirement: boolean): void => {
+        const script = [
+          "#!/bin/sh",
+          `printf '%s\\n' "$*" >> "${logPath}"`,
+          'for arg in "$@"; do',
+          '  if [ "$arg" = "--test-requirement" ]; then',
+          ...(failTestRequirement
+            ? [
+                '    printf "%s\\n" "failed to satisfy specified code requirement" >&2',
+                "    exit 3",
+              ]
+            : ["    exit 0"]),
+          "  fi",
+          "done",
+          'if [ "$1" = "-dv" ]; then',
+          `  printf "Identifier=%s\\nCodeDirectory v=20500 size=100 flags=0x10000(runtime)\\n" "${identifier}" >&2`,
+          "  exit 0",
+          "fi",
+          'if [ "$1" = "-d" ]; then',
+          "  exit 0",
+          "fi",
+          "exit 0",
+        ].join("\n");
+        writeFileSync(stubPath, `${script}\n`);
+        chmodSync(stubPath, 0o755);
+      };
+
+      writeStub(true);
+      const devIdRejected = signAndVerifyReleaseBinary({
+        codesignPath: stubPath,
+        binaryPath,
+        sign: "Developer ID Application: Nathan Vale (6428AK7884)",
+        identifier,
+        timestamp: true,
+        cwd: root,
+      });
+      expect(devIdRejected.ok).toBe(false);
+      if (!devIdRejected.ok) {
+        expect(devIdRejected.code).toBe("codesign-failed");
+        expect(devIdRejected.message).toContain(pinnedAppleTeamId.value);
+        expect(devIdRejected.message).toContain("Repair:");
+      }
+      const rejectedLog = readFileSync(logPath, "utf8");
+      expect(rejectedLog).toContain(
+        `--verify --strict --test-requirement ${expectedRequirement} ${binaryPath}`,
+      );
+
+      writeFileSync(logPath, "");
+      writeStub(false);
+      const devIdAccepted = signAndVerifyReleaseBinary({
+        codesignPath: stubPath,
+        binaryPath,
+        sign: "Developer ID Application: Nathan Vale (6428AK7884)",
+        identifier,
+        timestamp: true,
+        cwd: root,
+      });
+      expect(devIdAccepted.ok).toBe(true);
+      expect(readFileSync(logPath, "utf8")).toContain(
+        `--verify --strict --test-requirement ${expectedRequirement} ${binaryPath}`,
+      );
+
+      writeFileSync(logPath, "");
+      writeStub(true);
+      const adHocAccepted = signAndVerifyReleaseBinary({
+        codesignPath: stubPath,
+        binaryPath,
+        sign: "-",
+        identifier,
+        timestamp: false,
+        cwd: root,
+      });
+      expect(adHocAccepted.ok).toBe(true);
+      expect(readFileSync(logPath, "utf8")).not.toContain("--test-requirement");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

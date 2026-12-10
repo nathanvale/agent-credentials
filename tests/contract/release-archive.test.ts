@@ -2,11 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -39,75 +41,92 @@ function spawnQuiet(command: readonly string[], cwd: string) {
   });
 }
 
-function buildArchiveArgs(options: {
-  readonly version: string;
-  readonly platform: string;
-  readonly inputDir: string;
-  readonly outDir: string;
-  readonly packageJsonPath?: string;
-}): string[] {
+function archiveArgs(
+  version: string,
+  platform: string,
+  inputDir: string,
+  outDir: string,
+  packageJsonPath?: string,
+): string[] {
   return [
     "--version",
-    options.version,
+    version,
     "--platform",
-    options.platform,
+    platform,
     "--input-dir",
-    options.inputDir,
+    inputDir,
     "--out-dir",
-    options.outDir,
-    ...(options.packageJsonPath === undefined
+    outDir,
+    ...(packageJsonPath === undefined
       ? []
-      : ["--package-json", options.packageJsonPath]),
+      : ["--package-json", packageJsonPath]),
   ];
+}
+
+function withTestRoot(prefix: string, body: (root: string) => void): void {
+  const root = testFolder(prefix);
+  try {
+    body(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function writeLinuxFixture(
+  dir: string,
+  bin: string | Buffer = "bin",
+  broker: string | Buffer = "broker",
+): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "credentials-bin"), bin);
+  writeFileSync(join(dir, "credentials-broker"), broker);
+}
+
+function expectFailure(
+  result:
+    | { readonly ok: true }
+    | { readonly ok: false; readonly code: string; readonly message: string },
+  expectedCode: string,
+  expectedFragment?: string,
+): void {
+  expect(result.ok).toBe(false);
+  if (!result.ok) {
+    expect(result.code).toBe(expectedCode);
+    expect(result.message).toContain("Repair:");
+    if (expectedFragment !== undefined) {
+      expect(result.message).toContain(expectedFragment);
+    }
+  }
 }
 
 describe("deterministic release archive builder and checksum verification", () => {
   test("produces byte-identical tar.gz digests across repeated runs and extracts cleanly with real tar", () => {
-    const root = testFolder("ac-70-archive-det-");
-    try {
+    withTestRoot("ac-70-archive-det-", (root) => {
       const inputDir = join(root, "input");
       const outDirOne = join(root, "out-1");
       const outDirTwo = join(root, "out-2");
       const extractDir = join(root, "extract");
-      mkdirSync(inputDir, { recursive: true });
       mkdirSync(extractDir, { recursive: true });
 
       const pkgPath = writeFixturePackageJson(root, "1.2.3");
       const binPayload = Buffer.from("#!/bin/sh\necho credentials-bin\n");
       const brokerPayload = Buffer.alloc(1025, 0x42);
-      writeFileSync(join(inputDir, "credentials-bin"), binPayload);
-      writeFileSync(join(inputDir, "credentials-broker"), brokerPayload);
+      writeLinuxFixture(inputDir, binPayload, brokerPayload);
 
       const first = runReleaseArchive(
-        buildArchiveArgs({
-          version: "v1.2.3",
-          platform: "linux-arm64",
-          inputDir,
-          outDir: outDirOne,
-          packageJsonPath: pkgPath,
-        }),
+        archiveArgs("v1.2.3", "linux-arm64", inputDir, outDirOne, pkgPath),
         root,
       );
       expect(first.ok).toBe(true);
 
       const mutatedTime = new Date("2020-01-01T00:00:00Z");
-      utimesSync(join(inputDir, "credentials-bin"), mutatedTime, mutatedTime);
-      utimesSync(
-        join(inputDir, "credentials-broker"),
-        mutatedTime,
-        mutatedTime,
-      );
-      chmodSync(join(inputDir, "credentials-bin"), 0o600);
-      chmodSync(join(inputDir, "credentials-broker"), 0o600);
+      for (const name of ["credentials-bin", "credentials-broker"]) {
+        utimesSync(join(inputDir, name), mutatedTime, mutatedTime);
+        chmodSync(join(inputDir, name), 0o600);
+      }
 
       const second = runReleaseArchive(
-        buildArchiveArgs({
-          version: "1.2.3",
-          platform: "linux-arm64",
-          inputDir,
-          outDir: outDirTwo,
-          packageJsonPath: pkgPath,
-        }),
+        archiveArgs("1.2.3", "linux-arm64", inputDir, outDirTwo, pkgPath),
         root,
       );
       expect(second.ok).toBe(true);
@@ -127,22 +146,21 @@ describe("deterministic release archive builder and checksum verification", () =
         .digest("hex");
       expect(first.sha256).toBe(independentDigest);
       expect(bytesOne.equals(bytesTwo)).toBe(true);
-      expect(bytesOne[0]).toBe(0x1f);
-      expect(bytesOne[1]).toBe(0x8b);
-      expect(bytesOne[4]).toBe(0);
-      expect(bytesOne[5]).toBe(0);
-      expect(bytesOne[6]).toBe(0);
-      expect(bytesOne[7]).toBe(0);
-      expect(bytesOne[9]).toBe(0x03);
+      expect([
+        bytesOne[0],
+        bytesOne[1],
+        bytesOne[4],
+        bytesOne[5],
+        bytesOne[6],
+        bytesOne[7],
+        bytesOne[9],
+      ]).toEqual([0x1f, 0x8b, 0, 0, 0, 0, 0x03]);
 
       const sumsText = readFileSync(first.checksumsPath, "utf8");
       expect(sumsText).toBe(`${first.sha256}  ${first.archiveFilename}\n`);
-
-      const verified = verifyReleaseArchiveChecksum(
-        first.archivePath,
-        first.checksumsPath,
-      );
-      expect(verified.ok).toBe(true);
+      expect(
+        verifyReleaseArchiveChecksum(first.archivePath, first.checksumsPath).ok,
+      ).toBe(true);
 
       const extracted = spawnQuiet(
         ["tar", "-xzf", first.archivePath, "-C", extractDir],
@@ -161,20 +179,14 @@ describe("deterministic release archive builder and checksum verification", () =
           brokerPayload,
         ),
       ).toBe(true);
-      expect(statSync(join(extractDir, "credentials-bin")).mode & 0o777).toBe(
-        0o755,
-      );
-      expect(
-        statSync(join(extractDir, "credentials-broker")).mode & 0o777,
-      ).toBe(0o755);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+      for (const name of ["credentials-bin", "credentials-broker"]) {
+        expect(statSync(join(extractDir, name)).mode & 0o777).toBe(0o755);
+      }
+    });
   });
 
   test("handles 512-byte tar block boundaries cleanly across generated payload sizes", () => {
-    const root = testFolder("ac-70-archive-sizes-");
-    try {
+    withTestRoot("ac-70-archive-sizes-", (root) => {
       const pkgPath = writeFixturePackageJson(root, "0.4.0");
       const boundarySizes = [0, 1, 511, 512, 513, 1024] as const;
 
@@ -192,13 +204,7 @@ describe("deterministic release archive builder and checksum verification", () =
         chmodSync(join(inputDir, "credentials"), 0o644);
 
         const built = runReleaseArchive(
-          buildArchiveArgs({
-            version: "0.4.0",
-            platform: "darwin-arm64",
-            inputDir,
-            outDir,
-            packageJsonPath: pkgPath,
-          }),
+          archiveArgs("0.4.0", "darwin-arm64", inputDir, outDir, pkgPath),
           root,
         );
         expect(built.ok, `size ${String(size)}`).toBe(true);
@@ -216,80 +222,47 @@ describe("deterministic release archive builder and checksum verification", () =
           readFileSync(join(extractDir, "credentials-bin")).equals(binBytes),
         ).toBe(true);
       }
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    });
   });
 
   test("fails closed on version mismatch, invalid semver, missing required binary, and 1-byte archive tampering", () => {
-    const root = testFolder("ac-70-archive-nc-");
-    try {
+    withTestRoot("ac-70-archive-nc-", (root) => {
       const inputDir = join(root, "input");
       const outDir = join(root, "out");
       mkdirSync(inputDir, { recursive: true });
       const pkgPath = writeFixturePackageJson(root, "2.0.0");
 
-      const invalidSemver = parseReleaseArchiveArgs(
-        buildArchiveArgs({
-          version: "2.0",
-          platform: "linux-x64",
-          inputDir,
-          outDir,
-        }),
+      expectFailure(
+        parseReleaseArchiveArgs(
+          archiveArgs("2.0", "linux-x64", inputDir, outDir),
+        ),
+        "usage",
       );
-      expect(invalidSemver.ok).toBe(false);
-      if (!invalidSemver.ok) {
-        expect(invalidSemver.code).toBe("usage");
-        expect(invalidSemver.message).toContain("Repair:");
-      }
 
-      writeFileSync(join(inputDir, "credentials-bin"), "bin");
-      writeFileSync(join(inputDir, "credentials-broker"), "broker");
+      writeLinuxFixture(inputDir);
 
-      const mismatch = runReleaseArchive(
-        buildArchiveArgs({
-          version: "2.0.1",
-          platform: "linux-x64",
-          inputDir,
-          outDir,
-          packageJsonPath: pkgPath,
-        }),
-        root,
+      expectFailure(
+        runReleaseArchive(
+          archiveArgs("2.0.1", "linux-x64", inputDir, outDir, pkgPath),
+          root,
+        ),
+        "version-mismatch",
       );
-      expect(mismatch.ok).toBe(false);
-      if (!mismatch.ok) {
-        expect(mismatch.code).toBe("version-mismatch");
-        expect(mismatch.message).toContain("Repair:");
-      }
 
       const missingDir = join(root, "missing-input");
       mkdirSync(missingDir, { recursive: true });
       writeFileSync(join(missingDir, "credentials"), "launcher-only");
-      const missingBinary = runReleaseArchive(
-        buildArchiveArgs({
-          version: "2.0.0",
-          platform: "darwin-arm64",
-          inputDir: missingDir,
-          outDir,
-          packageJsonPath: pkgPath,
-        }),
-        root,
+      expectFailure(
+        runReleaseArchive(
+          archiveArgs("2.0.0", "darwin-arm64", missingDir, outDir, pkgPath),
+          root,
+        ),
+        "missing-input",
+        "credentials-bin",
       );
-      expect(missingBinary.ok).toBe(false);
-      if (!missingBinary.ok) {
-        expect(missingBinary.code).toBe("missing-input");
-        expect(missingBinary.message).toContain("credentials-bin");
-        expect(missingBinary.message).toContain("Repair:");
-      }
 
       const good = runReleaseArchive(
-        buildArchiveArgs({
-          version: "2.0.0",
-          platform: "linux-x64",
-          inputDir,
-          outDir,
-          packageJsonPath: pkgPath,
-        }),
+        archiveArgs("2.0.0", "linux-x64", inputDir, outDir, pkgPath),
         root,
       );
       expect(good.ok).toBe(true);
@@ -300,70 +273,47 @@ describe("deterministic release archive builder and checksum verification", () =
       tampered[lastIndex] = (tampered[lastIndex] ?? 0) ^ 0xff;
       writeFileSync(good.archivePath, tampered);
 
-      const checkTampered = verifyReleaseArchiveChecksum(
-        good.archivePath,
-        good.checksumsPath,
+      expectFailure(
+        verifyReleaseArchiveChecksum(good.archivePath, good.checksumsPath),
+        "checksum-mismatch",
       );
-      expect(checkTampered.ok).toBe(false);
-      if (!checkTampered.ok) {
-        expect(checkTampered.code).toBe("checksum-mismatch");
-      }
 
       const badPkgPath = join(root, "bad-package.json");
       writeFileSync(badPkgPath, JSON.stringify({ name: "agent-credentials" }));
-      const missingPkgVersion = runReleaseArchive(
-        buildArchiveArgs({
-          version: "2.0.0",
-          platform: "linux-x64",
-          inputDir,
-          outDir,
-          packageJsonPath: badPkgPath,
-        }),
-        root,
+      expectFailure(
+        runReleaseArchive(
+          archiveArgs("2.0.0", "linux-x64", inputDir, outDir, badPkgPath),
+          root,
+        ),
+        "version-mismatch",
       );
-      expect(missingPkgVersion.ok).toBe(false);
-      if (!missingPkgVersion.ok) {
-        expect(missingPkgVersion.code).toBe("version-mismatch");
-        expect(missingPkgVersion.message).toContain("Repair:");
-      }
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    });
   });
 
   test("upserts sorted multi-platform entries in SHA256SUMS.txt and fails closed on corrupt checksums", () => {
-    const root = testFolder("ac-70-archive-multi-");
-    try {
+    withTestRoot("ac-70-archive-multi-", (root) => {
       const linuxIn = join(root, "linux-in");
       const darwinIn = join(root, "darwin-in");
       const outDir = join(root, "out");
-      mkdirSync(linuxIn, { recursive: true });
       mkdirSync(darwinIn, { recursive: true });
       const pkgPath = writeFixturePackageJson(root, "1.5.0");
 
-      writeFileSync(join(linuxIn, "credentials-bin"), "linux-bin-v1");
-      writeFileSync(join(linuxIn, "credentials-broker"), "linux-broker-v1");
+      writeLinuxFixture(linuxIn, "linux-bin-v1", "linux-broker-v1");
       writeFileSync(join(darwinIn, "credentials"), "darwin-launcher");
       writeFileSync(join(darwinIn, "credentials-bin"), "darwin-bin");
 
-      const linuxArgs = buildArchiveArgs({
-        version: "1.5.0",
-        platform: "linux-x64",
-        inputDir: linuxIn,
+      const linuxArgs = archiveArgs(
+        "1.5.0",
+        "linux-x64",
+        linuxIn,
         outDir,
-        packageJsonPath: pkgPath,
-      });
+        pkgPath,
+      );
       const linuxRes = runReleaseArchive(linuxArgs, root);
       expect(linuxRes.ok).toBe(true);
 
       const darwinRes = runReleaseArchive(
-        buildArchiveArgs({
-          version: "1.5.0",
-          platform: "darwin-arm64",
-          inputDir: darwinIn,
-          outDir,
-          packageJsonPath: pkgPath,
-        }),
+        archiveArgs("1.5.0", "darwin-arm64", darwinIn, outDir, pkgPath),
         root,
       );
       expect(darwinRes.ok).toBe(true);
@@ -372,18 +322,12 @@ describe("deterministic release archive builder and checksum verification", () =
       expect(readFileSync(darwinRes.checksumsPath, "utf8")).toBe(
         `${darwinRes.sha256}  ${darwinRes.archiveFilename}\n${linuxRes.sha256}  ${linuxRes.archiveFilename}\n`,
       );
-      expect(
-        verifyReleaseArchiveChecksum(
-          linuxRes.archivePath,
-          linuxRes.checksumsPath,
-        ).ok,
-      ).toBe(true);
-      expect(
-        verifyReleaseArchiveChecksum(
-          darwinRes.archivePath,
-          darwinRes.checksumsPath,
-        ).ok,
-      ).toBe(true);
+      for (const entry of [linuxRes, darwinRes]) {
+        expect(
+          verifyReleaseArchiveChecksum(entry.archivePath, entry.checksumsPath)
+            .ok,
+        ).toBe(true);
+      }
 
       writeFileSync(join(linuxIn, "credentials-bin"), "linux-bin-v2");
       const linuxUpdated = runReleaseArchive(linuxArgs, root);
@@ -395,44 +339,24 @@ describe("deterministic release archive builder and checksum verification", () =
       );
 
       writeFileSync(linuxUpdated.checksumsPath, "not-a-valid-sha256-line\n");
-      const malformed = runReleaseArchive(linuxArgs, root);
-      expect(malformed.ok).toBe(false);
-      if (!malformed.ok) {
-        expect(malformed.code).toBe("io-error");
-        expect(malformed.message).toContain("Repair:");
-      }
+      expectFailure(runReleaseArchive(linuxArgs, root), "io-error");
 
       rmSync(linuxUpdated.checksumsPath);
       mkdirSync(linuxUpdated.checksumsPath);
-      const nonFile = runReleaseArchive(linuxArgs, root);
-      expect(nonFile.ok).toBe(false);
-      if (!nonFile.ok) {
-        expect(nonFile.code).toBe("io-error");
-        expect(nonFile.message).toContain("Repair:");
-      }
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+      expectFailure(runReleaseArchive(linuxArgs, root), "io-error");
+    });
   });
 
   test("resolves relative paths against caller cwd while defaulting omitted package.json to repoRoot", () => {
-    const root = testFolder("ac-70-archive-cwd-");
-    try {
+    withTestRoot("ac-70-archive-cwd-", (root) => {
       const fakeRepo = join(root, "repo");
       const callerCwd = join(root, "caller");
       mkdirSync(fakeRepo, { recursive: true });
-      mkdirSync(join(callerCwd, "in"), { recursive: true });
       writeFixturePackageJson(fakeRepo, "4.2.0");
-      writeFileSync(join(callerCwd, "in", "credentials-bin"), "bin");
-      writeFileSync(join(callerCwd, "in", "credentials-broker"), "broker");
+      writeLinuxFixture(join(callerCwd, "in"));
 
       const result = runReleaseArchive(
-        buildArchiveArgs({
-          version: "4.2.0",
-          platform: "linux-x64",
-          inputDir: "in",
-          outDir: "out",
-        }),
+        archiveArgs("4.2.0", "linux-x64", "in", "out"),
         fakeRepo,
         callerCwd,
       );
@@ -441,9 +365,7 @@ describe("deterministic release archive builder and checksum verification", () =
       expect(result.archivePath).toBe(
         join(callerCwd, "out", "agent-credentials-v4.2.0-linux-x64.tar.gz"),
       );
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    });
   });
 
   test("CLI entrypoint exits non-zero on usage failure and zero on valid run", () => {
@@ -451,26 +373,17 @@ describe("deterministic release archive builder and checksum verification", () =
     expect(badCli.exitCode).toBe(2);
     expect(badCli.stderr.toString()).toContain("Repair:");
 
-    const root = testFolder("ac-70-archive-cli-");
-    try {
+    withTestRoot("ac-70-archive-cli-", (root) => {
       const inputDir = join(root, "in");
       const outDir = join(root, "out");
-      mkdirSync(inputDir, { recursive: true });
       const pkgPath = writeFixturePackageJson(root, "3.1.0");
-      writeFileSync(join(inputDir, "credentials-bin"), "bin");
-      writeFileSync(join(inputDir, "credentials-broker"), "broker");
+      writeLinuxFixture(inputDir);
 
       const goodCli = spawnQuiet(
         [
           "bun",
           "scripts/release-archive.ts",
-          ...buildArchiveArgs({
-            version: "v3.1.0",
-            platform: "linux-arm64",
-            inputDir,
-            outDir,
-            packageJsonPath: pkgPath,
-          }),
+          ...archiveArgs("v3.1.0", "linux-arm64", inputDir, outDir, pkgPath),
         ],
         repoRoot,
       );
@@ -490,8 +403,86 @@ describe("deterministic release archive builder and checksum verification", () =
           .update(readFileSync(expectedArchive))
           .digest("hex"),
       });
+    });
+  });
+
+  test("returns structured errors with Repair on unreadable input, directory-in-place-of-file, and broken symlink", () => {
+    const root = testFolder("ac-70-archive-io-");
+    const unreadableFile = join(root, "unreadable", "credentials-bin");
+    try {
+      const pkgPath = writeFixturePackageJson(root, "1.0.0");
+      const outDir = join(root, "out");
+
+      const runIoCase = (inputDir: string) =>
+        runReleaseArchive(
+          archiveArgs("1.0.0", "linux-x64", inputDir, outDir, pkgPath),
+          root,
+        );
+
+      const dirInput = join(root, "dir-entry");
+      mkdirSync(join(dirInput, "credentials-bin"), { recursive: true });
+      writeFileSync(join(dirInput, "credentials-broker"), "broker");
+      expectFailure(runIoCase(dirInput), "missing-input");
+
+      const symlinkInput = join(root, "symlink-entry");
+      mkdirSync(symlinkInput, { recursive: true });
+      symlinkSync(
+        join(root, "does-not-exist"),
+        join(symlinkInput, "credentials-bin"),
+      );
+      writeFileSync(join(symlinkInput, "credentials-broker"), "broker");
+      expectFailure(runIoCase(symlinkInput), "missing-input");
+
+      if (process.getuid?.() !== 0) {
+        const unreadableInput = join(root, "unreadable");
+        writeLinuxFixture(unreadableInput);
+        chmodSync(unreadableFile, 0o000);
+        expectFailure(runIoCase(unreadableInput), "io-error");
+      }
     } finally {
+      if (existsSync(unreadableFile)) {
+        chmodSync(unreadableFile, 0o600);
+      }
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test("fails closed on duplicate filenames and trailing malformed lines in SHA256SUMS.txt", () => {
+    withTestRoot("ac-70-archive-manifest-", (root) => {
+      const inputDir = join(root, "in");
+      const outDir = join(root, "out");
+      const pkgPath = writeFixturePackageJson(root, "1.1.0");
+      writeLinuxFixture(inputDir);
+
+      const args = archiveArgs("1.1.0", "linux-x64", inputDir, outDir, pkgPath);
+      const created = runReleaseArchive(args, root);
+      expect(created.ok).toBe(true);
+      if (!created.ok) return;
+
+      const validLine = `${created.sha256}  ${created.archiveFilename}`;
+      const bogusDigest = "0".repeat(64);
+
+      writeFileSync(created.checksumsPath, `${validLine}\nnot-a-valid-line\n`);
+      expectFailure(
+        verifyReleaseArchiveChecksum(
+          created.archivePath,
+          created.checksumsPath,
+        ),
+        "invalid-checksums",
+      );
+
+      writeFileSync(
+        created.checksumsPath,
+        `${validLine}\n${bogusDigest}  ${created.archiveFilename}\n`,
+      );
+      expectFailure(
+        verifyReleaseArchiveChecksum(
+          created.archivePath,
+          created.checksumsPath,
+        ),
+        "invalid-checksums",
+      );
+      expectFailure(runReleaseArchive(args, root), "io-error");
+    });
   });
 });

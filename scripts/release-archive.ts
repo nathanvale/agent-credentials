@@ -80,6 +80,17 @@ const platformRequiredEntries: Readonly<
   "linux-arm64": ["credentials-bin", "credentials-broker"],
 };
 
+function errorDetail(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function failResult<C extends string>(
+  code: C,
+  message: string,
+): { readonly ok: false; readonly code: C; readonly message: string } {
+  return { ok: false, code, message };
+}
+
 export function readReleaseVersion(raw: unknown): ReleaseVersion | undefined {
   if (typeof raw !== "string") return undefined;
   const normalized = raw.startsWith("v") ? raw.slice(1) : raw;
@@ -125,12 +136,7 @@ export function parseReleaseArchiveArgs(
       allowPositionals: false,
     }).values;
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return {
-      ok: false,
-      code: "usage",
-      message: `${detail}. Repair: ${usageLine}`,
-    };
+    return failResult("usage", `${errorDetail(error)}. Repair: ${usageLine}`);
   }
   const rawVersion = values.version;
   const rawPlatform = values.platform;
@@ -144,26 +150,23 @@ export function parseReleaseArchiveArgs(
     rawOutDir === undefined ||
     rawOutDir.trim() === ""
   ) {
-    return {
-      ok: false,
-      code: "usage",
-      message: `Missing required options (--version, --platform, --input-dir, --out-dir). Repair: ${usageLine}`,
-    };
+    return failResult(
+      "usage",
+      `Missing required options (--version, --platform, --input-dir, --out-dir). Repair: ${usageLine}`,
+    );
   }
   const version = readReleaseVersion(rawVersion);
   if (version === undefined) {
-    return {
-      ok: false,
-      code: "usage",
-      message: `Invalid --version "${rawVersion}". Repair: pass semantic version X.Y.Z or vX.Y.Z.`,
-    };
+    return failResult(
+      "usage",
+      `Invalid --version "${rawVersion}". Repair: pass semantic version X.Y.Z or vX.Y.Z.`,
+    );
   }
   if (!isReleaseArchivePlatform(rawPlatform)) {
-    return {
-      ok: false,
-      code: "usage",
-      message: `Invalid --platform "${rawPlatform}". Repair: pass darwin-arm64, linux-x64, or linux-arm64.`,
-    };
+    return failResult(
+      "usage",
+      `Invalid --platform "${rawPlatform}". Repair: pass darwin-arm64, linux-x64, or linux-arm64.`,
+    );
   }
   const rawPackageJson = values["package-json"];
   return {
@@ -252,23 +255,19 @@ function readPackageVersion(packageJsonPath: string):
   try {
     rawText = readFileSync(packageJsonPath, "utf8");
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return {
-      ok: false,
-      code: "io-error",
-      message: `Cannot read ${packageJsonPath}: ${detail}. Repair: pass a valid --package-json path.`,
-    };
+    return failResult(
+      "io-error",
+      `Cannot read ${packageJsonPath}: ${errorDetail(error)}. Repair: pass a valid --package-json path.`,
+    );
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawText);
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return {
-      ok: false,
-      code: "io-error",
-      message: `Invalid JSON in ${packageJsonPath}: ${detail}. Repair: fix package.json syntax.`,
-    };
+    return failResult(
+      "io-error",
+      `Invalid JSON in ${packageJsonPath}: ${errorDetail(error)}. Repair: fix package.json syntax.`,
+    );
   }
   const rawVersion: unknown =
     typeof parsed === "object" && parsed !== null
@@ -276,11 +275,10 @@ function readPackageVersion(packageJsonPath: string):
       : undefined;
   const version = readReleaseVersion(rawVersion);
   if (version === undefined) {
-    return {
-      ok: false,
-      code: "version-mismatch",
-      message: `package.json at ${packageJsonPath} has invalid version "${String(rawVersion)}". Repair: set a valid X.Y.Z version in package.json.`,
-    };
+    return failResult(
+      "version-mismatch",
+      `package.json at ${packageJsonPath} has invalid version "${String(rawVersion)}". Repair: set a valid X.Y.Z version in package.json.`,
+    );
   }
   return { ok: true, version };
 }
@@ -290,32 +288,69 @@ function loadRequiredEntries(
   platform: ReleaseArchivePlatform,
 ):
   | { readonly ok: true; readonly entries: readonly TarEntry[] }
-  | { readonly ok: false; readonly message: string } {
+  | {
+      readonly ok: false;
+      readonly code: "missing-input" | "io-error";
+      readonly message: string;
+    } {
   let resolvedInputDir: string;
   try {
     resolvedInputDir = realpathSync(inputDir);
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return {
-      ok: false,
-      message: `Cannot resolve --input-dir ${inputDir}: ${detail}. Repair: pass an existing folder containing compiled release binaries.`,
-    };
+    return failResult(
+      "missing-input",
+      `Cannot resolve --input-dir ${inputDir}: ${errorDetail(error)}. Repair: pass an existing folder containing compiled release binaries.`,
+    );
   }
   const entries: TarEntry[] = [];
   for (const name of platformRequiredEntries[platform]) {
     const fullPath = join(resolvedInputDir, name);
-    const stat = lstatSync(fullPath, { throwIfNoEntry: false });
-    if (stat === undefined || !stat.isFile()) {
+    try {
+      const stat = lstatSync(fullPath, { throwIfNoEntry: false });
+      if (stat === undefined || !stat.isFile()) {
+        return failResult(
+          "missing-input",
+          `Missing required regular file "${name}" in ${resolvedInputDir} for ${platform}. Repair: build all required binaries before running bun run release:archive.`,
+        );
+      }
+      entries.push({
+        path: name,
+        content: readFileSync(fullPath),
+        mode: tarExecutableMode,
+      });
+    } catch (error) {
+      return failResult(
+        "io-error",
+        `Cannot read required file "${name}" in ${resolvedInputDir}: ${errorDetail(error)}. Repair: verify permissions on ${fullPath} and rerun bun run release:archive.`,
+      );
+    }
+  }
+  return { ok: true, entries };
+}
+
+function parseChecksumsManifest(
+  text: string,
+  checksumsPath: string,
+):
+  | { readonly ok: true; readonly entries: Map<string, string> }
+  | { readonly ok: false; readonly message: string } {
+  const entries = new Map<string, string>();
+  for (const line of text.split(/\r?\n/)) {
+    if (line === "") continue;
+    const match = sha256LinePattern.exec(line);
+    if (match === null || match[1] === undefined || match[2] === undefined) {
       return {
         ok: false,
-        message: `Missing required regular file "${name}" in ${resolvedInputDir} for ${platform}. Repair: build all required binaries before running bun run release:archive.`,
+        message: `Malformed line in ${checksumsPath}. Repair: fix or remove ${checksumsPath} and rerun bun run release:archive.`,
       };
     }
-    entries.push({
-      path: name,
-      content: readFileSync(fullPath),
-      mode: tarExecutableMode,
-    });
+    if (entries.has(match[2])) {
+      return {
+        ok: false,
+        message: `Duplicate SHA-256 entry for ${match[2]} in ${checksumsPath}. Repair: fix or remove ${checksumsPath} and rerun bun run release:archive.`,
+      };
+    }
+    entries.set(match[2], match[1]);
   }
   return { ok: true, entries };
 }
@@ -335,20 +370,10 @@ function readExistingChecksums(
       message: `Existing ${checksumsPath} is not a regular file. Repair: remove or replace ${checksumsPath} and rerun bun run release:archive.`,
     };
   }
-  const text = readFileSync(checksumsPath, "utf8");
-  const entries = new Map<string, string>();
-  for (const line of text.split(/\r?\n/)) {
-    if (line === "") continue;
-    const match = sha256LinePattern.exec(line);
-    if (match === null || match[1] === undefined || match[2] === undefined) {
-      return {
-        ok: false,
-        message: `Malformed line in ${checksumsPath}. Repair: fix or remove ${checksumsPath} and rerun bun run release:archive.`,
-      };
-    }
-    entries.set(match[2], match[1]);
-  }
-  return { ok: true, entries };
+  return parseChecksumsManifest(
+    readFileSync(checksumsPath, "utf8"),
+    checksumsPath,
+  );
 }
 
 function formatChecksums(entries: ReadonlyMap<string, string>): string {
@@ -371,17 +396,14 @@ export function runReleaseArchive(
   const pkgVersion = readPackageVersion(pkgPath);
   if (!pkgVersion.ok) return pkgVersion;
   if (pkgVersion.version.value !== options.version.value) {
-    return {
-      ok: false,
-      code: "version-mismatch",
-      message: `Requested --version "${options.version.value}" does not match package.json version "${pkgVersion.version.value}". Repair: align --version with package.json before archiving.`,
-    };
+    return failResult(
+      "version-mismatch",
+      `Requested --version "${options.version.value}" does not match package.json version "${pkgVersion.version.value}". Repair: align --version with package.json before archiving.`,
+    );
   }
 
   const loaded = loadRequiredEntries(options.inputDir, options.platform);
-  if (!loaded.ok) {
-    return { ok: false, code: "missing-input", message: loaded.message };
-  }
+  if (!loaded.ok) return loaded;
 
   const archiveFilename = `agent-credentials-v${options.version.value}-${options.platform}.tar.gz`;
   const archivePath = join(options.outDir, archiveFilename);
@@ -389,9 +411,7 @@ export function runReleaseArchive(
 
   try {
     const existing = readExistingChecksums(checksumsPath);
-    if (!existing.ok) {
-      return { ok: false, code: "io-error", message: existing.message };
-    }
+    if (!existing.ok) return failResult("io-error", existing.message);
     const archiveBytes = createDeterministicTarGz(loaded.entries);
     const sha256 = createHash("sha256").update(archiveBytes).digest("hex");
     existing.entries.set(archiveFilename, sha256);
@@ -407,12 +427,10 @@ export function runReleaseArchive(
       sha256,
     };
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return {
-      ok: false,
-      code: "io-error",
-      message: `Failed writing release archive in ${options.outDir}: ${detail}. Repair: pass a writable folder to --out-dir and rerun bun run release:archive.`,
-    };
+    return failResult(
+      "io-error",
+      `Failed writing release archive in ${options.outDir}: ${errorDetail(error)}. Repair: pass a writable folder to --out-dir and rerun bun run release:archive.`,
+    );
   }
 }
 
@@ -426,50 +444,36 @@ export function verifyReleaseArchiveChecksum(
     const archiveStat = lstatSync(archivePath);
     const checksumsStat = lstatSync(checksumsPath);
     if (!archiveStat.isFile() || !checksumsStat.isFile()) {
-      return {
-        ok: false,
-        code: "io-error",
-        message:
-          "Archive and SHA256SUMS.txt must be regular files. Repair: regenerate the release archive.",
-      };
+      return failResult(
+        "io-error",
+        "Archive and SHA256SUMS.txt must be regular files. Repair: regenerate the release archive.",
+      );
     }
     checksumsText = readFileSync(checksumsPath, "utf8");
     archiveBytes = readFileSync(archivePath);
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return {
-      ok: false,
-      code: "io-error",
-      message: `Failed reading archive or checksums: ${detail}. Repair: verify file paths and permissions.`,
-    };
+    return failResult(
+      "io-error",
+      `Failed reading archive or checksums: ${errorDetail(error)}. Repair: verify file paths and permissions.`,
+    );
   }
 
+  const parsed = parseChecksumsManifest(checksumsText, checksumsPath);
+  if (!parsed.ok) return failResult("invalid-checksums", parsed.message);
   const expectedFilename = basename(archivePath);
-  const lines = checksumsText
-    .split(/\r?\n/)
-    .filter((line) => line.trim() !== "");
-  let expectedSha256: string | undefined;
-  for (const line of lines) {
-    const match = sha256LinePattern.exec(line);
-    if (match !== null && match[2] === expectedFilename) {
-      expectedSha256 = match[1];
-      break;
-    }
-  }
+  const expectedSha256 = parsed.entries.get(expectedFilename);
   if (expectedSha256 === undefined) {
-    return {
-      ok: false,
-      code: "invalid-checksums",
-      message: `No valid SHA-256 entry for ${expectedFilename} in ${checksumsPath}. Repair: regenerate SHA256SUMS.txt with bun run release:archive.`,
-    };
+    return failResult(
+      "invalid-checksums",
+      `No valid SHA-256 entry for ${expectedFilename} in ${checksumsPath}. Repair: regenerate SHA256SUMS.txt with bun run release:archive.`,
+    );
   }
   const actualSha256 = createHash("sha256").update(archiveBytes).digest("hex");
   if (actualSha256 !== expectedSha256) {
-    return {
-      ok: false,
-      code: "checksum-mismatch",
-      message: `SHA-256 mismatch for ${expectedFilename}: expected ${expectedSha256}, got ${actualSha256}. Repair: re-download or rebuild the release archive.`,
-    };
+    return failResult(
+      "checksum-mismatch",
+      `SHA-256 mismatch for ${expectedFilename}: expected ${expectedSha256}, got ${actualSha256}. Repair: re-download or rebuild the release archive.`,
+    );
   }
   return { ok: true, sha256: actualSha256 };
 }

@@ -212,6 +212,25 @@ export function signAndVerifyReleaseBinary(
       `codesign --verify failed for ${options.binaryPath}: ${verified.stderr.trim()}. Repair: rebuild and re-sign with bun run build:release.`,
     );
   }
+  if (options.sign !== "-") {
+    const requirement = buildDeveloperIdRequirement(options.identifier);
+    const reqVerified = runToolSync(
+      [
+        options.codesignPath,
+        "--verify",
+        "--strict",
+        "--test-requirement",
+        requirement,
+        options.binaryPath,
+      ],
+      options.cwd,
+    );
+    if (reqVerified.exitCode !== 0) {
+      return failCodesign(
+        `codesign --test-requirement failed for ${options.binaryPath} (expected team ${pinnedAppleTeamId.value}): ${reqVerified.stderr.trim()}. Repair: sign with a Developer ID Application certificate for team ${pinnedAppleTeamId.value} and rerun bun run build:release.`,
+      );
+    }
+  }
   const detailsCheck = verifyCodesignDetails(options);
   if (!detailsCheck.ok) {
     return detailsCheck;
