@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { createPublicKey, randomBytes, sign, verify } from "node:crypto";
+import {
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  randomBytes,
+  sign,
+  verify,
+} from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { readSshKey, consumeOpenSshKeyBytes } from "../../src/ssh/ssh-key.ts";
@@ -49,6 +56,11 @@ function leakNeedles(pem: string, secretBytes: readonly Uint8Array[]) {
     Buffer.from(bytes).toString("hex"),
   ]);
   return [...pemLines, ...encodings, "OPENSSH PRIVATE KEY", "PRIVATE KEY"];
+}
+
+function wrapPkcs8Pem(der: Buffer): string {
+  const body = der.toString("base64").replace(/.{1,64}/g, "$&\n");
+  return `-----BEGIN PRIVATE KEY-----\n${body}-----END PRIVATE KEY-----\n`;
 }
 
 function expectRefusalWithoutLeak(
@@ -326,5 +338,128 @@ describe("SSH key parsing for PKCS#8 and OpenSSH Ed25519 PEM", () => {
       expect(consumeOpenSshKeyBytes(keyBytes).ok).toBe(false);
       expect(keyBytes.every((byte) => byte === 0)).toBe(true);
     }
+  });
+
+  test("strict PKCS#8 parser accepts single LF and CRLF Ed25519 keys, classifies RSA-4096 and ECDSA P-256 as unsupported, and preserves encrypted precedence", () => {
+    const pair = generateEd25519Pair();
+    const lfParsed = readSshKey(pair.privateKeyPem);
+    expect(lfParsed.ok).toBe(true);
+    if (lfParsed.ok) {
+      expect(lfParsed.publicKeyOpenSsh).toBe(pair.publicKeyOpenSsh);
+    }
+
+    const crlfPem = `\r\n  \r\n${pair.privateKeyPem.replace(/\n/g, "\r\n")}\r\n`;
+    const crlfParsed = readSshKey(crlfPem);
+    expect(crlfParsed.ok).toBe(true);
+    if (crlfParsed.ok) {
+      expect(crlfParsed.publicKeyOpenSsh).toBe(pair.publicKeyOpenSsh);
+    }
+
+    const rsa = generateKeyPairSync("rsa", { modulusLength: 4096 });
+    const rsaPkcs8Pem = rsa.privateKey
+      .export({ format: "pem", type: "pkcs8" })
+      .toString();
+    expectRefusalWithoutLeak(rsaPkcs8Pem, "unsupported-key-type");
+
+    const rsaPkcs1Pem = rsa.privateKey
+      .export({ format: "pem", type: "pkcs1" })
+      .toString();
+    expectRefusalWithoutLeak(rsaPkcs1Pem, "invalid-key");
+
+    const ecdsa = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const ecdsaPkcs8Pem = ecdsa.privateKey
+      .export({ format: "pem", type: "pkcs8" })
+      .toString();
+    expectRefusalWithoutLeak(ecdsaPkcs8Pem, "unsupported-key-type");
+
+    const encryptedPem =
+      "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n";
+    expectRefusalWithoutLeak(encryptedPem, "encrypted-key");
+    expectRefusalWithoutLeak(
+      `${pair.privateKeyPem}\n${encryptedPem}`,
+      "encrypted-key",
+    );
+    const opensshPem = wrapOpensshPem(
+      buildOpensshKeyBytes(readEd25519RawPair(pair)),
+    );
+    expectRefusalWithoutLeak(`${opensshPem}\n${encryptedPem}`, "encrypted-key");
+  });
+
+  test("NC: strict PKCS#8 parser refuses multi-block PEM, surrounding junk, trailing or concatenated DER, non-canonical DER lengths, malformed base64, and oversized input", () => {
+    const first = generateEd25519Pair();
+    const second = generateEd25519Pair();
+    const firstDer = first.privateKey.export({ format: "der", type: "pkcs8" });
+    const secondDer = second.privateKey.export({
+      format: "der",
+      type: "pkcs8",
+    });
+
+    expectRefusalWithoutLeak(
+      `${first.privateKeyPem}${second.privateKeyPem}`,
+      "invalid-key",
+    );
+    expectRefusalWithoutLeak(`junk\n${first.privateKeyPem}`, "invalid-key");
+    expectRefusalWithoutLeak(`${first.privateKeyPem}junk\n`, "invalid-key");
+
+    const trailingDer = Buffer.concat([firstDer, Buffer.from([0x05, 0x00])]);
+    expect(
+      createPrivateKey({ key: trailingDer, format: "der", type: "pkcs8" })
+        .asymmetricKeyType,
+    ).toBe("ed25519");
+    expectRefusalWithoutLeak(wrapPkcs8Pem(trailingDer), "invalid-key");
+
+    const concatenatedDer = Buffer.concat([firstDer, secondDer]);
+    expect(
+      createPrivateKey({ key: concatenatedDer, format: "der", type: "pkcs8" })
+        .asymmetricKeyType,
+    ).toBe("ed25519");
+    expectRefusalWithoutLeak(wrapPkcs8Pem(concatenatedDer), "invalid-key");
+
+    const content = firstDer.subarray(2);
+    const indefiniteBer = Buffer.concat([
+      Buffer.from([0x30, 0x80]),
+      content,
+      Buffer.from([0x00, 0x00]),
+    ]);
+    const nonCanonicalLong = Buffer.concat([
+      Buffer.from([0x30, 0x81, content.length]),
+      content,
+    ]);
+    const leadingZeroSmall = Buffer.concat([
+      Buffer.from([0x30, 0x82, 0x00, content.length]),
+      content,
+    ]);
+    const leadingZeroLarge = Buffer.concat([
+      Buffer.from([0x30, 0x82, 0x00, 0x80]),
+      Buffer.alloc(0x80),
+    ]);
+    for (const badDer of [
+      indefiniteBer,
+      nonCanonicalLong,
+      leadingZeroSmall,
+      leadingZeroLarge,
+    ]) {
+      expectRefusalWithoutLeak(wrapPkcs8Pem(badDer), "invalid-key");
+    }
+
+    const base64Body = firstDer.toString("base64");
+    const blankBodyPem = `-----BEGIN PRIVATE KEY-----\n${base64Body.slice(0, 32)}\n\n${base64Body.slice(32)}\n-----END PRIVATE KEY-----\n`;
+    const shortBodyPem = `-----BEGIN PRIVATE KEY-----\n${base64Body.slice(0, -1)}\n-----END PRIVATE KEY-----\n`;
+    const nonCanonicalBase64Pem =
+      "-----BEGIN PRIVATE KEY-----\nMAIFAB==\n-----END PRIVATE KEY-----\n";
+    expect(
+      Buffer.from("MAIFAB==", "base64").equals(
+        Buffer.from([0x30, 0x02, 0x05, 0x00]),
+      ),
+    ).toBe(true);
+    for (const badPem of [blankBodyPem, shortBodyPem, nonCanonicalBase64Pem]) {
+      expectRefusalWithoutLeak(badPem, "invalid-key");
+    }
+
+    expectRefusalWithoutLeak(
+      `${" ".repeat(65_537)}${first.privateKeyPem}`,
+      "invalid-key",
+    );
+    expectRefusalWithoutLeak("é".repeat(32_769), "invalid-key");
   });
 });
