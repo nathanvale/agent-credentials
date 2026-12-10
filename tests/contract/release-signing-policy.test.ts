@@ -47,6 +47,7 @@ const contractTestsDir = join(import.meta.dir, ".");
 
 const expectedAppleTeamId = "6428AK7884";
 const expectedSigningPrefix = "com.nathanvale.agent-credentials";
+const credsOff = "persist-credentials: false";
 
 describe("release workflow security policy and darwin CI guard", () => {
   test("real .github/workflows/release.yml satisfies all signing, scoping, and pin invariants", () => {
@@ -247,6 +248,18 @@ describe("release workflow security policy and darwin CI guard", () => {
         `SIGNING_IDENTIFIER_PREFIX: "${expectedSigningPrefix}"`,
         'SIGNING_IDENTIFIER_PREFIX: "com.example.drifted"',
       ],
+      [
+        "publish-host-installer",
+        "            ${{ runner.temp }}/release-publish/host-installer.sh",
+        "",
+      ],
+      [
+        "publish-host-installer",
+        '            "$STAGE_DIR/host-installer.sh" \\',
+        "",
+      ],
+      ["publish-checkout-credentials", `\n          ${credsOff}`, ""],
+      ["publish-checkout-credentials", credsOff, "persist-credentials: true"],
     ];
     for (const [expectedRule, target, replacement] of mutations) {
       const mutated = baseYaml.replaceAll(target, replacement);

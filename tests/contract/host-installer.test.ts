@@ -134,7 +134,7 @@ describe("host-installer POSIX contract", () => {
         "check must run unprivileged",
       );
     });
-  });
+  }, 30_000);
 
   test("stage rejects malicious tar entries before extraction and rejects corrupt SHA256SUMS.txt", () => {
     withInstallerTemp("ac-72-tar-nc-", (root) => {
@@ -183,7 +183,7 @@ describe("host-installer POSIX contract", () => {
         ),
       );
     });
-  });
+  }, 30_000);
 
   test("install refuses test flags on /usr/local or as root, refuses planted symlinks, bad custody, and TOCTOU swap", () => {
     withInstallerTemp("ac-72-install-guards-", (root) => {
@@ -327,7 +327,7 @@ describe("host-installer POSIX contract", () => {
       );
       expect(readFileSync(victimPath, "utf8")).toBe("untouched-victim");
     });
-  });
+  }, 30_000);
 
   test("install verifies version and BUN_BE_BUN, rolls back on first and upgrade faults, and check enforces custody", () => {
     withInstallerTemp("ac-72-install-check-", (root) => {

@@ -363,6 +363,7 @@ export function stubCodesignEnv(
   extra?: Readonly<Record<string, string | undefined>>,
 ): Readonly<Record<string, string | undefined>> {
   writeStubCodesign(binDir);
+  writeStubUnameDarwin(binDir);
   return {
     PATH: `${binDir}:${process.env.PATH ?? ""}`,
     ...extra,

@@ -258,12 +258,34 @@ function checkSecretScoping(
   return [...envFindings, ...jobFindings, ...missingFindings];
 }
 
+function runsHostInstallerCheck(script: string, platform: string): boolean {
+  const archiveAt = script.indexOf("bun run release:archive");
+  const checkAt = script.indexOf(
+    `sh scripts/release-host-installer-check.sh ${platform}\n`,
+  );
+  return archiveAt >= 0 && checkAt > archiveAt;
+}
+
 function checkPublishJob(
   job: WorkflowJob,
   hasAttest: boolean,
 ): readonly PolicyFinding[] {
   const perms = asRecord(job.permissions) ?? {};
   const publishIf = asString(job.if) ?? "";
+  const steps = extractSteps(job);
+  const checkoutStep = steps.find((step) =>
+    (asString(step.uses) ?? "").startsWith("actions/checkout@"),
+  );
+  const attestStep = steps.find((step) =>
+    (asString(step.uses) ?? "").startsWith("actions/attest@"),
+  );
+  const subjectPath =
+    asString(asRecord(attestStep?.with)?.["subject-path"]) ?? "";
+  const releaseStep = steps.find((step) =>
+    (asString(step.run) ?? "").includes("gh release create"),
+  );
+  const releaseRun = asString(releaseStep?.run) ?? "";
+  const persists = asRecord(checkoutStep?.with)?.["persist-credentials"];
   return failedChecks([
     [
       "publish-permissions",
@@ -284,6 +306,13 @@ function checkPublishJob(
         !publishIf.includes("build-macos-adhoc"),
     ],
     ["attest-tag-only", hasAttest],
+    [
+      "publish-host-installer",
+      checkoutStep !== undefined &&
+        subjectPath.includes("host-installer.sh") &&
+        releaseRun.includes("host-installer.sh"),
+    ],
+    ["publish-checkout-credentials", persists === false],
   ]);
 }
 
@@ -357,7 +386,11 @@ function checkSignedBuildGuards(
   const signedJob = jobsMap.get("build-macos-signed");
   const signedScript =
     signedJob === undefined ? "" : jobRunScriptText(signedJob);
-  const hasForbiddenSignedFlag = hasForbiddenProbeSigning(signedScript);
+  const linuxJob = jobsMap.get("build-linux");
+  const linuxScript = linuxJob === undefined ? "" : jobRunScriptText(linuxJob);
+  const hasForbiddenSignedFlag =
+    hasForbiddenProbeSigning(signedScript) ||
+    /--allow-(?:adhoc|non-root)-for-tests\b/.test(signedScript);
   return failedChecks([
     [
       "top-permissions",
@@ -423,6 +456,14 @@ function checkSignedBuildGuards(
         signedScript.includes("Repair: verify APPLE_DEVELOPER_ID_P12_BASE64"),
     ],
     ["no-probe-signing", !hasForbiddenSignedFlag],
+    [
+      "macos-installer-smoke",
+      runsHostInstallerCheck(signedScript, "darwin-arm64"),
+    ],
+    [
+      "linux-installer-smoke",
+      runsHostInstallerCheck(linuxScript, '"$PLATFORM"'),
+    ],
   ]);
 }
 
