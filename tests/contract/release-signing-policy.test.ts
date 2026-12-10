@@ -384,6 +384,7 @@ describe("release workflow security policy and darwin CI guard", () => {
       ["verify-acl-denial", "-25293", "-00000"],
       ["verify-item-b-secret", "ITEM_B_BIN_SECRET", "REMOVED_SECRET"],
       ["provision-exec", "--program /bin/sh", "--program /bin/zsh"],
+      ["provision-exec", "--account item-a", "--account item-z"],
     ];
     for (const [expectedRule, target, replacement] of mutations) {
       const mutated = scriptText.replaceAll(target, replacement);

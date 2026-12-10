@@ -73,8 +73,8 @@ function firstPolicyRule(policy: unknown): PolicyRule | undefined {
   if (typeof label !== "string" || typeof program !== "string") {
     return undefined;
   }
-  const argList: readonly unknown[] = Array.isArray(args) ? args : [];
   if (!Array.isArray(args)) return undefined;
+  const argList: readonly unknown[] = args;
   const stringArgs: string[] = [];
   for (const arg of argList) {
     if (typeof arg !== "string") return undefined;

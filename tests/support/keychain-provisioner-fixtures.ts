@@ -323,7 +323,9 @@ export function verifyReleaseProvisionerScript(
     [
       "provision-exec",
       scriptText.includes("provision)") &&
-        scriptText.includes("--launcher /usr/local/bin/credentials") &&
+        /--account item-a \\\n\s+--launcher \/usr\/local\/bin\/credentials \\\n\s+--keychain "\$SIBLING_KC"/.test(
+          scriptText,
+        ) &&
         scriptText.includes(
           "credentials exec --label sibling-item-a --program /bin/sh --arg -c",
         ),

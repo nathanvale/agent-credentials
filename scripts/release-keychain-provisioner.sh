@@ -96,7 +96,7 @@ EOF
     exec_rc=$?
     set -e
     if [ "$exec_rc" -ne 0 ]; then
-      exec_cause="$(printf '%s' "$exec_out" | bun -e 'try { const d = JSON.parse(await Bun.stdin.text()); console.log(String(d.result?.causeCode ?? "no cause") + ": " + String(d.message ?? "no message")); } catch { console.log("no JSON envelope"); }')"
+      exec_cause="$(printf '%s' "$exec_out" | bun -e 'try { const d = JSON.parse(await Bun.stdin.text()); console.log(String(d.result?.causeCode ?? "no cause") + ": " + String(d.message ?? "no message") + " " + String(d.result?.repairAction ?? "")); } catch { console.log("no JSON envelope"); }')"
       refuse "credentials exec of sibling-item-a exited $exec_rc ($exec_cause)." "fix the cause it names in the proof policy or the provisioned item-a, then rerun provision."
     fi
     ;;
