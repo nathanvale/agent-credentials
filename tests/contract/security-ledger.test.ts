@@ -49,6 +49,9 @@ const forbiddenLocalPathTokens = [
   hostPrefix("private", "var", "folders"),
 ];
 
+const rootLevelFilePattern =
+  /^(?:LICENSE|[A-Za-z0-9][A-Za-z0-9._-]*\.(?:md|json|ts|mjs|yml|yaml|toml|sh|c|h))$/;
+
 function isPathInsideRoot(targetPath: string, rootDir: string): boolean {
   const rel = relative(rootDir, targetPath);
   return rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel);
@@ -70,8 +73,19 @@ function splitTableCells(line: string): string[] {
     .map((cell) => cell.trim());
 }
 
-function isSeparatorRow(cells: readonly string[]): boolean {
-  return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell));
+function isRepoFileToken(token: string): boolean {
+  return token.includes("/") || rootLevelFilePattern.test(token);
+}
+
+function isSeparatorRow(
+  cells: readonly string[],
+  expectedColumnCount: number,
+): boolean {
+  return (
+    cells.length === expectedColumnCount &&
+    cells.length > 0 &&
+    cells.every((cell) => /^:?-{3,}:?$/.test(cell))
+  );
 }
 
 function extractBacktickPathTokens(markdown: string): string[] {
@@ -83,10 +97,8 @@ function extractBacktickPathTokens(markdown: string): string[] {
       const cleaned = stripLineSuffix(
         rawWord.replace(/^['"(]+|['"),;]+$/g, ""),
       );
-      if (cleaned === "GLOSSARY.md" || cleaned.includes("/")) {
-        if (!isAllowedNonRepoToken(cleaned)) {
-          found.add(cleaned);
-        }
+      if (isRepoFileToken(cleaned) && !isAllowedNonRepoToken(cleaned)) {
+        found.add(cleaned);
       }
     }
   }
@@ -202,7 +214,7 @@ function validateSingleLedgerTable(
     return;
   }
   const separatorCells = splitTableCells(separatorLine);
-  if (!isSeparatorRow(separatorCells)) {
+  if (!isSeparatorRow(separatorCells, headerCells.length)) {
     errors.push(`table ${String(tableIndex + 1)} missing valid separator row`);
     return;
   }
@@ -327,6 +339,18 @@ describe("security ledger validator planted-fault self-tests", () => {
       "missing cited path: src/does-not-exist.ts",
     );
 
+    const missingRootMarkdown = validateReferencedRepoPaths(
+      "See `NONEXISTENT.md` and `missing-root.json`.",
+      ledgerPath,
+      repoRoot,
+    );
+    expect(missingRootMarkdown.errors).toContain(
+      "missing cited path: NONEXISTENT.md",
+    );
+    expect(missingRootMarkdown.errors).toContain(
+      "missing cited path: missing-root.json",
+    );
+
     const escapingLink = validateReferencedRepoPaths(
       "See [hosts](../../../../etc/hosts).",
       ledgerPath,
@@ -357,6 +381,18 @@ describe("security ledger validator planted-fault self-tests", () => {
     ].join("\n");
     const missingSepResult = validateLedgerTables(missingSeparatorTable);
     expect(missingSepResult.errors).toContain(
+      "table 1 missing valid separator row",
+    );
+
+    const narrowSeparatorTable = [
+      "| Defense | Anchor | Disposition | Owning test | Negative control |",
+      "| --- |",
+      "| A | `dfcd34d` | `fixed-and-gated` | `t` | `nc` |",
+      "| B | `dfcd34d` | `fixed-and-gated` | `t` | `nc` |",
+      "| C | `dfcd34d` | `fixed-and-gated` | `t` | `nc` |",
+    ].join("\n");
+    const narrowSeparatorResult = validateLedgerTables(narrowSeparatorTable);
+    expect(narrowSeparatorResult.errors).toContain(
       "table 1 missing valid separator row",
     );
   });
