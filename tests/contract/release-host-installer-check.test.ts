@@ -4,6 +4,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -181,8 +182,11 @@ describe("release Host installer check", () => {
     });
   }, 30_000);
 
+  const linuxSums = `${linuxDigest}  agent-credentials-v1.2.3-linux-x64.tar.gz\n`;
   const archiveRepair =
     "rerun bun run release:archive for linux-x64, then rerun this check.";
+  const tempRepair =
+    "free space or fix permissions in the temp folder, then rerun this check.";
   const checkInputs = [
     { folder: "distDir", name: "SHA256SUMS.txt", repair: archiveRepair },
     {
@@ -208,80 +212,107 @@ describe("release Host installer check", () => {
       },
     },
   ] as const;
+  const runsAsRoot = process.getuid?.() === 0;
 
   for (const { fault, plant } of inputFaults) {
-    test.skipIf(fault === "unreadable" && process.getuid?.() === 0)(
-      `refuses each input that is ${fault} with one line naming its cause and Repair, before staging`,
-      () => {
-        for (const input of checkInputs) {
+    for (const input of checkInputs) {
+      test.skipIf(fault === "unreadable" && runsAsRoot)(
+        `refuses ${input.name} that is ${fault} with one line naming its cause and Repair, before staging (unreadable skips as root)`,
+        () => {
           withCheckRoot("ac-73-host-check-input-", (root) => {
-            const paths = prepareCheckRoot(
-              root,
-              `${linuxDigest}  agent-credentials-v1.2.3-linux-x64.tar.gz\n`,
-            );
+            const paths = prepareCheckRoot(root, linuxSums);
             const folder = paths[input.folder];
             plant(join(folder, input.name));
             const res = runCheck(root, paths, ["linux-x64"]);
-            expect(res.exitCode, input.name).toBe(1);
-            expect(res.stderr, input.name).toBe(
+            expect(res.exitCode, res.stderr).toBe(1);
+            expect(res.stderr).toBe(
               `release-host-installer-check: Cannot read ${input.name} in ${folder}. Repair: ${input.repair}\n`,
             );
-            expect(res.calls, input.name).toEqual([]);
+            expect(res.calls).toEqual([]);
           });
-        }
-      },
-      30_000,
-    );
+        },
+        30_000,
+      );
+    }
   }
 
-  test("refuses a failed digest read or copy into the staging folder with its cause and Repair, and the same step passing still stages", () => {
-    const copyRepair =
-      "free space or fix permissions in the temp folder, then rerun this check.";
-    const cases = [
-      {
-        tool: "awk",
-        failOn: "SHA256SUMS.txt",
-        refusal: `release-host-installer-check: Could not read the digest for agent-credentials-v1.2.3-linux-x64.tar.gz from SHA256SUMS.txt. Repair: ${archiveRepair}`,
-      },
-      {
-        tool: "cp",
-        failOn: "agent-credentials-v1.2.3-linux-x64.tar.gz",
-        refusal: `release-host-installer-check: Could not copy agent-credentials-v1.2.3-linux-x64.tar.gz and SHA256SUMS.txt into the staging folder. Repair: ${copyRepair}`,
-      },
-      {
-        tool: "cp",
-        failOn: "host-installer.sh",
-        refusal: `release-host-installer-check: Could not copy host-installer.sh into the staging folder. Repair: ${copyRepair}`,
-      },
-    ] as const;
-    for (const item of cases) {
+  const stepFailures = [
+    {
+      tool: "awk",
+      failOn: "SHA256SUMS.txt",
+      cause:
+        "Could not read the digest for agent-credentials-v1.2.3-linux-x64.tar.gz from SHA256SUMS.txt.",
+      repair: archiveRepair,
+    },
+    {
+      tool: "mktemp",
+      failOn: "release-host-installer-check.XXXXXX",
+      cause: "Could not make a staging folder in the temp folder.",
+      repair: tempRepair,
+    },
+    {
+      tool: "mkdir",
+      failOn: "/from",
+      cause:
+        "Could not make the from and out folders in the staging folder (mkdir: planted failure).",
+      repair: tempRepair,
+    },
+    {
+      tool: "cp",
+      failOn: "agent-credentials-v1.2.3-linux-x64.tar.gz",
+      cause:
+        "Could not copy agent-credentials-v1.2.3-linux-x64.tar.gz and SHA256SUMS.txt into the staging folder (cp: planted failure).",
+      repair: tempRepair,
+    },
+    {
+      tool: "cp",
+      failOn: "host-installer.sh",
+      cause:
+        "Could not copy host-installer.sh into the staging folder (cp: planted failure).",
+      repair: tempRepair,
+    },
+  ] as const;
+
+  for (const step of stepFailures) {
+    test(`refuses a failed ${step.tool} on ${step.failOn} with one line naming its cause and Repair, leaves no staging folder, and stages when the same step passes`, () => {
       withCheckRoot("ac-73-host-check-step-", (root) => {
-        const paths = prepareCheckRoot(
-          root,
-          `${linuxDigest}  agent-credentials-v1.2.3-linux-x64.tar.gz\n`,
-        );
-        writeExecutable(join(paths.binDir, item.tool), [
+        const paths = prepareCheckRoot(root, linuxSums);
+        const tempDir = join(root, "temp");
+        mkdirSync(tempDir);
+        const realTool = Bun.which(step.tool);
+        if (realTool === null) {
+          throw new Error(`${step.tool} is not on PATH`);
+        }
+        writeExecutable(join(paths.binDir, step.tool), [
           "#!/bin/sh",
-          'case "$*" in',
-          `  *"$AC_FAIL_ON"*) echo "${item.tool}: planted failure" >&2; exit 2 ;;`,
-          "esac",
-          `exec ${Bun.which(item.tool) ?? item.tool} "$@"`,
+          'if [ -n "${AC_FAIL_ON:-}" ]; then',
+          '  case "$*" in',
+          `    *"$AC_FAIL_ON"*) echo "${step.tool}: planted failure" >&2; exit 2 ;;`,
+          "  esac",
+          "fi",
+          `exec '${realTool}' "$@"`,
         ]);
         const res = runCheck(root, paths, ["linux-x64"], {
-          AC_FAIL_ON: item.failOn,
+          AC_FAIL_ON: step.failOn,
+          TMPDIR: tempDir,
         });
-        expect(res.exitCode, item.refusal).toBe(1);
-        expect(res.stderr.trimEnd().split("\n").at(-1), item.refusal).toBe(
-          item.refusal,
+        expect(res.exitCode, res.stderr).toBe(1);
+        expect(res.stderr).toBe(
+          `release-host-installer-check: ${step.cause} Repair: ${step.repair}\n`,
         );
-        expect(res.calls, item.refusal).toEqual([]);
+        expect(res.calls).toEqual([]);
+        expect(readdirSync(tempDir)).toEqual([]);
         const passing = runCheck(root, paths, ["linux-x64"], {
-          AC_FAIL_ON: "no-such-file",
+          TMPDIR: tempDir,
         });
         expect(passing.exitCode, passing.stderr).toBe(0);
+        expect(passing.calls[0]).toStartWith(
+          `stage --version v1.2.3 --from-dir ${tempDir}/release-host-installer-check.`,
+        );
+        expect(readdirSync(tempDir)).toEqual([]);
       });
-    }
-  }, 30_000);
+    }, 30_000);
+  }
 
   test("each signed and Linux build job runs the check after its Release archive, and breaking one job fires only that job's rule", () => {
     const baseYaml = readFileSync(releaseWorkflowPath, "utf8");
