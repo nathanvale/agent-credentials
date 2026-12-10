@@ -72,15 +72,32 @@ function withTestRoot(prefix: string, body: (root: string) => void): void {
   }
 }
 
+function writeRepoInstaller(
+  root: string,
+  content = "#!/bin/sh\necho inst\n",
+): void {
+  mkdirSync(join(root, "scripts"), { recursive: true });
+  writeFileSync(join(root, "scripts", "host-installer.sh"), content);
+}
+
 function writeLinuxFixture(
   dir: string,
   bin: string | Buffer = "bin",
   broker: string | Buffer = "broker",
+  installer?: string | Buffer,
 ): void {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "credentials-bin"), bin);
   writeFileSync(join(dir, "credentials-broker"), broker);
+  if (installer !== undefined) {
+    writeFileSync(join(dir, "host-installer.sh"), installer);
+  }
 }
+
+const expectedLinuxLaunchShim = Buffer.from(
+  "#!/usr/bin/dash\nexec /usr/bin/env -i -- '/usr/local/libexec/agent-credentials/credentials' \"$@\"\n",
+  "utf8",
+);
 
 function expectFailure(
   result:
@@ -90,12 +107,11 @@ function expectFailure(
   expectedFragment?: string,
 ): void {
   expect(result.ok).toBe(false);
-  if (!result.ok) {
-    expect(result.code).toBe(expectedCode);
-    expect(result.message).toContain("Repair:");
-    if (expectedFragment !== undefined) {
-      expect(result.message).toContain(expectedFragment);
-    }
+  if (result.ok) return;
+  expect(result.code).toBe(expectedCode);
+  expect(result.message).toContain("Repair:");
+  if (expectedFragment !== undefined) {
+    expect(result.message).toContain(expectedFragment);
   }
 }
 
@@ -121,6 +137,8 @@ describe("deterministic release archive builder and checksum verification", () =
       const pkgPath = writeFixturePackageJson(root, "1.2.3");
       const binPayload = Buffer.from("#!/bin/sh\necho credentials-bin\n");
       const brokerPayload = Buffer.alloc(1025, 0x42);
+      const installerPayload = Buffer.from("#!/bin/sh\necho installer\n");
+      writeRepoInstaller(root, installerPayload.toString("utf8"));
       writeLinuxFixture(inputDir, binPayload, brokerPayload);
 
       const first = runReleaseArchive(
@@ -140,7 +158,6 @@ describe("deterministic release archive builder and checksum verification", () =
         root,
       );
       expect(second.ok).toBe(true);
-
       if (!first.ok || !second.ok) return;
 
       expect(first.archiveFilename).toBe(
@@ -151,10 +168,9 @@ describe("deterministic release archive builder and checksum verification", () =
 
       const bytesOne = readFileSync(first.archivePath);
       const bytesTwo = readFileSync(second.archivePath);
-      const independentDigest = createHash("sha256")
-        .update(bytesOne)
-        .digest("hex");
-      expect(first.sha256).toBe(independentDigest);
+      expect(first.sha256).toBe(
+        createHash("sha256").update(bytesOne).digest("hex"),
+      );
       expect(bytesOne.equals(bytesTwo)).toBe(true);
       expect([
         bytesOne[0],
@@ -165,9 +181,9 @@ describe("deterministic release archive builder and checksum verification", () =
         bytesOne[7],
         bytesOne[9],
       ]).toEqual([0x1f, 0x8b, 0, 0, 0, 0, 0x03]);
-
-      const sumsText = readFileSync(first.checksumsPath, "utf8");
-      expect(sumsText).toBe(`${first.sha256}  ${first.archiveFilename}\n`);
+      expect(readFileSync(first.checksumsPath, "utf8")).toBe(
+        `${first.sha256}  ${first.archiveFilename}\n`,
+      );
       expect(
         verifyReleaseArchiveChecksum(first.archivePath, first.checksumsPath).ok,
       ).toBe(true);
@@ -177,11 +193,14 @@ describe("deterministic release archive builder and checksum verification", () =
         root,
       );
       expect(extracted.exitCode).toBe(0);
-      expectExtracted(extractDir, {
+      const expectedFiles = {
+        credentials: expectedLinuxLaunchShim,
         "credentials-bin": binPayload,
         "credentials-broker": brokerPayload,
-      });
-      for (const name of ["credentials-bin", "credentials-broker"]) {
+        "host-installer.sh": installerPayload,
+      };
+      expectExtracted(extractDir, expectedFiles);
+      for (const name of Object.keys(expectedFiles)) {
         expect(statSync(join(extractDir, name)).mode & 0o777).toBe(0o755);
       }
     });
@@ -190,15 +209,12 @@ describe("deterministic release archive builder and checksum verification", () =
   test("handles 512-byte tar block boundaries cleanly across generated payload sizes", () => {
     withTestRoot("ac-70-archive-sizes-", (root) => {
       const pkgPath = writeFixturePackageJson(root, "0.4.0");
-      const boundarySizes = [0, 1, 511, 512, 513, 1024] as const;
-
-      for (const size of boundarySizes) {
+      for (const size of [0, 1, 511, 512, 513, 1024] as const) {
         const inputDir = join(root, `in-${String(size)}`);
         const outDir = join(root, `out-${String(size)}`);
         const extractDir = join(root, `ext-${String(size)}`);
         mkdirSync(inputDir, { recursive: true });
         mkdirSync(extractDir, { recursive: true });
-
         const launcherBytes = Buffer.alloc(size, (size % 251) + 1);
         const binBytes = Buffer.alloc(size + 7, 0x33);
         const installerBytes = Buffer.from("#!/bin/sh\necho installer\n");
@@ -206,19 +222,17 @@ describe("deterministic release archive builder and checksum verification", () =
         writeFileSync(join(inputDir, "credentials-bin"), binBytes);
         writeFileSync(join(inputDir, "host-installer.sh"), installerBytes);
         chmodSync(join(inputDir, "credentials"), 0o644);
-
         const built = runReleaseArchive(
           archiveArgs("0.4.0", "darwin-arm64", inputDir, outDir, pkgPath),
           root,
         );
         expect(built.ok, `size ${String(size)}`).toBe(true);
         if (!built.ok) continue;
-
-        const tarOut = spawnQuiet(
-          ["tar", "-xzf", built.archivePath, "-C", extractDir],
-          root,
-        );
-        expect(tarOut.exitCode, `tar size ${String(size)}`).toBe(0);
+        expect(
+          spawnQuiet(["tar", "-xzf", built.archivePath, "-C", extractDir], root)
+            .exitCode,
+          `tar size ${String(size)}`,
+        ).toBe(0);
         expectExtracted(extractDir, {
           credentials: launcherBytes,
           "credentials-bin": binBytes,
@@ -235,49 +249,44 @@ describe("deterministic release archive builder and checksum verification", () =
       mkdirSync(inputDir, { recursive: true });
       const pkgPath = writeFixturePackageJson(root, "2.0.0");
 
+      const runArchive = (
+        ver: string,
+        plat: string,
+        dir = inputDir,
+        pkg = pkgPath,
+      ) => runReleaseArchive(archiveArgs(ver, plat, dir, outDir, pkg), root);
+
       expectFailure(
         parseReleaseArchiveArgs(
           archiveArgs("2.0", "linux-x64", inputDir, outDir),
         ),
         "usage",
       );
-
       writeLinuxFixture(inputDir);
-
       expectFailure(
-        runReleaseArchive(
-          archiveArgs("2.0.1", "linux-x64", inputDir, outDir, pkgPath),
-          root,
-        ),
-        "version-mismatch",
+        runArchive("2.0.0", "linux-x64"),
+        "missing-input",
+        "host-installer.sh",
       );
+      writeLinuxFixture(inputDir, "bin", "broker", "#!/bin/sh\necho inst\n");
+      expectFailure(runArchive("2.0.1", "linux-x64"), "version-mismatch");
 
       const missingDir = join(root, "missing-input");
       mkdirSync(missingDir, { recursive: true });
       writeFileSync(join(missingDir, "credentials"), "launcher-only");
       expectFailure(
-        runReleaseArchive(
-          archiveArgs("2.0.0", "darwin-arm64", missingDir, outDir, pkgPath),
-          root,
-        ),
+        runArchive("2.0.0", "darwin-arm64", missingDir),
         "missing-input",
         "credentials-bin",
       );
-
       writeFileSync(join(missingDir, "credentials-bin"), "bin-only");
       expectFailure(
-        runReleaseArchive(
-          archiveArgs("2.0.0", "darwin-arm64", missingDir, outDir, pkgPath),
-          root,
-        ),
+        runArchive("2.0.0", "darwin-arm64", missingDir),
         "missing-input",
         "host-installer.sh",
       );
 
-      const good = runReleaseArchive(
-        archiveArgs("2.0.0", "linux-x64", inputDir, outDir, pkgPath),
-        root,
-      );
+      const good = runArchive("2.0.0", "linux-x64");
       expect(good.ok).toBe(true);
       if (!good.ok) return;
 
@@ -285,7 +294,6 @@ describe("deterministic release archive builder and checksum verification", () =
       const lastIndex = tampered.length - 1;
       tampered[lastIndex] = (tampered[lastIndex] ?? 0) ^ 0xff;
       writeFileSync(good.archivePath, tampered);
-
       expectFailure(
         verifyReleaseArchiveChecksum(good.archivePath, good.checksumsPath),
         "checksum-mismatch",
@@ -294,10 +302,7 @@ describe("deterministic release archive builder and checksum verification", () =
       const badPkgPath = join(root, "bad-package.json");
       writeFileSync(badPkgPath, JSON.stringify({ name: "agent-credentials" }));
       expectFailure(
-        runReleaseArchive(
-          archiveArgs("2.0.0", "linux-x64", inputDir, outDir, badPkgPath),
-          root,
-        ),
+        runArchive("2.0.0", "linux-x64", inputDir, badPkgPath),
         "version-mismatch",
       );
     });
@@ -314,11 +319,7 @@ describe("deterministic release archive builder and checksum verification", () =
       writeLinuxFixture(linuxIn, "linux-bin-v1", "linux-broker-v1");
       writeFileSync(join(darwinIn, "credentials"), "darwin-launcher");
       writeFileSync(join(darwinIn, "credentials-bin"), "darwin-bin");
-      mkdirSync(join(root, "scripts"), { recursive: true });
-      writeFileSync(
-        join(root, "scripts", "host-installer.sh"),
-        "#!/bin/sh\necho repo-fallback-installer\n",
-      );
+      writeRepoInstaller(root, "#!/bin/sh\necho repo-fallback-installer\n");
 
       const linuxArgs = archiveArgs(
         "1.5.0",
@@ -328,13 +329,11 @@ describe("deterministic release archive builder and checksum verification", () =
         pkgPath,
       );
       const linuxRes = runReleaseArchive(linuxArgs, root);
-      expect(linuxRes.ok).toBe(true);
-
       const darwinRes = runReleaseArchive(
         archiveArgs("1.5.0", "darwin-arm64", darwinIn, outDir, pkgPath),
         root,
       );
-      expect(darwinRes.ok).toBe(true);
+      expect(linuxRes.ok && darwinRes.ok).toBe(true);
       if (!linuxRes.ok || !darwinRes.ok) return;
 
       expect(readFileSync(darwinRes.checksumsPath, "utf8")).toBe(
@@ -370,6 +369,7 @@ describe("deterministic release archive builder and checksum verification", () =
       const fakeRepo = join(root, "repo");
       const callerCwd = join(root, "caller");
       mkdirSync(fakeRepo, { recursive: true });
+      writeRepoInstaller(fakeRepo);
       writeFixturePackageJson(fakeRepo, "4.2.0");
       writeLinuxFixture(join(callerCwd, "in"));
 
@@ -390,13 +390,11 @@ describe("deterministic release archive builder and checksum verification", () =
     const badCli = spawnQuiet(["bun", "scripts/release-archive.ts"], repoRoot);
     expect(badCli.exitCode).toBe(2);
     expect(badCli.stderr.toString()).toContain("Repair:");
-
     withTestRoot("ac-70-archive-cli-", (root) => {
       const inputDir = join(root, "in");
       const outDir = join(root, "out");
       const pkgPath = writeFixturePackageJson(root, "3.1.0");
       writeLinuxFixture(inputDir);
-
       const goodCli = spawnQuiet(
         [
           "bun",
@@ -430,6 +428,7 @@ describe("deterministic release archive builder and checksum verification", () =
     try {
       const pkgPath = writeFixturePackageJson(root, "1.0.0");
       const outDir = join(root, "out");
+      writeRepoInstaller(root);
 
       const runIoCase = (inputDir: string) =>
         runReleaseArchive(
@@ -470,7 +469,7 @@ describe("deterministic release archive builder and checksum verification", () =
       const inputDir = join(root, "in");
       const outDir = join(root, "out");
       const pkgPath = writeFixturePackageJson(root, "1.1.0");
-      writeLinuxFixture(inputDir);
+      writeLinuxFixture(inputDir, "bin", "broker", "#!/bin/sh\necho inst\n");
 
       const args = archiveArgs("1.1.0", "linux-x64", inputDir, outDir, pkgPath);
       const created = runReleaseArchive(args, root);

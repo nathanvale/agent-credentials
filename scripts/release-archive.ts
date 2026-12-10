@@ -9,6 +9,8 @@ import {
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
+import { buildLaunchShim } from "../src/builds/launch-shim.ts";
+import { requireAbsolutePath } from "../src/shared/secret-references.ts";
 import {
   formatChecksums,
   readExistingChecksums,
@@ -70,12 +72,17 @@ const tarExecutableMode = 0o755;
 const usageLine =
   "Usage: bun run release:archive --version <vX.Y.Z|X.Y.Z> --platform <darwin-arm64|linux-x64|linux-arm64> --input-dir <dir> --out-dir <dir> [--package-json <path>]";
 
+const linuxInstalledCredentialsPath = requireAbsolutePath(
+  join("/", "usr", "local", "libexec", "agent-credentials", "credentials"),
+  "binaryPath",
+);
+
 const platformRequiredEntries: Readonly<
   Record<ReleaseArchivePlatform, readonly string[]>
 > = {
   "darwin-arm64": ["credentials", "credentials-bin", "host-installer.sh"],
-  "linux-x64": ["credentials-bin", "credentials-broker"],
-  "linux-arm64": ["credentials-bin", "credentials-broker"],
+  "linux-x64": ["credentials-bin", "credentials-broker", "host-installer.sh"],
+  "linux-arm64": ["credentials-bin", "credentials-broker", "host-installer.sh"],
 };
 
 function errorDetail(error: unknown): string {
@@ -335,6 +342,16 @@ function loadRequiredEntries(
         `Cannot read required file "${name}" at ${fullPath}: ${errorDetail(error)}. Repair: verify permissions on ${fullPath} and rerun bun run release:archive.`,
       );
     }
+  }
+  if (platform === "linux-x64" || platform === "linux-arm64") {
+    entries.push({
+      path: "credentials",
+      content: Buffer.from(
+        buildLaunchShim(linuxInstalledCredentialsPath, "linux"),
+        "utf8",
+      ),
+      mode: tarExecutableMode,
+    });
   }
   return { ok: true, entries };
 }

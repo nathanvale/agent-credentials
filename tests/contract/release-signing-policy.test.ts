@@ -182,6 +182,26 @@ describe("release workflow security policy and darwin CI guard", () => {
         `SIGNING_IDENTIFIER_PREFIX: "${expectedSigningPrefix}"`,
         'SIGNING_IDENTIFIER_PREFIX: "com.example.drifted"',
       ],
+      [
+        "publish-host-installer",
+        "            ${{ runner.temp }}/release-publish/host-installer.sh",
+        "",
+      ],
+      [
+        "publish-host-installer",
+        '            "$STAGE_DIR/host-installer.sh" \\',
+        "",
+      ],
+      [
+        "linux-installer-smoke",
+        "sudo scripts/host-installer.sh install \\",
+        "echo skip-install \\",
+      ],
+      [
+        "macos-installer-smoke",
+        'scripts/host-installer.sh check --version "v$RELEASE_VERSION"',
+        "echo skip-check",
+      ],
     ];
     for (const [expectedRule, target, replacement] of mutations) {
       const mutated = baseYaml.replaceAll(target, replacement);

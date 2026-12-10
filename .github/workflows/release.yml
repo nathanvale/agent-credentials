@@ -214,6 +214,14 @@ jobs:
             --platform darwin-arm64 \
             --input-dir "$BUILD_OUT" \
             --out-dir "$DIST_DIR"
+          STAGE_DIR="${{ runner.temp }}/release-macos-signed-stage"
+          SHA="$(awk -v f="agent-credentials-v${RELEASE_VERSION}-darwin-arm64.tar.gz" '$2==f{print $1}' "$DIST_DIR/SHA256SUMS.txt")"
+          cp scripts/host-installer.sh "$DIST_DIR/host-installer.sh"
+          scripts/host-installer.sh stage --version "v$RELEASE_VERSION" --from-dir "$DIST_DIR" --out-dir "$STAGE_DIR" --skip-attestation --sha256 "$SHA"
+          rm -f "$DIST_DIR/host-installer.sh"
+          sudo scripts/host-installer.sh install \
+            --version "v$RELEASE_VERSION" --sha256 "$SHA" --from-dir "$STAGE_DIR"
+          scripts/host-installer.sh check --version "v$RELEASE_VERSION"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-darwin-arm64
@@ -287,6 +295,14 @@ jobs:
             --platform "$PLATFORM" \
             --input-dir "$BUILD_OUT" \
             --out-dir "$DIST_DIR"
+          STAGE_DIR="${{ runner.temp }}/release-${PLATFORM}-stage"
+          SHA="$(awk -v f="agent-credentials-v${RELEASE_VERSION}-${PLATFORM}.tar.gz" '$2==f{print $1}' "$DIST_DIR/SHA256SUMS.txt")"
+          cp scripts/host-installer.sh "$DIST_DIR/host-installer.sh"
+          scripts/host-installer.sh stage --version "v$RELEASE_VERSION" --from-dir "$DIST_DIR" --out-dir "$STAGE_DIR" --skip-attestation --sha256 "$SHA"
+          rm -f "$DIST_DIR/host-installer.sh"
+          sudo scripts/host-installer.sh install \
+            --version "v$RELEASE_VERSION" --sha256 "$SHA" --from-dir "$STAGE_DIR"
+          scripts/host-installer.sh check --version "v$RELEASE_VERSION"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-${{ matrix.platform }}
@@ -302,6 +318,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: ${{ runner.temp }}/release-artifacts
@@ -314,46 +331,39 @@ jobs:
           set -euo pipefail
           mkdir -p "$STAGE_DIR"
           node -e '
-            const fs = require("node:fs");
-            const path = require("node:path");
-            const root = process.argv[1];
-            const stage = process.argv[2];
-            const entries = new Map();
+            const fs = require("node:fs"), path = require("node:path");
+            const [root, stage] = process.argv.slice(1), entries = new Map();
             for (const dir of fs.readdirSync(root).sort()) {
-              const fullDir = path.join(root, dir);
-              if (!fs.statSync(fullDir).isDirectory()) continue;
-              for (const file of fs.readdirSync(fullDir).sort()) {
-                const src = path.join(fullDir, file);
-                if (file.endsWith(".tar.gz")) {
-                  const dst = path.join(stage, file);
-                  if (fs.existsSync(dst)) {
-                    throw new Error("Duplicate archive filename: " + file + ". Repair: ensure each build job uploads a distinct platform archive.");
-                  }
+              const full = path.join(root, dir);
+              if (!fs.statSync(full).isDirectory()) continue;
+              for (const f of fs.readdirSync(full).sort()) {
+                const src = path.join(full, f);
+                if (f.endsWith(".tar.gz")) {
+                  const dst = path.join(stage, f);
+                  if (fs.existsSync(dst)) throw new Error("Duplicate archive: " + f + ". Repair: upload distinct platform archives.");
                   fs.copyFileSync(src, dst);
-                } else if (file === "SHA256SUMS.txt") {
-                  const lines = fs.readFileSync(src, "utf8").split(/\r?\n/).filter(Boolean);
-                  for (const line of lines) {
-                    const match = /^([0-9a-f]{64})  ([^\s/]+)$/.exec(line);
-                    if (!match) throw new Error("Malformed SHA256SUMS.txt line: " + line + ". Repair: regenerate SHA256SUMS.txt with bun run release:archive.");
-                    if (entries.has(match[2])) throw new Error("Duplicate checksum entry: " + match[2] + ". Repair: ensure each build job writes unique entries to SHA256SUMS.txt.");
-                    entries.set(match[2], match[1]);
+                } else if (f === "SHA256SUMS.txt") {
+                  for (const line of fs.readFileSync(src, "utf8").split(/\r?\n/).filter(Boolean)) {
+                    const m = /^([0-9a-f]{64})  ([^\s/]+)$/.exec(line);
+                    if (!m || entries.has(m[2])) throw new Error("Invalid or duplicate SHA256SUMS line: " + line + ". Repair: regenerate with bun run release:archive.");
+                    entries.set(m[2], m[1]);
                   }
                 }
               }
             }
-            const sortedNames = [...entries.keys()].sort();
-            if (sortedNames.length !== 3) {
-              throw new Error("Expected 3 platform archives, found " + String(sortedNames.length) + ". Repair: ensure darwin-arm64, linux-x64, and linux-arm64 build jobs all succeeded and uploaded archives.");
-            }
-            const merged = sortedNames.map((name) => `${entries.get(name)}  ${name}`).join("\n") + "\n";
-            fs.writeFileSync(path.join(stage, "SHA256SUMS.txt"), merged, "utf8");
+            const names = [...entries.keys()].sort();
+            if (names.length !== 3) throw new Error("Expected 3 archives, found " + names.length + ". Repair: verify all 3 platform builds uploaded archives.");
+            fs.writeFileSync(path.join(stage, "SHA256SUMS.txt"), names.map((n) => `${entries.get(n)}  ${n}`).join("\n") + "\n");
           ' "$ARTIFACTS_DIR" "$STAGE_DIR"
           (cd "$STAGE_DIR" && sha256sum -c SHA256SUMS.txt)
+          cp scripts/host-installer.sh "$STAGE_DIR/host-installer.sh"
+          chmod 0755 "$STAGE_DIR/host-installer.sh"
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: |
             ${{ runner.temp }}/release-publish/*.tar.gz
             ${{ runner.temp }}/release-publish/SHA256SUMS.txt
+            ${{ runner.temp }}/release-publish/host-installer.sh
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -364,6 +374,7 @@ jobs:
           gh release create "$RELEASE_TAG" \
             "$STAGE_DIR"/*.tar.gz \
             "$STAGE_DIR/SHA256SUMS.txt" \
+            "$STAGE_DIR/host-installer.sh" \
             --repo "${{ github.repository }}" \
             --verify-tag \
             --generate-notes
