@@ -65,7 +65,7 @@ describe("keychain provisioner static gates and helpers (cross-platform)", () =>
     ).not.toThrow();
 
     const asanStderr =
-      "==12345==WARN: No external symbolizers found\nWARN: No external symbolizers found\n";
+      "==12345==WARN: No external symbolizers found\n==12345==HINT: Is PATH set? Does sandbox allow file-read of /usr/bin/atos?\nWARN: No external symbolizers found\n";
     expect(stripAsanSymbolizerWarnings(asanStderr)).toBe("");
     expect(stripAsanSymbolizerWarnings(`${asanStderr}real error line\n`)).toBe(
       "real error line",

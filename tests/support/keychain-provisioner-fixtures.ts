@@ -210,7 +210,10 @@ export function destroyDarwinProvisionerWorkspace(
 export function stripAsanSymbolizerWarnings(stderr: string): string {
   return stderr
     .split(/\r?\n/)
-    .filter((line) => !/^(?:==\d+==\s*)?WARN:.*symbolizer/i.test(line))
+    .filter(
+      (line) =>
+        !/^(?:==\d+==\s*)?(?:WARN:.*symbolizer|HINT:.*\/atos\b)/i.test(line),
+    )
     .join("\n")
     .trim();
 }
