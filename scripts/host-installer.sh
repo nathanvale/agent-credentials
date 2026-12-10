@@ -56,31 +56,32 @@ okc() { [ ! -L "$1" ] && fx "$1" -type "$2" -user "$3" ! -perm -020 ! -perm -002
 cst() { okc "$1" "$2" "$3" || fail "Custody failed: $1."; }
 vcs() {
   vb="$1"; cid="$SIGNING_IDENTIFIER_PREFIX"; case "${vb##*/}" in "$CB") cid="$cid.bin";; "$CP") cid="$cid.provisioner";; esac
-  q codesign --verify --deep --strict "$vb" || fail "codesign failed."
+  q codesign --verify --deep --strict "$vb" || fail "codesign failed: $vb."
   vn="$3"; if [ "$2" -eq 0 ]; then
     req="=identifier \"$cid\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""
     set -- --verify --strict; [ "$vn" -eq 1 ] && set -- "$@" --check-notarization
-    q codesign "$@" --test-requirement "$req" "$vb" || fail "Dev ID failed."
+    q codesign "$@" --test-requirement "$req" "$vb" || fail "Dev ID failed: $vb."
   fi
   info="$(codesign -dv "$vb" 2>&1 || :)"
-  printf '%s\n' "$info" | grep -Eq 'flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)' || fail "No runtime."
-  printf '%s\n' "$info" | grep -Fqx "Identifier=$cid" || fail "Bad Identifier."
-  [ -z "$(codesign -d --entitlements - "$vb" 2>/dev/null || :)" ] || fail "Entitlements set."
+  printf '%s\n' "$info" | grep -Eq 'flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)' || fail "No runtime flag: $vb."
+  printf '%s\n' "$info" | grep -Fqx "Identifier=$cid" || fail "Bad Identifier: $vb."
+  [ -z "$(codesign -d --entitlements - "$vb" 2>/dev/null || :)" ] || fail "Entitlements set: $vb."
 }
 vp() { [ "$OSN" = Darwin ] || return 0; for n in "$2" "$1/$CB" "$1/$CP"; do vcs "$n" "$3" "$4"; done; }
 vtar() {
-  if ! tv="$(tar -tvzf "$1" 2>/dev/null)" || ! tl="$(tar -tzf "$1" 2>/dev/null)"; then fail "Bad tar."; fi
+  if ! tv="$(tar -tvzf "$1" 2>/dev/null)" || ! tl="$(tar -tzf "$1" 2>/dev/null)"; then fail "Bad tar: $1."; fi
   vc=0; sn=
-  while IFS= read -r l; do [ -n "$l" ] || continue; vc=$((vc+1)); case "$l" in -*) ;; *) fail "Non-reg tar.";; esac; done <<EOF
+  while IFS= read -r l; do [ -n "$l" ] || continue; vc=$((vc+1)); case "$l" in -*) ;; *) fail "Non-regular entry: $l.";; esac; done <<EOF
 $tv
 EOF
   while IFS= read -r e; do
     [ -n "$e" ] || continue
-    case " $A " in *" $e "*) ;; *) fail "Bad entry.";; esac
-    case " $sn " in *" $e "*) fail "Dup entry.";; esac; sn="$sn $e"
+    case " $A " in *" $e "*) ;; *) fail "Bad entry: $e.";; esac
+    case " $sn " in *" $e "*) fail "Duplicate entry: $e.";; esac; sn="$sn $e"
   done <<EOF
 $tl
 EOF
+  for e in $A; do case " $sn " in *" $e "*) ;; *) fail "Missing entry: $e.";; esac; done
   [ "$vc" -eq 4 ] || fail "Need 4 entries."
 }
 vsum() {
@@ -101,7 +102,7 @@ rdrv() {
   IFS=' 	' read -r f1 f2 _ <<EOF
 $(printf '%s\n' "$out" | head -n 1)
 EOF
-  if [ "$f1" != "$CR" ] || [ -z "$f2" ] || ! nver "$f2"; then fail "Bad --version."; fi
+  if [ "$f1" != "$CR" ] || [ -z "$f2" ] || ! nver "$f2"; then fail "Bad --version output from $1."; fi
 }
 vhlp() {
   out="$(BUN_BE_BUN=1 "$1" --help 2>&1)" || fail "BUN_BE_BUN failed."
@@ -152,7 +153,7 @@ cinst() {
   vp "$ex" "$ex/$CR" "$OA" 0
   set -- "$rp" "$rp/bin" "$rp/libexec" "$rp/$LD"
   for d do if [ ! -e "$d" ] && [ ! -L "$d" ]; then mkdir -p "$d"; chmod 0755 "$d"; chr "$d"; fi; cst "$d" d "$OU"; done
-  for p in $M; do x="$rp/${p#*:}"; if [ -L "$x" ] || { [ -e "$x" ] && [ ! -f "$x" ]; }; then fail "Not a regular file: $x."; fi; prep "$x" "${x%/*}" "$ex/${p%%:*}"; done
+  for p in $M; do x="$rp/${p#*:}"; [ ! -L "$x" ] || fail "Symlink: $x."; [ ! -e "$x" ] || [ -f "$x" ] || fail "Not a regular file: $x."; prep "$x" "${x%/*}" "$ex/${p%%:*}"; done
   tb="$rp/bin/$CR"; if adh "$tb" && ! adh "$ex/$CR"; then
     printf 'Cutover notice: re-provision with %s/%s/credentials-provisioner and verify %s/bin/credentials check --json.\n' "$UL" "$LD" "$UL"
   fi
@@ -163,13 +164,15 @@ cinst() {
   if [ "$ok" -eq 1 ]; then mv -f "$nb" "$tb" && iv="$(rdrv "$tb")" && [ "$iv" = "$nv" ] && (vhlp "$tb") || ok=0; fi
   if [ "$ok" -ne 1 ]; then
     rk=; while IFS= read -r d && IFS= read -r b && IFS= read -r s; do
-      if [ -n "$b" ]; then mv -f "$b" "$d" || rk="$rk preserved: $b;"; else rm -f "$d" || { rk="$rk preserved: none;"; printf 'host-installer: Remove failed %s\n' "$d" >&2; }; fi; rm -f "$s" || :
+      if [ -n "$b" ]; then mv -f "$b" "$d" || rk="$rk preserved: $b;"; else rm -f "$d" || rk="$rk Remove failed: $d;"; fi; rm -f "$s" || :
     done < "$TD/m"; : > "$TD/t"
     [ -z "$rk" ] || fail "Rollback incomplete;${rk%;}."
     fail "Install failed; rolled back."
   fi
-  if [ "$OSN" = Linux ] && q command -v systemctl && q systemctl is-active --quiet credential-broker.service; then
-    printf 'Restart notice: sudo systemctl restart credential-broker.service\n'
+  if [ "$OSN" = Linux ] && q command -v systemctl; then
+    for u in agent-credentials-broker.service credential-broker.service; do
+      if q systemctl is-active --quiet "$u"; then printf 'Restart notice: %s is active; run sudo systemctl restart %s\n' "$u" "$u"; fi
+    done
   fi
   printf 'Installed v%s into %s\n' "$nv" "$rp"
 }
