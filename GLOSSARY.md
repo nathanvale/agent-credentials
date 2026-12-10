@@ -180,6 +180,15 @@ _Avoid_: FD 3 channel, keychain socket, secret pipe
 The macOS code-signing protection that strips dynamic-linker injection and blocks unauthorized process attachment on the **Native launcher** and **Release build**. See also **Codesign verifier**.
 _Avoid_: hardened mode, runtime flag
 
+**Release archive**:
+A deterministic compressed tarball of compiled release binaries and checksums for one platform.
+
+**Keychain provisioner**:
+A native macOS executable that deletes any prior Keychain item and creates a replacement bound to the launcher signing identity.
+
+**Host installer**:
+A privilege-separated POSIX shell script that stages verified release artifacts and installs or checks them under the **Root chain**.
+
 **Credential execution**:
 Running one approved program via the **Exec command** with a secret from an **Access rule** inside a kernel state transaction.
 
