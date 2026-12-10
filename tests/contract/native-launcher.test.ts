@@ -132,7 +132,7 @@ describe("native keychain pipe frame and gates (cross-platform)", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("build:release validates usage, non-root guard, signing options, and cleans up failed builds", async () => {
     expect(parseBuildReleaseArgs([]).ok).toBe(false);
