@@ -391,6 +391,7 @@ function buildMacOsLauncher(
     [
       clangPath,
       ...openSsfC17Flags,
+      "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
       `-DCRED_TARGET_BIN="${options.credentialsBinPath}"`,
       `-DCRED_EXPECT_UID=${String(options.expectUid)}U`,
       frameSource,

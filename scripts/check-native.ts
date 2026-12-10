@@ -137,6 +137,7 @@ function compileAndAnalyzeLauncher(
     [
       ccPath,
       ...openSsfC17Flags,
+      "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
       targetDefine,
       frameSource,
       launcherSource,

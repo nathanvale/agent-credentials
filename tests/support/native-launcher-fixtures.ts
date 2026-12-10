@@ -86,6 +86,7 @@ export function compileMacOsLauncher(
       "clang",
       ...openSsfC17Flags,
       ...extraFlags,
+      "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
       `-DCRED_TARGET_BIN="${targetBin}"`,
       `-DCRED_EXPECT_UID=${String(expectUid)}U`,
       `-DCRED_TEST_KEYCHAIN_PATH="${keychainPath}"`,

@@ -79,6 +79,7 @@ jobs:
           codesign --force --options runtime --sign - "$PROBE_TMP/credentials-probe-bin"
           sudo install -o root -g wheel -m 0755 "$PROBE_TMP/credentials-probe-bin" /usr/local/libexec/agent-credentials/credentials-probe-bin
           clang -std=c17 -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wformat=2 -Wstrict-prototypes -fno-common -fstack-protector-strong \
+            -Wl,-sectcreate,__RESTRICT,__restrict,/dev/null \
             -DCRED_TARGET_BIN='"/usr/local/libexec/agent-credentials/credentials-probe-bin"' \
             -DCRED_EXPECT_UID=0U \
             native/keychain-pipe-frame.c native/native-launcher.c \
