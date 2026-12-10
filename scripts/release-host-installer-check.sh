@@ -8,6 +8,7 @@ require_readable() {
   [ -f "$1/$2" ] && [ -r "$1/$2" ] || refuse "Cannot read $2 in $1." "$3"
 }
 remove_staging() {
+  [ -z "$prefix" ] || sudo rm -rf "$prefix"
   [ -z "$staging" ] || rm -rf "$staging"
 }
 [ "$#" -eq 1 ] || refuse "Missing platform." "pass darwin-arm64, linux-x64 or linux-arm64."
@@ -23,13 +24,23 @@ require_readable "$scripts_dir" host-installer.sh "restore scripts/host-installe
 sha="$(awk -v name="$archive" '$2 == name { print $1; exit }' "$DIST_DIR/SHA256SUMS.txt" 2>/dev/null)" || refuse "Could not read the digest for $archive from SHA256SUMS.txt." "$archive_repair"
 [ -n "$sha" ] || refuse "SHA256SUMS.txt has no digest for $archive." "$archive_repair"
 staging=""
+prefix=""
 trap remove_staging EXIT
-staging="$(mktemp -d "${TMPDIR:-/tmp}/release-host-installer-check.XXXXXX" 2>/dev/null)" || refuse "Could not make a staging folder in the temp folder." "$temp_repair"
+temp_root="${TMPDIR:-/tmp}"
+staging="$(mktemp -d "${temp_root%/}/release-host-installer-check.XXXXXX" 2>/dev/null)" || refuse "Could not make a staging folder in the temp folder." "$temp_repair"
 src="$staging/from"
 out="$staging/out"
 failure="$(mkdir "$src" "$out" 2>&1)" || refuse "Could not make the from and out folders in the staging folder ($failure)." "$temp_repair"
 failure="$(cp "$DIST_DIR/$archive" "$DIST_DIR/SHA256SUMS.txt" "$src/" 2>&1)" || refuse "Could not copy $archive and SHA256SUMS.txt into the staging folder ($failure)." "$temp_repair"
 failure="$(cp "$installer" "$src/host-installer.sh" 2>&1)" || refuse "Could not copy host-installer.sh into the staging folder ($failure)." "$temp_repair"
 sh "$installer" stage --version "v$RELEASE_VERSION" --from-dir "$src" --out-dir "$out" --skip-attestation --sha256 "$sha"
-sudo sh "$out/host-installer.sh" install --version "v$RELEASE_VERSION" --sha256 "$sha" --from-dir "$out"
-sh "$installer" check --version "v$RELEASE_VERSION"
+case "$1" in
+  linux-*)
+    failure="$(sudo mkdir -m 0755 "$staging/prefix" 2>&1)" || refuse "Could not make a root-owned prefix in the staging folder ($failure)." "$temp_repair"
+    prefix="$staging/prefix"
+    set -- --prefix "$prefix"
+    ;;
+  *) set -- ;;
+esac
+sudo sh "$out/host-installer.sh" install --version "v$RELEASE_VERSION" --sha256 "$sha" --from-dir "$out" "$@"
+sh "$installer" check --version "v$RELEASE_VERSION" "$@"
