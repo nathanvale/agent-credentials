@@ -249,6 +249,26 @@ describe("native keychain pipe frame and gates (cross-platform)", () => {
       rmSync(brokenRoot, { recursive: true, force: true });
     }
   });
+
+  test("build:release fails closed when out-dir parent is a regular file", async () => {
+    const root = testFolder("ac6-out-dir-file-");
+    try {
+      const blockingFile = join(root, "not-a-folder");
+      writeFileSync(blockingFile, "occupied");
+      const failed = await runBuildRelease(
+        ["--out-dir", join(blockingFile, "out")],
+        repoRoot,
+        "linux",
+      );
+      expect(failed.ok).toBe(false);
+      if (!failed.ok) {
+        expect(failed.code).toBe("build-failed");
+        expect(failed.message).toContain("Repair:");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe.if(process.platform === "darwin")(

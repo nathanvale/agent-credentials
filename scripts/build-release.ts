@@ -335,6 +335,18 @@ function formatBuildError(error: unknown): string {
   return String(error);
 }
 
+function setExecutableMode(filePath: string): BuildReleaseResult | undefined {
+  try {
+    chmodSync(filePath, 0o755);
+    return undefined;
+  } catch (error) {
+    return fail(
+      "build-failed",
+      `chmod failed for ${filePath}: ${formatBuildError(error)}. Repair: verify permissions on ${filePath} and rerun bun run build:release.`,
+    );
+  }
+}
+
 async function compileBunBinary(
   entrypoint: string,
   outfile: string,
@@ -364,8 +376,7 @@ async function compileBunBinary(
       `Bun.build failed for ${entrypoint}: ${logs}. Repair: fix the build error and rerun bun run build:release.`,
     );
   }
-  chmodSync(outfile, 0o755);
-  return undefined;
+  return setExecutableMode(outfile);
 }
 
 function buildMacOsLauncher(
@@ -395,8 +406,7 @@ function buildMacOsLauncher(
       `clang failed building native launcher: ${compiled.stderr.trim()}. Repair: fix the C build error and rerun bun run build:release.`,
     );
   }
-  chmodSync(launcherOutfile, 0o755);
-  return undefined;
+  return setExecutableMode(launcherOutfile);
 }
 
 export async function runBuildRelease(
@@ -413,8 +423,16 @@ export async function runBuildRelease(
       "Target broker is Linux-only. Repair: pass --target release on macOS.",
     );
   }
-  mkdirSync(options.outDir, { recursive: true });
   const created: string[] = [];
+  try {
+    mkdirSync(options.outDir, { recursive: true });
+  } catch (error) {
+    cleanupPaths(created);
+    return fail(
+      "build-failed",
+      `mkdir failed for ${options.outDir}: ${formatBuildError(error)}. Repair: pass a writable folder to --out-dir and rerun bun run build:release.`,
+    );
+  }
   const entrypoint = join(
     repoRoot,
     "src",

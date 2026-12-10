@@ -16,14 +16,18 @@ import { readCredentialPolicy } from "../../src/policy/credential-policy.ts";
 import { validateRootChain } from "../../src/policy/root-chain.ts";
 import { readTrustAnchor } from "../../src/policy/trust-anchor.ts";
 import { buildHostSeam, type HostSeam } from "../../src/shared/host-seam.ts";
-import {
-  readAbsolutePath,
-  requireAbsolutePath,
-} from "../../src/shared/secret-references.ts";
+import { requireAbsolutePath } from "../../src/shared/secret-references.ts";
 import { minimalPath } from "./live-playground-fixtures.ts";
 
 const repoRoot = join(import.meta.dir, "../..");
 const lsExecutable = join("/", "bin", "ls");
+const codesignExecutable = join("/", "usr", "bin", "codesign");
+
+const machOMagicNumbers = new Set([
+  0xcffaedfe, 0xfeedfacf, 0xcefaedfe, 0xfeedface, 0xcafebabe, 0xbebafeca,
+]);
+
+const hardenedRuntimePattern = /flags=0x[0-9a-f]+\([^)]*\bruntime\b[^)]*\)/i;
 
 type LiveTrustAnchorPaths = {
   readonly trustAnchorPath: string;
@@ -36,45 +40,39 @@ type LiveTrustAnchorPaths = {
 };
 
 export function liveTrustAnchorPaths(userHome: string): LiveTrustAnchorPaths {
-  const trustAnchorFolder = join("/", "private", "etc", "agent-credentials");
+  const etcRoot = join("/", "private", "etc", "agent-credentials");
+  const usrLocal = join("/", "usr", "local");
+  const ncPolicy = join(
+    userHome,
+    ".config",
+    "agent-credentials",
+    "nc-live-policy.json",
+  );
   return {
-    trustAnchorPath: join(trustAnchorFolder, "trust-anchor.json"),
-    defaultCanaryPath: join(trustAnchorFolder, "canary.txt"),
+    trustAnchorPath: join(etcRoot, "trust-anchor.json"),
+    defaultCanaryPath: join(etcRoot, "canary.txt"),
     defaultNegativeControlTrustAnchorPath: join(
-      trustAnchorFolder,
+      etcRoot,
       "nc-user-policy-anchor.json",
     ),
-    launchShimPath: join("/", "usr", "local", "bin", "credentials"),
+    launchShimPath: join(usrLocal, "bin", "credentials"),
     compiledBinaryPath: join(
-      "/",
-      "usr",
-      "local",
+      usrLocal,
       "libexec",
       "agent-credentials",
       "credentials-bin",
     ),
     legacyShimPath: join(userHome, ".local", "bin", "credentials"),
-    defaultNegativeControlCredentialPolicyPath: join(
-      userHome,
-      ".config",
-      "agent-credentials",
-      "nc-live-policy.json",
-    ),
+    defaultNegativeControlCredentialPolicyPath: ncPolicy,
   };
 }
 
 const apfsAclLinePattern =
   /^\s*\d+:\s+(?:user:([^\s]+)|group:(everyone)|(everyone))\s+(?:inherited\s+)?allow\s+([^\s]+)\s*$/;
 
-const apfsModifyPermissions = new Set([
-  "write",
-  "append",
-  "delete",
-  "writeattr",
-  "writeextattr",
-  "writesecurity",
-  "chown",
-]);
+const apfsModifyPermissions = new Set(
+  "write,append,delete,writeattr,writeextattr,writesecurity,chown".split(","),
+);
 
 export function readObjectField(value: unknown, field: string): unknown {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -136,14 +134,11 @@ export function hasApfsUserReadAcl(
 
 export function isValidCredentialsCheckEnvelope(rawJson: string): boolean {
   const result = parseJsonResult(rawJson);
-  if (readObjectField(result, "commandIdentity") !== "credentials.check") {
-    return false;
-  }
-  if (readObjectField(result, "causeCode") !== "SUCCESS_UNCHANGED") {
-    return false;
-  }
-  const data = readObjectField(result, "data");
-  return Array.isArray(readObjectField(data, "scopes"));
+  return (
+    readObjectField(result, "commandIdentity") === "credentials.check" &&
+    readObjectField(result, "causeCode") === "SUCCESS_UNCHANGED" &&
+    Array.isArray(readObjectField(readObjectField(result, "data"), "scopes"))
+  );
 }
 
 export function isValidPolicyInvalidEnvelope(rawJson: string): boolean {
@@ -162,6 +157,64 @@ export function isValidLaunchShimScript(
     scriptContent ===
     buildLaunchShim(requireAbsolutePath(expectedBinaryPath, "binaryPath"))
   );
+}
+
+type SystemToolOutput = {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+};
+
+function runSystemTool(
+  command: readonly string[],
+  timeout = 10_000,
+): SystemToolOutput | undefined {
+  try {
+    const ran = Bun.spawnSync([...command], {
+      cwd: "/",
+      env: { PATH: minimalPath, LANG: "C" },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout,
+    });
+    if (ran.exitedDueToTimeout) return undefined;
+    return {
+      exitCode: ran.exitCode,
+      stdout: ran.stdout.toString(),
+      stderr: ran.stderr.toString(),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export function hasMachOBinaryHeader(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 4 &&
+    machOMagicNumbers.has(
+      new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, false),
+    )
+  );
+}
+
+export function isValidMacOsNativeLauncher(launcherPath: string): boolean {
+  try {
+    if (!hasMachOBinaryHeader(readFileSync(launcherPath))) return false;
+  } catch {
+    return false;
+  }
+  const sign = (...args: string[]): SystemToolOutput | undefined =>
+    runSystemTool([codesignExecutable, ...args, launcherPath]);
+  if (sign("--verify", "--deep", "--strict")?.exitCode !== 0) return false;
+  const details = sign("-dv");
+  if (
+    details?.exitCode !== 0 ||
+    !hardenedRuntimePattern.test(`${details.stdout}\n${details.stderr}`)
+  ) {
+    return false;
+  }
+  const entitlements = sign("-d", "--entitlements", "-");
+  return entitlements?.exitCode === 0 && entitlements.stdout.trim() === "";
 }
 
 export function isPathInsideUserConfig(
@@ -201,15 +254,18 @@ export function isSameFileInode(
   return first.dev === second.dev && first.ino === second.ino;
 }
 
+function requireThat(ok: boolean, message: string): void {
+  if (!ok) throw new Error(message);
+}
+
 export function attemptRefusedRenameWithRollback(
   sourcePath: string,
   targetPath: string,
 ): string | undefined {
-  if (captureErrorCode(() => lstatSync(targetPath)) !== "ENOENT") {
-    throw new Error(
-      `Refusing canary rename test because destination ${targetPath} already exists. Repair: remove the stale destination path or choose a fresh canary destination.`,
-    );
-  }
+  requireThat(
+    captureErrorCode(() => lstatSync(targetPath)) === "ENOENT",
+    `Refusing canary rename test because destination ${targetPath} already exists. Repair: remove the stale destination path or choose a fresh canary destination.`,
+  );
   try {
     return captureErrorCode(() => renameSync(sourcePath, targetPath));
   } finally {
@@ -225,32 +281,28 @@ export function assertValidUserOwnedDirectPolicyFixture(
   host: HostSeam = buildHostSeam(),
 ): void {
   const stat = lstatSync(policyPath);
-  if (!stat.isFile() || stat.isSymbolicLink()) {
-    throw new Error(
-      `Negative-control credential policy at ${policyPath} must be a regular non-symlink file. Repair: replace it with a regular 0600 file owned by the current user.`,
-    );
-  }
+  requireThat(
+    stat.isFile() && !stat.isSymbolicLink(),
+    `Negative-control credential policy at ${policyPath} must be a regular non-symlink file. Repair: replace it with a regular 0600 file owned by the current user.`,
+  );
   const expectedUid = process.getuid?.();
-  if (expectedUid === undefined || stat.uid !== expectedUid) {
-    throw new Error(
-      `Negative-control credential policy at ${policyPath} must be owned by uid ${String(expectedUid)} (found ${String(stat.uid)}). Repair: chown it to the current user.`,
-    );
-  }
+  requireThat(
+    expectedUid !== undefined && stat.uid === expectedUid,
+    `Negative-control credential policy at ${policyPath} must be owned by uid ${String(expectedUid)} (found ${String(stat.uid)}). Repair: chown it to the current user.`,
+  );
   const mode = stat.mode & 0o777;
-  if (mode !== 0o600) {
-    throw new Error(
-      `Negative-control credential policy at ${policyPath} must have mode 0600 (found ${mode.toString(8).padStart(4, "0")}). Repair: chmod 0600 ${policyPath}.`,
-    );
-  }
+  requireThat(
+    mode === 0o600,
+    `Negative-control credential policy at ${policyPath} must have mode 0600 (found ${mode.toString(8).padStart(4, "0")}). Repair: chmod 0600 ${policyPath}.`,
+  );
   if (expectedSha256 !== undefined) {
     const actualSha256 = createHash("sha256")
       .update(readFileSync(policyPath))
       .digest("hex");
-    if (actualSha256 !== expectedSha256) {
-      throw new Error(
-        `Negative-control credential policy at ${policyPath} digest ${actualSha256} did not match pinned policySha256 ${expectedSha256}. Repair: update the negative-control trust anchor policySha256 or policy file bytes.`,
-      );
-    }
+    requireThat(
+      actualSha256 === expectedSha256,
+      `Negative-control credential policy at ${policyPath} digest ${actualSha256} did not match pinned policySha256 ${expectedSha256}. Repair: update the negative-control trust anchor policySha256 or policy file bytes.`,
+    );
   }
   const opPath = requireAbsolutePath(
     join("/", "opt", "homebrew", "bin", "op"),
@@ -263,11 +315,10 @@ export function assertValidUserOwnedDirectPolicyFixture(
     host,
     { policyMode: "direct-live-fixture" },
   );
-  if (!parsed.ok) {
-    throw new Error(
-      `Negative-control credential policy at ${policyPath} failed direct-live-fixture validation (${parsed.reason}). Repair: write a valid JSON credential policy in a 0700 user-owned folder.`,
-    );
-  }
+  requireThat(
+    parsed.ok,
+    `Negative-control credential policy at ${policyPath} failed direct-live-fixture validation (${parsed.ok ? "" : parsed.reason}). Repair: write a valid JSON credential policy in a 0700 user-owned folder.`,
+  );
 }
 
 export function assertRootOwnedCanaryFile(
@@ -275,39 +326,31 @@ export function assertRootOwnedCanaryFile(
   trustAnchorPath: string,
   credentialPolicyPath: string,
 ): void {
-  if (!existsSync(canaryPath)) {
-    throw new Error(
-      `Missing root-owned canary file at ${canaryPath}. Repair: create it or set AGENT_CREDENTIALS_LIVE_CANARY_PATH before running AGENT_CREDENTIALS_LIVE=trust-anchor.`,
-    );
-  }
-  if (dirname(canaryPath) !== dirname(trustAnchorPath)) {
-    throw new Error(
-      `Canary ${canaryPath} must share folder with ${trustAnchorPath}. Repair: place the canary inside ${dirname(trustAnchorPath)}.`,
-    );
-  }
+  requireThat(
+    existsSync(canaryPath),
+    `Missing root-owned canary file at ${canaryPath}. Repair: create it or set AGENT_CREDENTIALS_LIVE_CANARY_PATH before running AGENT_CREDENTIALS_LIVE=trust-anchor.`,
+  );
+  requireThat(
+    dirname(canaryPath) === dirname(trustAnchorPath),
+    `Canary ${canaryPath} must share folder with ${trustAnchorPath}. Repair: place the canary inside ${dirname(trustAnchorPath)}.`,
+  );
   const canaryReal = realpathSync.native(canaryPath);
   const canaryStat = lstatSync(canaryPath);
   for (const liveFile of [trustAnchorPath, credentialPolicyPath]) {
-    if (
-      canaryPath === liveFile ||
-      canaryReal === realpathSync.native(liveFile) ||
-      isSameFileInode(canaryStat, lstatSync(liveFile))
-    ) {
-      throw new Error(
-        `Canary ${canaryPath} must be distinct from live custody file ${liveFile}. Repair: point AGENT_CREDENTIALS_LIVE_CANARY_PATH at a separate root-owned canary file.`,
-      );
-    }
-  }
-  if (
-    !canaryStat.isFile() ||
-    canaryStat.isSymbolicLink() ||
-    canaryStat.uid !== 0 ||
-    canaryStat.gid !== 0
-  ) {
-    throw new Error(
-      `Canary ${canaryPath} must be a regular root-owned file. Repair: recreate it as root with chown 0:0.`,
+    requireThat(
+      canaryPath !== liveFile &&
+        canaryReal !== realpathSync.native(liveFile) &&
+        !isSameFileInode(canaryStat, lstatSync(liveFile)),
+      `Canary ${canaryPath} must be distinct from live custody file ${liveFile}. Repair: point AGENT_CREDENTIALS_LIVE_CANARY_PATH at a separate root-owned canary file.`,
     );
   }
+  requireThat(
+    canaryStat.isFile() &&
+      !canaryStat.isSymbolicLink() &&
+      canaryStat.uid === 0 &&
+      canaryStat.gid === 0,
+    `Canary ${canaryPath} must be a regular root-owned file. Repair: recreate it as root with chown 0:0.`,
+  );
 }
 
 export function assertRootOwnedFileWithMode(
@@ -315,25 +358,23 @@ export function assertRootOwnedFileWithMode(
   allowedModes: ReadonlySet<number>,
 ): void {
   const host = buildHostSeam();
-  const absolute = requireAbsolutePath(filePath, "custodyPath");
-  if (!validateRootChain(absolute, host)) {
-    throw new Error(`Root chain validation failed for ${filePath}.`);
-  }
-  if (realpathSync.native(filePath) !== filePath) {
-    throw new Error(`Expected canonical path for ${filePath}.`);
-  }
+  requireThat(
+    validateRootChain(requireAbsolutePath(filePath, "custodyPath"), host),
+    `Root chain validation failed for ${filePath}.`,
+  );
+  requireThat(
+    realpathSync.native(filePath) === filePath,
+    `Expected canonical path for ${filePath}.`,
+  );
   const stat = lstatSync(filePath);
-  if (
-    !stat.isFile() ||
-    stat.isSymbolicLink() ||
-    stat.uid !== 0 ||
-    stat.gid !== 0 ||
-    !allowedModes.has(stat.mode & 0o777)
-  ) {
-    throw new Error(
-      `Root-owned custody check failed for ${filePath} (uid=${String(stat.uid)}, gid=${String(stat.gid)}, mode=${(stat.mode & 0o777).toString(8)}).`,
-    );
-  }
+  requireThat(
+    stat.isFile() &&
+      !stat.isSymbolicLink() &&
+      stat.uid === 0 &&
+      stat.gid === 0 &&
+      allowedModes.has(stat.mode & 0o777),
+    `Root-owned custody check failed for ${filePath} (uid=${String(stat.uid)}, gid=${String(stat.gid)}, mode=${(stat.mode & 0o777).toString(8)}).`,
+  );
 }
 
 type LiveTrustAnchor = Extract<
@@ -342,15 +383,13 @@ type LiveTrustAnchor = Extract<
 >;
 
 export function readLiveTrustAnchor(trustAnchorPath: string): LiveTrustAnchor {
-  if (!existsSync(trustAnchorPath)) {
-    throw new Error(
-      `Missing trust anchor at ${trustAnchorPath}. Create it before running AGENT_CREDENTIALS_LIVE=trust-anchor.`,
-    );
-  }
-  const host = buildHostSeam();
+  requireThat(
+    existsSync(trustAnchorPath),
+    `Missing trust anchor at ${trustAnchorPath}. Create it before running AGENT_CREDENTIALS_LIVE=trust-anchor.`,
+  );
   const trustAnchorRead = readTrustAnchor(
     requireAbsolutePath(trustAnchorPath, "trustAnchorPath"),
-    host,
+    buildHostSeam(),
   );
   if (!trustAnchorRead.ok || trustAnchorRead.anchor.kind !== "local-macos") {
     throw new Error(
@@ -361,19 +400,13 @@ export function readLiveTrustAnchor(trustAnchorPath: string): LiveTrustAnchor {
 }
 
 export function readApfsAclListing(filePath: string): string {
-  const lsResult = Bun.spawnSync([lsExecutable, "-lde", filePath], {
-    cwd: "/",
-    env: { PATH: minimalPath, LANG: "C" },
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: 10_000,
-  });
-  if (lsResult.exitedDueToTimeout || lsResult.exitCode !== 0) {
+  const lsResult = runSystemTool([lsExecutable, "-lde", filePath]);
+  if (lsResult === undefined || lsResult.exitCode !== 0) {
     throw new Error(
-      `Failed to read APFS ACL listing for ${filePath} (exit ${String(lsResult.exitCode)}).`,
+      `Failed to read APFS ACL listing for ${filePath} (exit ${String(lsResult?.exitCode ?? -1)}).`,
     );
   }
-  return lsResult.stdout.toString();
+  return lsResult.stdout;
 }
 
 export function ensureDefaultNegativeControlCredentialPolicy(
@@ -421,57 +454,42 @@ function compileLiveTrustAnchorBuildWithShim(
       timeout: 60_000,
     },
   );
-  if (compile.exitedDueToTimeout) {
-    throw new Error("Timed out compiling live trust-anchor build.");
-  }
-  if (compile.exitCode !== 0) {
-    throw new Error(
-      `Failed to compile live trust-anchor build (exit ${String(compile.exitCode)}): ${compile.stderr.toString()}`,
-    );
-  }
-  const absoluteBinary = readAbsolutePath(binaryPath);
-  if (absoluteBinary === undefined) {
-    throw new Error("Compiled live trust-anchor binary path was not absolute.");
-  }
+  requireThat(
+    !compile.exitedDueToTimeout,
+    "Timed out compiling live trust-anchor build.",
+  );
+  requireThat(
+    compile.exitCode === 0,
+    `Failed to compile live trust-anchor build (exit ${String(compile.exitCode)}): ${compile.stderr.toString()}`,
+  );
+  const absoluteBinary = requireAbsolutePath(binaryPath, "compiledBinaryPath");
   const shimPath = join(root, "credentials");
   writeFileSync(shimPath, buildLaunchShim(absoluteBinary), { mode: 0o700 });
   chmodSync(shimPath, 0o700);
   return shimPath;
 }
 
-export function runLiveCredentialsCheck(shimPath: string): {
+type LiveCheckOutput = {
   readonly exitCode: number;
   readonly stdout: string;
-} {
-  const checked = Bun.spawnSync([shimPath, "check", "--json"], {
-    cwd: "/",
-    env: { PATH: minimalPath, LANG: "C" },
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: 30_000,
-  });
-  if (checked.exitedDueToTimeout) {
+};
+
+export function runLiveCredentialsCheck(shimPath: string): LiveCheckOutput {
+  const checked = runSystemTool([shimPath, "check", "--json"], 30_000);
+  if (checked === undefined) {
     throw new Error(`Timed out running ${shimPath} check --json.`);
   }
-  return {
-    exitCode: checked.exitCode,
-    stdout: checked.stdout.toString(),
-  };
+  return { exitCode: checked.exitCode, stdout: checked.stdout };
 }
 
 export function compileAndRunLiveCredentialsCheck(
   parentDir: string,
   folderName: string,
   trustAnchorPath: string,
-): {
-  readonly exitCode: number;
-  readonly stdout: string;
-} {
+): LiveCheckOutput {
   const buildDir = join(parentDir, folderName);
   mkdirSync(buildDir, { mode: 0o700 });
-  const shimPath = compileLiveTrustAnchorBuildWithShim(
-    buildDir,
-    trustAnchorPath,
+  return runLiveCredentialsCheck(
+    compileLiveTrustAnchorBuildWithShim(buildDir, trustAnchorPath),
   );
-  return runLiveCredentialsCheck(shimPath);
 }

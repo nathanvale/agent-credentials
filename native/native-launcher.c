@@ -411,50 +411,43 @@ static bool spawn_release_child(char **safe_argv, int child_pipe_fd, pid_t *chil
   return configured && spawn_rc == 0;
 }
 
+static int fail_launch(const sigset_t *mask, const int *fds, const char *msg) {
+  if (mask != NULL) (void)sigprocmask(SIG_UNBLOCK, mask, NULL);
+  if (fds != NULL) {
+    (void)close(fds[0]);
+    (void)close(fds[1]);
+  }
+  write_stderr_message(msg);
+  return 3;
+}
+
 int main(int argc, char **argv) {
   if (!standard_descriptors_open()) return 3;
   char *empty_argv[1] = { NULL };
   char **safe_argv = (argc > 0 && argv != NULL) ? argv : empty_argv;
   if (environ != NULL && environ[0] != NULL) reexec_with_empty_environment(safe_argv);
-  if (!verify_target_custody(CRED_TARGET_BIN)) {
-    write_stderr_message("credentials: target binary failed custody check.\n");
-    return 3;
-  }
-  if (!install_signal_forwarders()) {
-    write_stderr_message("credentials: failed to configure signal handling.\n");
-    return 3;
-  }
-
+  if (!verify_target_custody(CRED_TARGET_BIN))
+    return fail_launch(NULL, NULL, "credentials: target binary failed custody check.\n");
+  sigset_t mask;
+  sigemptyset(&mask);
+  sigaddset(&mask, SIGTERM);
+  sigaddset(&mask, SIGHUP);
+  bool blocked = sigprocmask(SIG_BLOCK, &mask, NULL) == 0;
+  if (!blocked || !install_signal_forwarders())
+    return fail_launch(blocked ? &mask : NULL, NULL, "credentials: failed to configure signal handling.\n");
   int fds[2] = { -1, -1 };
-  if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
-    write_stderr_message("credentials: failed to open keychain pipe.\n");
-    return 3;
-  }
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
+    return fail_launch(&mask, NULL, "credentials: failed to open keychain pipe.\n");
   int one = 1;
-  sigset_t forwarded_mask;
-  sigemptyset(&forwarded_mask);
-  sigaddset(&forwarded_mask, SIGTERM);
-  sigaddset(&forwarded_mask, SIGHUP);
   if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 ||
-      setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) != 0 ||
-      sigprocmask(SIG_BLOCK, &forwarded_mask, NULL) != 0) {
-    (void)close(fds[0]);
-    (void)close(fds[1]);
-    write_stderr_message("credentials: failed to configure keychain pipe.\n");
-    return 3;
-  }
-
+      setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) != 0)
+    return fail_launch(&mask, fds, "credentials: failed to configure keychain pipe.\n");
   pid_t child_pid = -1;
-  if (!spawn_release_child(safe_argv, fds[1], &child_pid)) {
-    (void)sigprocmask(SIG_UNBLOCK, &forwarded_mask, NULL);
-    (void)close(fds[0]);
-    (void)close(fds[1]);
-    write_stderr_message("credentials: failed to start release binary.\n");
-    return 3;
-  }
+  if (!spawn_release_child(safe_argv, fds[1], &child_pid))
+    return fail_launch(&mask, fds, "credentials: failed to start release binary.\n");
   (void)close(fds[1]);
   g_child_pid = (sig_atomic_t)child_pid;
-  (void)sigprocmask(SIG_UNBLOCK, &forwarded_mask, NULL);
+  (void)sigprocmask(SIG_UNBLOCK, &mask, NULL);
 
   uint32_t request_limit = keychain_pipe_command_limit(argc, (const char *const *)safe_argv);
   serve_keychain_pipe(fds[0], request_limit);
