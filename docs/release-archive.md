@@ -76,22 +76,27 @@ Use this on a host with no install yet (`mac-mini`, a new Linux host). The stand
 ```sh
 V=vX.Y.Z
 BOOT="$(mktemp -d)"
-gh release download "$V" -R nathanvale/agent-credentials -p host-installer.sh -D "$BOOT"
-gh attestation verify "$BOOT/host-installer.sh" -R nathanvale/agent-credentials \
-  --signer-workflow nathanvale/agent-credentials/.github/workflows/release.yml \
-  --source-ref "refs/tags/$V" --deny-self-hosted-runners
-sh "$BOOT/host-installer.sh" stage --version "$V" --out-dir "$(mktemp -d)"
+if gh release download "$V" -R nathanvale/agent-credentials -p host-installer.sh -D "$BOOT" &&
+  gh attestation verify "$BOOT/host-installer.sh" -R nathanvale/agent-credentials \
+    --signer-workflow nathanvale/agent-credentials/.github/workflows/release.yml \
+    --source-ref "refs/tags/$V" --deny-self-hosted-runners; then
+  sh "$BOOT/host-installer.sh" stage --version "$V" --out-dir "$(mktemp -d)"
+else
+  echo "Refused: host-installer.sh was not downloaded and verified, so it did not run. Repair: check the version and gh auth status, then rerun this block." >&2
+fi
 ```
+
+The installer runs only after the download and the attestation check both pass; a failure stops with the cause above and never runs an unverified file.
 
 Without `gh` on the host, verify the file on a trusted machine and compare `shasum -a 256` (or `sha256sum`) against that digest; `SHA256SUMS.txt` lists only the archives.
 
 `stage` attests the archive, `SHA256SUMS.txt` and the installer, checks signatures, replaces the staged installer with the copy inside the verified archive, and prints one line:
 
 ```text
-sudo sh <private out-dir>/host-installer.sh install --version vX.Y.Z --sha256 <hex> --from-dir <private out-dir>
+sudo sh <out-dir>/host-installer.sh install --version vX.Y.Z --sha256 <hex> --from-dir <out-dir>
 ```
 
-Run that line exactly. The out-dir must be a fresh `"$(mktemp -d)"` because root runs the staged script: in a shared or fixed folder another user could replace `host-installer.sh` after `stage` checked it, and `stage` refuses such a folder. `install` needs no network.
+Run that line exactly. Use a fresh `"$(mktemp -d)"` out-dir because root runs the staged script: in a shared or fixed folder another user could replace `host-installer.sh` after `stage` checked it. `stage` refuses an out-dir that is a symlink, not owned by you, or group- or world-writable, and one under a folder that another non-root user owns or can write without the sticky bit. `install` needs no network.
 
 On macOS, continue with the [macOS Trust Anchor Setup and Migration Guide](trust-anchor.md) from section 3; on Linux, with the [Linux Credential Broker Setup Guide](credential-broker.md).
 
