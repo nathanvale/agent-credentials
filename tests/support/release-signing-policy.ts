@@ -1,7 +1,18 @@
+import { join } from "node:path";
 import {
   pinnedAppleTeamId,
   pinnedSigningIdentifierPrefix,
 } from "../../scripts/release-signing.ts";
+
+const installedProvisionerPath = join(
+  "/",
+  "usr",
+  "local",
+  "libexec",
+  "agent-credentials",
+  "credentials-provisioner",
+);
+const installedLauncherPath = join("/", "usr", "local", "bin", "credentials");
 
 const miseActionRef = "jdx/mise-action@v5";
 const shaPinnedUsesPattern = /^[^@\s]+@[0-9a-f]{40}$/;
@@ -299,6 +310,46 @@ function checkPermissionsAndAttestation(
   return findings;
 }
 
+function joinShellContinuations(script: string): readonly string[] {
+  return script.replace(/\\\r?\n/g, " ").split(/\r?\n/);
+}
+
+const allowedSignedSiblingIdentifiers = new Set([
+  `${pinnedSigningIdentifierPrefix}.bin`,
+  `${pinnedSigningIdentifierPrefix}.provisioner`,
+  "${SIGNING_IDENTIFIER_PREFIX}.bin",
+  "${SIGNING_IDENTIFIER_PREFIX}.provisioner",
+]);
+
+function hasForbiddenBuildReleaseFlags(line: string): boolean {
+  return (
+    /\bbuild:release\b/.test(line) &&
+    /--(?:identifier|credentials-bin-path|expect-uid)\b/.test(line)
+  );
+}
+
+function hasForbiddenCodesignIdentifier(line: string): boolean {
+  if (!/\bcodesign\b/.test(line)) return false;
+  for (const match of line.matchAll(
+    /--identifier(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/g,
+  )) {
+    const identifier = match[1] ?? match[2] ?? match[3] ?? "";
+    if (!allowedSignedSiblingIdentifiers.has(identifier)) return true;
+  }
+  return false;
+}
+
+function hasForbiddenProbeSigning(signedScript: string): boolean {
+  return joinShellContinuations(signedScript).some((rawLine) => {
+    const trimmed = rawLine.trim();
+    if (trimmed === "" || trimmed.startsWith("#")) return false;
+    return (
+      hasForbiddenBuildReleaseFlags(trimmed) ||
+      hasForbiddenCodesignIdentifier(trimmed)
+    );
+  });
+}
+
 function checkSignedBuildGuards(
   document: WorkflowDocument,
   jobsMap: ReadonlyMap<string, WorkflowJob>,
@@ -308,10 +359,7 @@ function checkSignedBuildGuards(
   const signedJob = jobsMap.get("build-macos-signed");
   const signedScript =
     signedJob === undefined ? "" : jobRunScriptText(signedJob);
-  const hasForbiddenSignedFlag =
-    signedScript.includes("--identifier") ||
-    signedScript.includes("--credentials-bin-path") ||
-    signedScript.includes("--expect-uid");
+  const hasForbiddenSignedFlag = hasForbiddenProbeSigning(signedScript);
   return failedChecks([
     [
       "top-permissions",
@@ -332,13 +380,20 @@ function checkSignedBuildGuards(
           const run = asString(step.run) ?? "";
           return (
             (asString(step.if) ?? "").includes("always()") &&
-            run.includes("delete-keychain") &&
-            run.includes("$BUILD_KC") &&
+            run.includes('delete-keychain "$BUILD_KC"') &&
+            run.includes('delete-keychain "$SIBLING_KC"') &&
             run.includes("rm -f") &&
             run.includes("$SIGNING_P12") &&
             run.includes("$NOTARY_P8")
           );
         }),
+    ],
+    [
+      "live-sibling-proof",
+      signedScript.includes(installedProvisionerPath) &&
+        signedScript.includes(`${installedLauncherPath} exec`) &&
+        signedScript.includes("-25293") &&
+        signedScript.includes("$SIBLING_KC"),
     ],
     [
       "notary-accepted",

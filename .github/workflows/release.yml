@@ -214,6 +214,25 @@ jobs:
             --platform darwin-arm64 \
             --input-dir "$BUILD_OUT" \
             --out-dir "$DIST_DIR"
+      - name: Live Developer ID sibling ACL proof
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          BUILD_KC: ${{ runner.temp }}/ac-release-build.keychain-db
+          SIBLING_KC: ${{ runner.temp }}/ac-release-sibling.keychain-db
+          ORIG_SEARCH_LIST: ${{ runner.temp }}/ac-release-orig-search-list.txt
+          DIST_DIR: ${{ runner.temp }}/release-macos-signed-dist
+          SIBLING_TMP: ${{ runner.temp }}/ac-release-sibling-proof
+        run: |
+          set -euo pipefail
+          bash scripts/release-keychain-provisioner.sh setup
+          printf '%s' "ITEM_A_DEV_ID_SECRET" | /usr/local/libexec/agent-credentials/credentials-provisioner \
+            --service ac7.release.sibling.acl --account item-a --launcher /usr/local/bin/credentials --keychain "$SIBLING_KC"
+          /usr/local/bin/credentials exec --label sibling-item-a --json >/dev/null
+          SIGN_IDENTITY="$(security find-identity -v -p codesigning "$BUILD_KC" | sed -n "s/.*\"\(Developer ID Application:.*(${APPLE_TEAM_ID})\)\".*/\1/p" | sed -n '1p')"
+          test -n "$SIGN_IDENTITY"
+          codesign --force --options runtime --keychain "$BUILD_KC" --sign "$SIGN_IDENTITY" --identifier "${SIGNING_IDENTIFIER_PREFIX}.bin" "$SIBLING_TMP/bin-reader"
+          codesign --force --options runtime --keychain "$BUILD_KC" --sign "$SIGN_IDENTITY" --identifier "${SIGNING_IDENTIFIER_PREFIX}.provisioner" "$SIBLING_TMP/prov-reader"
+          bash scripts/release-keychain-provisioner.sh verify -25293
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-darwin-arm64
@@ -223,6 +242,8 @@ jobs:
         if: always()
         env:
           BUILD_KC: ${{ runner.temp }}/ac-release-build.keychain-db
+          SIBLING_KC: ${{ runner.temp }}/ac-release-sibling.keychain-db
+          SIBLING_TMP: ${{ runner.temp }}/ac-release-sibling-proof
           ORIG_SEARCH_LIST: ${{ runner.temp }}/ac-release-orig-search-list.txt
           SIGNING_P12: ${{ runner.temp }}/ac-release-dev-id.p12
           NOTARY_P8: ${{ runner.temp }}/ac-release-notary.p8
@@ -240,10 +261,14 @@ jobs:
               security list-keychains -d user -s "${orig_kcs[@]}" || true
             fi
           fi
+          if [ -f "$SIBLING_KC" ]; then
+            security delete-keychain "$SIBLING_KC" || true
+          fi
           if [ -f "$BUILD_KC" ]; then
             security delete-keychain "$BUILD_KC" || true
           fi
           rm -f "$SIGNING_P12" "$NOTARY_P8" "$NOTARY_ZIP" "$NOTARY_JSON" "$ORIG_SEARCH_LIST" || true
+          bash scripts/release-keychain-provisioner.sh cleanup || true
 
   build-linux:
     needs: validate

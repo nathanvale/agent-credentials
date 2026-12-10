@@ -200,6 +200,10 @@ export function createFixtureReleaseDir(
   const binContent =
     options?.binContent ??
     Buffer.from(`#!/bin/sh\necho credentials-bin-${version}\n`, "utf8");
+  const provisionerContent = Buffer.from(
+    `#!/bin/sh\necho credentials-provisioner-${version}\n`,
+    "utf8",
+  );
   const installerContent =
     options?.installerContent ??
     Buffer.from(`#!/bin/sh\necho host-installer-${version}\n`, "utf8");
@@ -209,6 +213,12 @@ export function createFixtureReleaseDir(
       name: "credentials-bin",
       typeflag: "0",
       content: binContent,
+      mode: 0o755,
+    },
+    {
+      name: "credentials-provisioner",
+      typeflag: "0",
+      content: provisionerContent,
       mode: 0o755,
     },
     {
@@ -285,6 +295,7 @@ function writeStubCodesign(binDir: string): void {
     '    base="$(basename "$target")"',
     '    cid="com.nathanvale.agent-credentials"',
     '    if [ "$base" = "credentials-bin" ]; then cid="com.nathanvale.agent-credentials.bin"; fi',
+    '    if [ "$base" = "credentials-provisioner" ]; then cid="com.nathanvale.agent-credentials.provisioner"; fi',
     '    printf "Executable=%s\\nIdentifier=%s\\nCodeDirectory v=20500 size=123 flags=0x10000(runtime) hashes=1+2\\n" "$target" "$cid" >&2',
     '    if grep -Fq "AC_STUB_ADHOC" "$target" 2>/dev/null; then',
     '      printf "Signature=adhoc\\n" >&2',
@@ -418,6 +429,7 @@ export function buildMaliciousTarCases(): readonly {
       content: buildStubCredentialsLauncher("1.0.0"),
     },
     { name: "credentials-bin", typeflag: "0", content: validBin },
+    { name: "credentials-provisioner", typeflag: "0", content: validBin },
     {
       name: "host-installer.sh",
       typeflag: "0",
@@ -442,7 +454,7 @@ export function buildMaliciousTarCases(): readonly {
     {
       label: "symlink-entry",
       entries: [
-        ...baseEntries.slice(0, 2),
+        ...baseEntries.slice(0, 3),
         {
           name: "host-installer.sh",
           typeflag: "2",
@@ -453,7 +465,7 @@ export function buildMaliciousTarCases(): readonly {
     {
       label: "hardlink-entry",
       entries: [
-        ...baseEntries.slice(0, 2),
+        ...baseEntries.slice(0, 3),
         { name: "host-installer.sh", typeflag: "1", linkname: "credentials" },
       ],
     },
@@ -464,6 +476,6 @@ export function buildMaliciousTarCases(): readonly {
         { name: "evil-extra", typeflag: "0", content: validBin },
       ],
     },
-    { label: "missing-file", entries: baseEntries.slice(0, 2) },
+    { label: "missing-file", entries: baseEntries.slice(0, 3) },
   ];
 }

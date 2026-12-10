@@ -173,6 +173,33 @@ describe("release workflow security policy and darwin CI guard", () => {
         'bun run build:release --out-dir "$BUILD_OUT" --sign "$SIGN_IDENTITY" --identifier com.nathanvale.agent-credentials',
       ],
       [
+        "no-probe-signing",
+        '--identifier "${SIGNING_IDENTIFIER_PREFIX}.bin"',
+        '--identifier "${SIGNING_IDENTIFIER_PREFIX}"',
+      ],
+      [
+        "no-probe-signing",
+        '--identifier "${SIGNING_IDENTIFIER_PREFIX}.provisioner"',
+        '--identifier "com.nathanvale.agent-credentials"',
+      ],
+      [
+        "live-sibling-proof",
+        join(
+          "/",
+          "usr",
+          "local",
+          "libexec",
+          "agent-credentials",
+          "credentials-provisioner",
+        ),
+        "unshipped-provisioner",
+      ],
+      [
+        "always-cleanup",
+        'security delete-keychain "$SIBLING_KC" || true',
+        "true",
+      ],
+      [
         "team-id-sync",
         `APPLE_TEAM_ID: "${expectedAppleTeamId}"`,
         'APPLE_TEAM_ID: "2BUA8C4S2C"',
@@ -224,6 +251,7 @@ describe("release workflow security policy and darwin CI guard", () => {
       "credential-policy-host.test.ts",
       "host-installer-signing.test.ts",
       "keychain-pipe-release.test.ts",
+      "keychain-provisioner.test.ts",
       "launch-shim-refusal.test.ts",
       "native-launcher-pipe.test.ts",
       "native-launcher.test.ts",

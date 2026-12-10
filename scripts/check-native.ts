@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { declarationHits, readGlossary } from "./glossary.ts";
 import {
+  checkSecretZeroization,
   extractCComments,
   extractCHeaderDeclarations,
   isAllowedComment,
@@ -70,6 +71,29 @@ function commentProblems(root: string, files: readonly string[]): string[] {
   return problems;
 }
 
+const secretHandlingNativeFiles = new Set([
+  "native/native-launcher.c",
+  "native/keychain-provisioner.c",
+]);
+
+function secretZeroizationProblems(
+  root: string,
+  files: readonly string[],
+): string[] {
+  const problems: string[] = [];
+  for (const file of files) {
+    const displayPath = relative(root, file);
+    if (!secretHandlingNativeFiles.has(displayPath)) continue;
+    const source = readFileSync(file, "utf8");
+    if (!checkSecretZeroization(source)) {
+      problems.push(
+        `${displayPath} is missing #define __STDC_WANT_LIB_EXT1__ 1 or a memset_s(...) call in active code. Repair: define __STDC_WANT_LIB_EXT1__ 1 before <string.h> and wipe secret buffers with memset_s, then rerun bun run check:native.`,
+      );
+    }
+  }
+  return problems;
+}
+
 function headerNamingProblems(
   root: string,
   files: readonly string[],
@@ -121,53 +145,111 @@ function runCompilerCommand(
   return undefined;
 }
 
-function compileAndAnalyzeLauncher(
+type DarwinNativeUnit = {
+  readonly source: string;
+  readonly label: string;
+  readonly compileCommand: readonly string[];
+  readonly analyzeFlags: readonly string[];
+  readonly plistPath: string;
+};
+
+function runDarwinNativeUnit(
+  root: string,
+  clangPath: string | null,
+  unit: DarwinNativeUnit,
+): string[] {
+  if (!existsSync(unit.source)) return [];
+  const problems: string[] = [];
+  const compiled = runCompilerCommand(
+    unit.compileCommand,
+    root,
+    `check:native compile ${unit.label}`,
+  );
+  if (compiled !== undefined) problems.push(compiled);
+  if (clangPath === null) return problems;
+  const analyzed = runCompilerCommand(
+    [
+      clangPath,
+      "-std=c17",
+      ...unit.analyzeFlags,
+      "--analyze",
+      "-Xanalyzer",
+      "-analyzer-output=text",
+      unit.source,
+      "-o",
+      unit.plistPath,
+    ],
+    root,
+    `check:native clang --analyze ${unit.label}`,
+    true,
+  );
+  if (analyzed !== undefined) problems.push(analyzed);
+  return problems;
+}
+
+function compileAndAnalyzeDarwin(
   root: string,
   ccPath: string,
   clangPath: string | null,
   frameSource: string,
   tempDir: string,
 ): string[] {
+  const rootChainSource = join(root, "native", "root-chain.c");
   const launcherSource = join(root, "native", "native-launcher.c");
-  if (!existsSync(launcherSource)) return [];
-  const problems: string[] = [];
+  const provisionerSource = join(root, "native", "keychain-provisioner.c");
+  const sharedSources = existsSync(rootChainSource) ? [rootChainSource] : [];
   const targetDefine =
     '-DCRED_TARGET_BIN="/usr/local/libexec/agent-credentials/credentials-bin"';
-  const compileLauncher = runCompilerCommand(
-    [
-      ccPath,
-      ...openSsfC17Flags,
-      "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
-      targetDefine,
-      frameSource,
-      launcherSource,
-      "-o",
-      join(tempDir, "native-launcher"),
-    ],
-    root,
-    "check:native compile native/native-launcher.c",
-  );
-  if (compileLauncher !== undefined) problems.push(compileLauncher);
-  if (clangPath !== null) {
-    const analyzeLauncher = runCompilerCommand(
-      [
-        clangPath,
-        "-std=c17",
+  const restrictFlag = "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null";
+  const units: readonly DarwinNativeUnit[] = [
+    {
+      source: rootChainSource,
+      label: "native/root-chain.c",
+      compileCommand: [
+        ccPath,
+        ...openSsfC17Flags,
+        "-c",
+        rootChainSource,
+        "-o",
+        join(tempDir, "root-chain.o"),
+      ],
+      analyzeFlags: [],
+      plistPath: join(tempDir, "root-chain.plist"),
+    },
+    {
+      source: launcherSource,
+      label: "native/native-launcher.c",
+      compileCommand: [
+        ccPath,
+        ...openSsfC17Flags,
+        restrictFlag,
         targetDefine,
-        "--analyze",
-        "-Xanalyzer",
-        "-analyzer-output=text",
+        ...sharedSources,
+        frameSource,
         launcherSource,
         "-o",
-        join(tempDir, "native-launcher.plist"),
+        join(tempDir, "native-launcher"),
       ],
-      root,
-      "check:native clang --analyze native/native-launcher.c",
-      true,
-    );
-    if (analyzeLauncher !== undefined) problems.push(analyzeLauncher);
-  }
-  return problems;
+      analyzeFlags: [targetDefine],
+      plistPath: join(tempDir, "native-launcher.plist"),
+    },
+    {
+      source: provisionerSource,
+      label: "native/keychain-provisioner.c",
+      compileCommand: [
+        ccPath,
+        ...openSsfC17Flags,
+        restrictFlag,
+        ...sharedSources,
+        provisionerSource,
+        "-o",
+        join(tempDir, "keychain-provisioner"),
+      ],
+      analyzeFlags: [],
+      plistPath: join(tempDir, "keychain-provisioner.plist"),
+    },
+  ];
+  return units.flatMap((unit) => runDarwinNativeUnit(root, clangPath, unit));
 }
 
 function compileAndAnalyzeProblems(
@@ -221,7 +303,7 @@ function compileAndAnalyzeProblems(
     }
     if (platform === "darwin") {
       problems.push(
-        ...compileAndAnalyzeLauncher(
+        ...compileAndAnalyzeDarwin(
           root,
           ccPath,
           clangPath,
@@ -243,6 +325,7 @@ export function runNativeCheck(
   const files = listNativeFiles(root);
   const problems = [
     ...commentProblems(root, files),
+    ...secretZeroizationProblems(root, files),
     ...headerNamingProblems(root, files),
     ...(options.skipCompile
       ? []

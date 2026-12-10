@@ -316,6 +316,7 @@ function buildMacOsLauncher(
   launcherOutfile: string,
   clangPath: string,
 ): BuildReleaseResult | undefined {
+  const rootChainSource = join(repoRoot, "native", "root-chain.c");
   const frameSource = join(repoRoot, "native", "keychain-pipe-frame.c");
   const launcherSource = join(repoRoot, "native", "native-launcher.c");
   const compiled = runToolSync(
@@ -325,6 +326,7 @@ function buildMacOsLauncher(
       "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
       `-DCRED_TARGET_BIN="${options.credentialsBinPath}"`,
       `-DCRED_EXPECT_UID=${String(options.expectUid)}U`,
+      rootChainSource,
       frameSource,
       launcherSource,
       "-o",
@@ -339,6 +341,36 @@ function buildMacOsLauncher(
     );
   }
   return setExecutableMode(launcherOutfile);
+}
+
+function buildMacOsProvisioner(
+  repoRoot: string,
+  options: BuildReleaseOptions,
+  provisionerOutfile: string,
+  clangPath: string,
+): BuildReleaseResult | undefined {
+  const rootChainSource = join(repoRoot, "native", "root-chain.c");
+  const provisionerSource = join(repoRoot, "native", "keychain-provisioner.c");
+  const compiled = runToolSync(
+    [
+      clangPath,
+      ...openSsfC17Flags,
+      "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
+      `-DCRED_EXPECT_UID=${String(options.expectUid)}U`,
+      rootChainSource,
+      provisionerSource,
+      "-o",
+      provisionerOutfile,
+    ],
+    repoRoot,
+  );
+  if (compiled.exitCode !== 0) {
+    return fail(
+      "build-failed",
+      `clang failed building keychain provisioner: ${compiled.stderr.trim()}. Repair: fix the C build error and rerun bun run build:release.`,
+    );
+  }
+  return setExecutableMode(provisionerOutfile);
 }
 
 export async function runBuildRelease(
@@ -405,12 +437,25 @@ export async function runBuildRelease(
     cleanupPaths(created);
     return launcherFailure;
   }
+  const provisionerOutfile = join(options.outDir, "credentials-provisioner");
+  created.push(provisionerOutfile);
+  const provisionerFailure = buildMacOsProvisioner(
+    repoRoot,
+    options,
+    provisionerOutfile,
+    clangPath,
+  );
+  if (provisionerFailure !== undefined) {
+    cleanupPaths(created);
+    return provisionerFailure;
+  }
   const signedTargets: readonly {
     readonly binary: SignedReleaseBinary;
     readonly path: string;
   }[] = [
     { binary: "credentials-bin", path: compiledOutfile },
     { binary: "credentials", path: launcherOutfile },
+    { binary: "credentials-provisioner", path: provisionerOutfile },
   ];
   for (const target of signedTargets) {
     const signResult = signAndVerifyReleaseBinary({

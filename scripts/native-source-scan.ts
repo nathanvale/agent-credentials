@@ -147,18 +147,25 @@ function scanCommentAtSlash(
   return undefined;
 }
 
+function blankLines(lines: number): string {
+  return lines > 0 ? "\n".repeat(lines) : " ";
+}
+
 function scanCSource(source: string): {
   readonly comments: NativeComment[];
   readonly stripped: string;
+  readonly withoutStrings: string;
 } {
   const comments: NativeComment[] = [];
   const output: string[] = [];
+  const withoutStrings: string[] = [];
   let index = 0;
   let line = 1;
   while (index < source.length) {
     const ch = source[index];
     if (ch === "\n") {
       output.push("\n");
+      withoutStrings.push("\n");
       line += 1;
       index += 1;
       continue;
@@ -166,24 +173,38 @@ function scanCSource(source: string): {
     if (ch === '"' || ch === "'") {
       const skipped = skipQuotedLiteral(source, index, ch);
       output.push(source.slice(index, skipped.nextIndex));
+      withoutStrings.push(blankLines(skipped.lines));
       index = skipped.nextIndex;
       line += skipped.lines;
       continue;
     }
-    if (ch === "/") {
-      const comment = scanCommentAtSlash(source, index);
-      if (comment !== undefined) {
-        comments.push({ line, body: comment.body });
-        output.push("\n".repeat(comment.lines));
-        index = comment.nextIndex;
-        line += comment.lines;
-        continue;
-      }
+    const comment = ch === "/" ? scanCommentAtSlash(source, index) : undefined;
+    if (comment !== undefined) {
+      comments.push({ line, body: comment.body });
+      output.push("\n".repeat(comment.lines));
+      withoutStrings.push(blankLines(comment.lines));
+      index = comment.nextIndex;
+      line += comment.lines;
+      continue;
     }
     output.push(ch ?? "");
+    withoutStrings.push(ch ?? "");
     index += 1;
   }
-  return { comments, stripped: output.join("") };
+  return {
+    comments,
+    stripped: output.join(""),
+    withoutStrings: withoutStrings.join(""),
+  };
+}
+
+export function checkSecretZeroization(source: string): boolean {
+  const code = scanCSource(source).withoutStrings;
+  const hasAnnexKDefine = /^\s*#\s*define\s+__STDC_WANT_LIB_EXT1__\s+1\b/m.test(
+    code,
+  );
+  const hasMemsetSCall = /\bmemset_s\s*\(/.test(code);
+  return hasAnnexKDefine && hasMemsetSCall;
 }
 
 export function extractCComments(source: string): NativeComment[] {
