@@ -307,6 +307,21 @@ describe("release signing identities, requirements, and guards", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("pins identical Apple Team ID, identifier prefix, and Developer ID OIDs in scripts/host-installer.sh", () => {
+    const installerText = readFileSync(
+      join(repoRoot, "scripts", "host-installer.sh"),
+      "utf8",
+    );
+    expect(installerText).toContain(
+      `APPLE_TEAM_ID="${pinnedAppleTeamId.value}"`,
+    );
+    expect(installerText).toContain(
+      `SIGNING_IDENTIFIER_PREFIX="${pinnedSigningIdentifierPrefix}"`,
+    );
+    expect(installerText).toContain("1.2.840.113635.100.6.2.6");
+    expect(installerText).toContain("1.2.840.113635.100.6.1.13");
+  });
 });
 
 describe.if(process.platform === "darwin")(
