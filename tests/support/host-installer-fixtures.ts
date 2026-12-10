@@ -177,6 +177,7 @@ export function createFixtureReleaseDir(
     readonly versionPrefix?: string;
     readonly binContent?: Buffer;
     readonly installerContent?: Buffer;
+    readonly omitStandaloneInstaller?: boolean;
   },
 ): {
   readonly archiveName: string;
@@ -220,6 +221,9 @@ export function createFixtureReleaseDir(
   const digest = sha256Hex(tarBytes);
   writeFileSync(archivePath, tarBytes);
   writeFileSync(checksumsPath, `${digest}  ${archiveName}\n`, "utf8");
+  if (options?.omitStandaloneInstaller !== true) {
+    writeFileSync(join(dir, "host-installer.sh"), installerContent);
+  }
   return { archiveName, archivePath, checksumsPath, sha256: digest };
 }
 
@@ -310,6 +314,21 @@ export function writeStubId(binDir: string, uid: string): void {
   const script = ["#!/bin/sh", `printf "%s\\n" "${uid}"`, "exit 0"].join("\n");
   writeFileSync(idPath, `${script}\n`, "utf8");
   chmodSync(idPath, 0o755);
+}
+
+export function writeStubMvFailRestore(binDir: string): void {
+  mkdirSync(binDir, { recursive: true });
+  const realMv = Bun.which("mv") ?? "/bin/mv";
+  const mvPath = join(binDir, "mv");
+  const script = [
+    "#!/bin/sh",
+    'for arg in "$@"; do',
+    '  case "$arg" in *.ac-prev.*) exit 1 ;; esac',
+    "done",
+    `exec "${realMv}" "$@"`,
+  ].join("\n");
+  writeFileSync(mvPath, `${script}\n`, "utf8");
+  chmodSync(mvPath, 0o755);
 }
 
 export function stubCodesignEnv(

@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { runBuildRelease } from "../../scripts/build-release.ts";
 import { runReleaseArchive } from "../../scripts/release-archive.ts";
@@ -12,12 +18,116 @@ import {
   stubCodesignEnv,
   testCheckArgs,
   testInstallArgs,
+  testStageArgs,
   withInstallerTemp,
   withInstallerTempAsync,
+  writeStubGh,
   writeStubUnameDarwin,
 } from "../support/host-installer-fixtures.ts";
 
+const installedHostInstallerPath = join(
+  "/",
+  "usr",
+  "local",
+  "libexec",
+  "agent-credentials",
+  "host-installer.sh",
+);
+
 describe("host-installer signing, entitlements, Team ID, and cutover controls", () => {
+  test("stage downloads bootstrap installer, verifies gh attestation, requires staged installer, and prints matching sudo command", () => {
+    withInstallerTemp("ac-72-stage-", (root) => {
+      const srcDir = join(root, "src");
+      const outDir = join(root, "out");
+      const binDir = join(root, "bin");
+      const ghLog = join(root, "gh.log");
+      const bundlePath = join(root, "attest.sigstore.json");
+      const trustedRootPath = join(root, "trusted-root.json");
+      writeFileSync(bundlePath, "{}");
+      writeFileSync(trustedRootPath, "{}");
+
+      const release = createFixtureReleaseDir(srcDir, "1.2.3");
+      writeStubGh(binDir, ghLog, 0, srcDir);
+      const env = stubCodesignEnv(binDir);
+
+      const staged = runHostInstaller(
+        testStageArgs("v1.2.3", outDir, [
+          "--from-dir",
+          srcDir,
+          "--bundle",
+          bundlePath,
+          "--custom-trusted-root",
+          trustedRootPath,
+          "--allow-adhoc-for-tests",
+        ]),
+        { env },
+      );
+      expect(staged.exitCode).toBe(0);
+      expect(staged.stdout).toContain(release.sha256);
+      const expectedSudoCmd = existsSync(installedHostInstallerPath)
+        ? `sudo ${installedHostInstallerPath} install --version v1.2.3 --sha256 ${release.sha256} --from-dir ${outDir}`
+        : `sudo sh ${outDir}/host-installer.sh install --version v1.2.3 --sha256 ${release.sha256} --from-dir ${outDir}`;
+      expect(staged.stdout).toContain(expectedSudoCmd);
+      expect(readdirSync(outDir).sort()).toEqual([
+        "SHA256SUMS.txt",
+        release.archiveName,
+        "host-installer.sh",
+      ]);
+
+      const onlineStaged = runHostInstaller(
+        testStageArgs("v1.2.3", join(root, "online-out"), [
+          "--allow-adhoc-for-tests",
+        ]),
+        { env },
+      );
+      expect(onlineStaged.exitCode).toBe(0);
+
+      const logText = readFileSync(ghLog, "utf8");
+      for (const expected of [
+        "release download v1.2.3",
+        "--pattern host-installer.sh",
+        "attestation verify",
+        "--repo nathanvale/agent-credentials",
+        "--signer-workflow nathanvale/agent-credentials/.github/workflows/release.yml",
+        "--source-ref refs/tags/v1.2.3",
+        "--deny-self-hosted-runners",
+        `--bundle ${bundlePath}`,
+        `--custom-trusted-root ${trustedRootPath}`,
+      ]) {
+        expect(logText).toContain(expected);
+      }
+
+      writeStubGh(binDir, ghLog, 1);
+      const failedAttest = runHostInstaller(
+        testStageArgs("v1.2.3", join(root, "out-fail"), [
+          "--from-dir",
+          srcDir,
+          "--allow-adhoc-for-tests",
+        ]),
+        { env },
+      );
+      expect(failedAttest.exitCode).not.toBe(0);
+      expect(failedAttest.stderr).toContain("Repair:");
+
+      const noInstDir = join(root, "no-inst");
+      const noInstRel = createFixtureReleaseDir(noInstDir, "1.2.3", {
+        omitStandaloneInstaller: true,
+      });
+      const noInstRes = runHostInstaller(
+        testStageArgs("v1.2.3", join(root, "out-no-inst"), [
+          "--from-dir",
+          noInstDir,
+          "--skip-attestation",
+          "--sha256",
+          noInstRel.sha256,
+          "--allow-adhoc-for-tests",
+        ]),
+        { env },
+      );
+      expect(noInstRes.exitCode).not.toBe(0);
+      expect(noInstRes.stderr).toContain("Repair:");
+    });
+  });
   test("prints cutover notice when upgrading from ad-hoc launcher to Developer ID launcher", () => {
     withInstallerTemp("ac-72-cutover-", (root) => {
       const uid = currentUidString();
@@ -174,6 +284,10 @@ describe.if(process.platform === "darwin")(
         );
         expect(archived.ok).toBe(true);
         if (!archived.ok) return;
+        copyFileSync(
+          join(repoRoot, "scripts", "host-installer.sh"),
+          join(archiveDir, "host-installer.sh"),
+        );
 
         const strictStageFail = runHostInstaller([
           "stage",
