@@ -291,7 +291,9 @@ function findTrustAnchorDocViolations(markdown: string): string[] {
 function findManualKeychainProvisioning(markdown: string): string[] {
   const violations: string[] = [];
   if (
-    /\bsecurity(?:\s|\\\n)+(?:add|delete)-generic-password\b/.test(markdown)
+    /\bsecurity(?:(?:\s|\\\n)+-\w+)*(?:\s|\\\n)+(?:add|delete)-generic-password\b/.test(
+      markdown,
+    )
   ) {
     violations.push("manual security generic-password provisioning");
   }
@@ -472,14 +474,16 @@ describe("security ledger validator planted-fault self-tests", () => {
     ).toContain("forbidden raw bun build --compile");
   });
 
-  test("generated class: every manual generic-password form is refused and the provisioner route alone passes", () => {
+  test("generated class: each manual add or delete generic-password form is refused and the provisioner route alone passes", () => {
     const route = `Pipe the secret to ${keychainProvisionerPath}.`;
     expect(findManualKeychainProvisioning(route)).toEqual([]);
     expect(findManualKeychainProvisioning("Pipe the secret.")).toEqual([
       "missing credentials-provisioner route",
     ]);
+    const readOnly = `${route}\nsecurity find-generic-password -s s`;
+    expect(findManualKeychainProvisioning(readOnly)).toEqual([]);
     for (const verb of ["add", "delete"]) {
-      for (const gap of [" ", "  ", "\t", " \\\n  "]) {
+      for (const gap of [" ", "  ", "\t", " \\\n  ", " -q ", " -i \\\n "]) {
         const planted = `${route}\nsecurity${gap}${verb}-generic-password -s s`;
         expect(findManualKeychainProvisioning(planted)).toEqual([
           "manual security generic-password provisioning",

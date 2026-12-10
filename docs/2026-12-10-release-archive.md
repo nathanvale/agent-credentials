@@ -55,7 +55,7 @@ install  (root, offline) copy the archive into a root 0700 folder, verify --sha2
 check    (you, offline)  custody, signatures, and version against --min-version
 ```
 
-Because `install` re-hashes its own private copy against the digest on its command line, swapping the staged archive after `stage` fails closed. `stage` refuses an out-dir that is not a private folder you own, or whose parents another user can write, because the printed command runs the staged `host-installer.sh` as root. `install` swaps `libexec` files first and `bin/credentials` last, checks `--version` and that `BUN_BE_BUN=1` still prints `credentials` help, and restores the previous files on any failure. It refuses test-only flags on `/usr/local`.
+Because `install` re-hashes its own private copy against the digest on its command line, swapping the staged archive after `stage` fails closed. `stage` refuses an out-dir that is not a private folder you own, or that sits under a folder another user can write without the sticky bit, because the printed command runs the staged `host-installer.sh` as root. `install` swaps `libexec` files first and `bin/credentials` last, checks `--version` and that `BUN_BE_BUN=1` still prints `credentials` help, and restores the previous files on any failure. It refuses test-only flags on `/usr/local`.
 
 ### 5. Shared Root chain helpers
 
@@ -63,7 +63,7 @@ Because `install` re-hashes its own private copy against the digest on its comma
 
 ### 6. Shipped Keychain provisioner
 
-`native/keychain-provisioner.c` reads 1 to 65,536 bytes from a non-TTY stdin, never from arguments. It checks the launcher's **Root chain**, turns off Keychain user interaction, builds the replacement item and its ACL pinned to `/usr/local/bin/credentials`, then deletes any prior item and adds the replacement in the same keychain. `scripts/native-source-scan.ts` fails `check:native` when the source has no `memset_s` call or no Annex K define; its five known blind spots are `open-fixable` in the [Security Ledger](security-ledger.md).
+`native/keychain-provisioner.c` reads 1 to 65,536 bytes from a non-TTY stdin, never from arguments. It checks the launcher's **Root chain**, turns off Keychain user interaction, builds the replacement item and its ACL pinned to `/usr/local/bin/credentials`, then deletes any prior item and adds the replacement in the same keychain. `scripts/native-source-scan.ts` fails `check:native` when the source has no `memset_s` call or no Annex K define. Four scanner blind spots and one masked proof assertion are `open-fixable` in the [Security Ledger](security-ledger.md).
 
 ## Alternatives Rejected
 

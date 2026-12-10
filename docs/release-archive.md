@@ -13,7 +13,7 @@ Each tag publishes three archives, `SHA256SUMS.txt`, and a standalone `host-inst
 | `darwin-arm64` | **Native launcher** | `credentials-bin`, `credentials-provisioner`, `host-installer.sh` |
 | `linux-x64`, `linux-arm64` | `#!/usr/bin/dash` **Launch shim** | `credentials`, `credential-broker`, `host-installer.sh` |
 
-Files are `0755`, owned by `root:wheel` on macOS and `root:root` on Linux.
+Files are `0755`, owned by `root:wheel` on macOS and `root:root` on Linux. The macOS archive needs Apple silicon and macOS 13 or later (Bun's floor).
 
 ## 1. One-Time GitHub Setup
 
@@ -57,10 +57,11 @@ A green `dry_run=false` run is the receipt the ledger's Developer ID row needs.
 
    The version pull request changes `package.json`, a gated path, but has no changeset left after `changeset version`, so the `--empty` changeset keeps `check:changesets` green.
 2. Open the pull request titled `chore(release): version X.Y.Z` and squash-merge it into `main`.
-3. Tag the squash commit (from `git log -1 --format=%H origin/main` right after the merge) and push the tag:
+3. Fetch `main`, check that its tip is the version squash commit, then tag that commit and push the tag:
 
    ```sh
    git fetch origin main
+   git log -1 --format='%H %s' origin/main
    git tag vX.Y.Z <squash commit>
    git push origin vX.Y.Z
    ```
@@ -133,13 +134,13 @@ An ad-hoc install binds each Keychain item to one launcher `cdhash`, so the firs
    /usr/local/libexec/agent-credentials/host-installer.sh check --min-version X.Y.Z
    ```
 
-   Expect exit `0` and `"causeCode": "SUCCESS_UNCHANGED"`.
+   `check --json` exits `0` even when an item is unreadable, so confirm every scope shows `"readiness": "ready"`; for one item, run `check --label <label> --json`.
 
 **Rollback.** Fix forward first: re-run step 4 for any item `check --json` reports. To return to the ad-hoc build, rebuild the noted commit with `bun run build:release`, reinstall it with sections 1 and 2 of the [macOS Trust Anchor Setup and Migration Guide](trust-anchor.md), and re-provision every item with that build's `credentials-provisioner`, since items pinned to the Developer ID launcher are unreadable to an ad-hoc one.
 
 ## 6. Linux Notes
 
-- **CPU.** Bun 1.4 ships one x64 runtime that needs SSE4.2 (Intel Nehalem, AMD Bulldozer or newer) and picks AVX2 code paths at run time; the `-baseline` target names are aliases of that binary, so no separate baseline archive exists. Check with `grep -m1 -o sse4_2 /proc/cpuinfo`. Source: [Bun CPU requirements](https://github.com/oven-sh/bun/blob/bun-v1.4.2/docs/installation.mdx); this repository pins Bun 1.4.5.
+- **CPU.** Bun 1.4 ships one x64 runtime that needs SSE4.2 (Intel Nehalem, AMD Bulldozer or newer) and picks AVX2 code paths at run time; the `-baseline` target names are aliases of that binary, so no separate baseline archive exists. Check with `grep -m1 -o sse4_2 /proc/cpuinfo`. Source: [Bun CPU requirements](https://github.com/oven-sh/bun/blob/bun-v1.4.5/docs/installation.mdx), at the Bun version this repository pins.
 - **Restart the broker after an upgrade.** `install` prints `Restart notice:` for each active unit (`agent-credentials-broker.service` or `credential-broker.service`); run the `sudo systemctl restart` it names.
 
 ## 7. Consumer Doctor in `the-world-library`

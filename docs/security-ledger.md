@@ -1,6 +1,6 @@
 # Security Ledger
 
-This is the canonical **Security ledger** for `agent-credentials`. Each item cites a listed commit anchor, one disposition (`fixed-and-gated`, `open-fixable`, or `accepted-residual`), its owning tests, and its calibrated **Negative controls**. `tests/contract/security-ledger.test.ts` checks that every cited path exists, every disposition is canonical, and every row anchor is listed below.
+This is the canonical **Security ledger** for `agent-credentials`. Each item cites a listed commit anchor, one disposition (`fixed-and-gated`, `open-fixable`, or `accepted-residual`), its owning tests, and its calibrated **Negative controls**. `tests/contract/security-ledger.test.ts` checks that every cited path exists and every disposition is canonical.
 
 ## Commit Anchors
 
