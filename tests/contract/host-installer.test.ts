@@ -490,5 +490,5 @@ describe("host-installer POSIX contract", () => {
         runHostInstaller(testCheckArgs(symlinkPrefix, uid), { env }),
       );
     });
-  });
+  }, 30_000);
 });

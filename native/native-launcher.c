@@ -2,6 +2,7 @@
 #define __STDC_WANT_LIB_EXT1__ 1
 
 #include "keychain-pipe-frame.h"
+#include "root-chain.h"
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
@@ -9,7 +10,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <mach-o/dyld.h>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
@@ -19,7 +19,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -39,75 +38,6 @@
 extern char **environ;
 
 static volatile sig_atomic_t g_child_pid = 0;
-
-static bool write_all(int fd, const uint8_t *buffer, size_t length) {
-  size_t written = 0U;
-  while (written < length) {
-    ssize_t chunk = write(fd, buffer + written, length - written);
-    if (chunk < 0) {
-      if (errno == EINTR) continue;
-      return false;
-    }
-    written += (size_t)chunk;
-  }
-  return true;
-}
-
-static void write_stderr_message(const char *message) {
-  (void)write_all(STDERR_FILENO, (const uint8_t *)message, strlen(message));
-}
-
-static bool standard_descriptors_open(void) {
-  return fcntl(0, F_GETFD) >= 0 && fcntl(1, F_GETFD) >= 0 && fcntl(2, F_GETFD) >= 0;
-}
-
-static void reexec_with_empty_environment(char **safe_argv) {
-  char raw_path[PATH_MAX];
-  uint32_t path_size = (uint32_t)sizeof(raw_path);
-  if (_NSGetExecutablePath(raw_path, &path_size) != 0) {
-    write_stderr_message("credentials: failed to resolve launcher path.\n");
-    _exit(3);
-  }
-  char resolved_path[PATH_MAX];
-  const char *exec_path = realpath(raw_path, resolved_path);
-  char *empty_env[1] = { NULL };
-  execve(exec_path != NULL ? exec_path : raw_path, safe_argv, empty_env);
-  write_stderr_message("credentials: failed to clear launcher environment.\n");
-  _exit(3);
-}
-
-static bool verify_directory_custody(const char *dir_path) {
-  int fd = open(dir_path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-  if (fd < 0) return false;
-  struct stat st;
-  bool ok = fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) &&
-            (st.st_uid == (uid_t)CRED_EXPECT_UID || st.st_uid == (uid_t)0U) &&
-            (st.st_mode & 0022U) == 0U;
-  (void)close(fd);
-  return ok;
-}
-
-static bool verify_target_custody(const char *target_path) {
-  if (target_path == NULL || target_path[0] != '/') return false;
-  size_t target_len = strlen(target_path);
-  if (target_len < 2U || target_len >= PATH_MAX || !verify_directory_custody("/")) return false;
-  char prefix[PATH_MAX];
-  for (size_t index = 1U; index < target_len; index += 1U) {
-    if (target_path[index] == '/') {
-      memcpy(prefix, target_path, index);
-      prefix[index] = '\0';
-      if (!verify_directory_custody(prefix)) return false;
-    }
-  }
-  int fd = open(target_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-  if (fd < 0) return false;
-  struct stat st;
-  bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
-            st.st_uid == (uid_t)CRED_EXPECT_UID &&
-            (st.st_mode & 0022U) == 0U && (st.st_mode & 0111U) != 0U;
-  (void)close(fd);
-  return ok;
-}
 
 static void forward_signal(int sig) {
   pid_t pid = (pid_t)g_child_pid;
@@ -326,7 +256,8 @@ cleanup:
 static bool write_pipe_response(int fd, uint8_t tag, const uint8_t *payload, size_t len) {
   uint8_t header[5] = { tag, 0, 0, 0, 0 };
   keychain_pipe_record_limit(header + 1, (uint32_t)len);
-  return write_all(fd, header, sizeof(header)) && (len == 0U || write_all(fd, payload, len));
+  return root_chain_record_output(fd, header, sizeof(header)) &&
+         (len == 0U || root_chain_record_output(fd, payload, len));
 }
 
 static void serve_keychain_pipe(int parent_fd, uint32_t request_limit) {
@@ -408,16 +339,17 @@ static int fail_launch(const sigset_t *mask, const int *fds, const char *msg) {
     (void)close(fds[0]);
     (void)close(fds[1]);
   }
-  write_stderr_message(msg);
+  root_chain_record_cause(msg);
   return 3;
 }
 
 int main(int argc, char **argv) {
-  if (!standard_descriptors_open()) return 3;
+  if (!root_chain_safe_launch()) return 3;
+  int safe_argc = (argc > 0 && argv != NULL) ? argc : 0;
   char *empty_argv[1] = { NULL };
-  char **safe_argv = (argc > 0 && argv != NULL) ? argv : empty_argv;
-  if (environ != NULL && environ[0] != NULL) reexec_with_empty_environment(safe_argv);
-  if (!verify_target_custody(CRED_TARGET_BIN))
+  char **safe_argv = (safe_argc > 0) ? argv : empty_argv;
+  if (environ != NULL && environ[0] != NULL) root_chain_launch_safe_env(safe_argv, "credentials");
+  if (!root_chain_safe_path(CRED_TARGET_BIN, (uid_t)CRED_EXPECT_UID))
     return fail_launch(NULL, NULL, "credentials: target binary failed custody check.\n");
   sigset_t mask;
   sigemptyset(&mask);
@@ -432,7 +364,7 @@ int main(int argc, char **argv) {
   int one = 1;
   if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 ||
       setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) != 0 ||
-      !write_all(fds[0], (const uint8_t *)KEYCHAIN_PIPE_CONTRACT, KEYCHAIN_PIPE_CONTRACT_LIMIT))
+      !root_chain_record_output(fds[0], (const uint8_t *)KEYCHAIN_PIPE_CONTRACT, KEYCHAIN_PIPE_CONTRACT_LIMIT))
     return fail_launch(&mask, fds, "credentials: failed to configure keychain pipe.\n");
   pid_t child_pid = -1;
   if (!spawn_release_child(safe_argv, fds[1], &child_pid))
@@ -441,7 +373,7 @@ int main(int argc, char **argv) {
   g_child_pid = (sig_atomic_t)child_pid;
   (void)sigprocmask(SIG_UNBLOCK, &mask, NULL);
 
-  serve_keychain_pipe(fds[0], keychain_pipe_command_limit(argc, (const char *const *)safe_argv));
+  serve_keychain_pipe(fds[0], keychain_pipe_command_limit(safe_argc, (const char *const *)safe_argv));
   (void)close(fds[0]);
 
   int wait_status = 0;
