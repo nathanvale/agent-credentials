@@ -40,7 +40,7 @@ jobs:
           TMPDIR: ${{ runner.temp }}/ac-test-tmp
         run: |
           mkdir -p "$TMPDIR"
-          bun run test tests/contract/native-launcher.test.ts tests/contract/native-launcher-pipe.test.ts tests/contract/release-signing.test.ts tests/contract/release-archive.test.ts
+          bun run test tests/contract/native-launcher.test.ts tests/contract/native-launcher-pipe.test.ts tests/contract/release-signing.test.ts tests/contract/release-archive.test.ts tests/contract/credential-policy-host.test.ts tests/contract/keychain-pipe-release.test.ts tests/contract/release-signing-policy.test.ts
       - name: Root-owned release artifact and production Keychain lookup smoke test
         env:
           TEST_KEYCHAIN: ${{ runner.temp }}/ac-ci-release.keychain-db
@@ -114,14 +114,131 @@ jobs:
           set -e
           test "$rogue_rc" -eq 1
           test "$rogue_out" = "-25293"
+      - name: Verify sibling-identifier Keychain ACL isolation with ephemeral self-signed identity
+        env:
+          SIBLING_KEYCHAIN: ${{ runner.temp }}/ac-ci-sibling-acl.keychain-db
+          SIBLING_ORIG_SEARCH_LIST: ${{ runner.temp }}/ac-ci-sibling-orig-search-list.txt
+          SIBLING_TMP: ${{ runner.temp }}/ac-ci-sibling-acl
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$SIBLING_TMP"
+          security list-keychains -d user | sed 's/^[[:space:]]*"//;s/"[[:space:]]*$//' > "$SIBLING_ORIG_SEARCH_LIST"
+          KC_PASS="$(openssl rand -base64 32)"
+          security create-keychain -p "$KC_PASS" "$SIBLING_KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$SIBLING_KEYCHAIN"
+          security unlock-keychain -p "$KC_PASS" "$SIBLING_KEYCHAIN"
+
+          cat > "$SIBLING_TMP/codesign.cnf" <<'EOF'
+          [ req ]
+          distinguished_name = req_dn
+          x509_extensions = codesign_ext
+          prompt = no
+
+          [ req_dn ]
+          CN = Agent Credentials CI Ephemeral Code Signer
+          O = Agent Credentials CI
+
+          [ codesign_ext ]
+          basicConstraints = critical, CA:FALSE
+          keyUsage = critical, digitalSignature
+          extendedKeyUsage = critical, codeSigning
+          EOF
+
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "$SIBLING_TMP/signer.key" \
+            -out "$SIBLING_TMP/signer.crt" \
+            -days 1 \
+            -config "$SIBLING_TMP/codesign.cnf"
+          openssl pkcs12 -export \
+            -inkey "$SIBLING_TMP/signer.key" \
+            -in "$SIBLING_TMP/signer.crt" \
+            -out "$SIBLING_TMP/signer.p12" \
+            -passout "pass:${KC_PASS}" \
+            -legacy 2>/dev/null || openssl pkcs12 -export \
+            -inkey "$SIBLING_TMP/signer.key" \
+            -in "$SIBLING_TMP/signer.crt" \
+            -out "$SIBLING_TMP/signer.p12" \
+            -passout "pass:${KC_PASS}"
+
+          security import "$SIBLING_TMP/signer.p12" -P "$KC_PASS" -A -t cert -f pkcs12 -k "$SIBLING_KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$SIBLING_KEYCHAIN"
+
+          existing_kcs=()
+          while IFS= read -r kc; do
+            if [ -n "$kc" ]; then
+              existing_kcs+=("$kc")
+            fi
+          done < "$SIBLING_ORIG_SEARCH_LIST"
+          security list-keychains -d user -s "$SIBLING_KEYCHAIN" "${existing_kcs[@]}"
+
+          SELF_SIGN_ID="$(security find-identity -p codesigning "$SIBLING_KEYCHAIN" | awk '/Agent Credentials CI Ephemeral Code Signer/ { print $2; exit }')"
+          test -n "$SELF_SIGN_ID"
+
+          bun -e '
+            import { writeFileSync } from "node:fs";
+            import { keychainProvisionerSource } from "./tests/support/native-launcher-sources.ts";
+            writeFileSync(process.env.SIBLING_TMP + "/harness.c", keychainProvisionerSource);
+          '
+          clang -O2 "$SIBLING_TMP/harness.c" -framework Security -framework CoreFoundation -o "$SIBLING_TMP/launcher-sim"
+          clang -O2 "$SIBLING_TMP/harness.c" -framework Security -framework CoreFoundation -o "$SIBLING_TMP/bin-reader"
+          clang -O2 "$SIBLING_TMP/harness.c" -framework Security -framework CoreFoundation -o "$SIBLING_TMP/prov-reader"
+
+          codesign --force --options runtime --keychain "$SIBLING_KEYCHAIN" --sign "$SELF_SIGN_ID" --identifier com.nathanvale.agent-credentials "$SIBLING_TMP/launcher-sim"
+          codesign --force --options runtime --keychain "$SIBLING_KEYCHAIN" --sign "$SELF_SIGN_ID" --identifier com.nathanvale.agent-credentials.bin "$SIBLING_TMP/bin-reader"
+          codesign --force --options runtime --keychain "$SIBLING_KEYCHAIN" --sign "$SELF_SIGN_ID" --identifier com.nathanvale.agent-credentials.provisioner "$SIBLING_TMP/prov-reader"
+
+          for pair in \
+            "launcher-sim:com.nathanvale.agent-credentials" \
+            "bin-reader:com.nathanvale.agent-credentials.bin" \
+            "prov-reader:com.nathanvale.agent-credentials.provisioner"; do
+            bin_name="${pair%%:*}"
+            expected_id="${pair#*:}"
+            info="$(codesign -dv "$SIBLING_TMP/$bin_name" 2>&1)"
+            printf '%s\n' "$info" | grep -Fx "Identifier=${expected_id}"
+            printf '%s\n' "$info" | grep -F "Authority=Agent Credentials CI Ephemeral Code Signer"
+            if printf '%s\n' "$info" | grep -q "Signature=adhoc"; then
+              echo "Unexpected adhoc signature on $bin_name" >&2
+              exit 1
+            fi
+          done
+
+          "$SIBLING_TMP/prov-reader" delete-create "$SIBLING_KEYCHAIN" ac7.sibling.acl item-a "ITEM_A_LAUNCHER_SECRET" "$SIBLING_TMP/launcher-sim"
+          item_a_out="$("$SIBLING_TMP/launcher-sim" read-value "$SIBLING_KEYCHAIN" ac7.sibling.acl item-a unused)"
+          test "$item_a_out" = "ITEM_A_LAUNCHER_SECRET"
+
+          set +e
+          bin_a_out="$("$SIBLING_TMP/bin-reader" read-value "$SIBLING_KEYCHAIN" ac7.sibling.acl item-a unused)"
+          bin_a_rc=$?
+          prov_a_out="$("$SIBLING_TMP/prov-reader" read-value "$SIBLING_KEYCHAIN" ac7.sibling.acl item-a unused)"
+          prov_a_rc=$?
+          set -e
+          test "$bin_a_rc" -eq 1
+          test "$bin_a_out" = "-25293"
+          test "$prov_a_rc" -eq 1
+          test "$prov_a_out" = "-25293"
+
+          "$SIBLING_TMP/prov-reader" delete-create "$SIBLING_KEYCHAIN" ac7.sibling.acl item-b "ITEM_B_BIN_SECRET" "$SIBLING_TMP/bin-reader"
+          item_b_out="$("$SIBLING_TMP/bin-reader" read-value "$SIBLING_KEYCHAIN" ac7.sibling.acl item-b unused)"
+          test "$item_b_out" = "ITEM_B_BIN_SECRET"
+
+          set +e
+          prov_b_out="$("$SIBLING_TMP/prov-reader" read-value "$SIBLING_KEYCHAIN" ac7.sibling.acl item-b unused)"
+          prov_b_rc=$?
+          set -e
+          test "$prov_b_rc" -eq 1
+          test "$prov_b_out" = "-25293"
       - name: Clean up runner keychain and installed test artifacts
         if: always()
         env:
           TEST_KEYCHAIN: ${{ runner.temp }}/ac-ci-release.keychain-db
           ORIG_SEARCH_LIST: ${{ runner.temp }}/ac-ci-orig-search-list.txt
+          SIBLING_KEYCHAIN: ${{ runner.temp }}/ac-ci-sibling-acl.keychain-db
+          SIBLING_ORIG_SEARCH_LIST: ${{ runner.temp }}/ac-ci-sibling-orig-search-list.txt
+          SIBLING_TMP: ${{ runner.temp }}/ac-ci-sibling-acl
           TEST_TMPDIR: ${{ runner.temp }}/ac-test-tmp
         run: |
-          rm -rf "$TEST_TMPDIR" || true
+          rm -rf "$TEST_TMPDIR" "$SIBLING_TMP" || true
           if [ -f "$ORIG_SEARCH_LIST" ]; then
             orig_kcs=()
             while IFS= read -r kc; do
@@ -132,9 +249,22 @@ jobs:
             if [ "${#orig_kcs[@]}" -gt 0 ]; then
               security list-keychains -d user -s "${orig_kcs[@]}" || true
             fi
+          elif [ -f "$SIBLING_ORIG_SEARCH_LIST" ]; then
+            orig_kcs=()
+            while IFS= read -r kc; do
+              if [ -n "$kc" ]; then
+                orig_kcs+=("$kc")
+              fi
+            done < "$SIBLING_ORIG_SEARCH_LIST"
+            if [ "${#orig_kcs[@]}" -gt 0 ]; then
+              security list-keychains -d user -s "${orig_kcs[@]}" || true
+            fi
           fi
           if [ -f "$TEST_KEYCHAIN" ]; then
             security delete-keychain "$TEST_KEYCHAIN" || true
+          fi
+          if [ -f "$SIBLING_KEYCHAIN" ]; then
+            security delete-keychain "$SIBLING_KEYCHAIN" || true
           fi
           sudo rm -f \
             /usr/local/bin/credentials \
