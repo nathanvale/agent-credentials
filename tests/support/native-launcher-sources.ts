@@ -120,7 +120,7 @@ if (mode === "stdio-exit") {
 }
 
 if (mode === "sleep-sigterm") {
-  process.on("SIGTERM", () => {
+  process.once("SIGTERM", () => {
     process.stderr.write("CHILD_GOT_SIGTERM\\n");
     process.kill(process.pid, "SIGTERM");
   });
