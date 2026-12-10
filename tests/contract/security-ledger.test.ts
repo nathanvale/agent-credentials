@@ -6,6 +6,7 @@ const repoRoot = resolve(import.meta.dir, "..", "..");
 const ledgerPath = join(repoRoot, "docs", "security-ledger.md");
 const trustAnchorDocPath = join(repoRoot, "docs", "trust-anchor.md");
 const keychainProvisionerPath = `${hostPrefix("usr", "local", "libexec", "agent-credentials")}credentials-provisioner`;
+const keychainLabelCheck = `${hostPrefix("usr", "local", "bin")}credentials check --label <label> --json`;
 
 const canonicalDispositions = new Set([
   "fixed-and-gated",
@@ -288,19 +289,19 @@ function findTrustAnchorDocViolations(markdown: string): string[] {
   return violations;
 }
 
-function findManualKeychainProvisioning(markdown: string): string[] {
-  const violations: string[] = [];
-  if (
-    /\bsecurity(?:(?:\s|\\\n)+-\w+)*(?:\s|\\\n)+(?:add|delete)-generic-password\b/.test(
-      markdown,
-    )
-  ) {
-    violations.push("manual security generic-password provisioning");
-  }
-  if (!markdown.includes(keychainProvisionerPath)) {
-    violations.push("missing credentials-provisioner route");
-  }
-  return violations;
+const manualSecurityWrite =
+  /\bsecurity(?:(?:\s|\\\n)+-\w+(?:(?:\s|\\\n)+[^-\s\\]\S*)?)*(?:\s|\\\n)+(?:(?:add|delete)-(?:generic|internet)-password|set-(?:generic|internet)-password-partition-list)\b/;
+
+function findKeychainRecipeViolations(markdown: string): string[] {
+  return Object.entries({
+    "security write": manualSecurityWrite.test(markdown),
+    "missing provisioner route": !markdown.includes(keychainProvisionerPath),
+    "op read keeps newline":
+      !markdown.includes("op read -n ") ||
+      /\bop read(?!\s+-n\b)[^\n|]*\|/.test(markdown),
+    "scope readiness proof": /\bscopes?\b[^.\n]*"readiness"/.test(markdown),
+    "missing label check": !markdown.includes(keychainLabelCheck),
+  }).flatMap(([violation, broken]) => (broken ? [violation] : []));
 }
 
 describe("security ledger verification gate", () => {
@@ -343,10 +344,10 @@ describe("security ledger verification gate", () => {
   });
 
   test.each(["trust-anchor.md", "ssh-signing.md", "release-archive.md"])(
-    "docs/%s provisions Keychain items through credentials-provisioner only",
+    "docs/%s provisions Keychain items with op read -n into credentials-provisioner and verifies each label",
     (doc) => {
       const markdown = readFileSync(join(repoRoot, "docs", doc), "utf8");
-      expect(findManualKeychainProvisioning(markdown)).toEqual([]);
+      expect(findKeychainRecipeViolations(markdown)).toEqual([]);
     },
   );
 });
@@ -474,21 +475,26 @@ describe("security ledger validator planted-fault self-tests", () => {
     ).toContain("forbidden raw bun build --compile");
   });
 
-  test("generated class: each manual add or delete generic-password form is refused and the provisioner route alone passes", () => {
-    const route = `Pipe the secret to ${keychainProvisionerPath}.`;
-    expect(findManualKeychainProvisioning(route)).toEqual([]);
-    expect(findManualKeychainProvisioning("Pipe the secret.")).toEqual([
-      "missing credentials-provisioner route",
-    ]);
-    const readOnly = `${route}\nsecurity find-generic-password -s s`;
-    expect(findManualKeychainProvisioning(readOnly)).toEqual([]);
-    for (const verb of ["add", "delete"]) {
-      for (const gap of [" ", "  ", "\t", " \\\n  ", " -q ", " -i \\\n "]) {
-        const planted = `${route}\nsecurity${gap}${verb}-generic-password -s s`;
-        expect(findManualKeychainProvisioning(planted)).toEqual([
-          "manual security generic-password provisioning",
-        ]);
+  test("generated class: security CLI Keychain writes, op read without -n and scope readiness as item proof are refused; the provisioner recipe passes", () => {
+    const pipe = `"<ref>" | ${keychainProvisionerPath} --service s`;
+    const recipe = `op read -n ${pipe}\n${keychainLabelCheck}`;
+    const findIn = (line: string) =>
+      findKeychainRecipeViolations(`${recipe}\n${line}`);
+    expect(findIn("security find-generic-password -s s")).toEqual([]);
+    expect(findKeychainRecipeViolations("Pipe it.").join()).toBe(
+      "missing provisioner route,op read keeps newline,missing label check",
+    );
+    const gaps = [" ", "\t", " \\\n ", " -q ", " -p kc ", " -i \\\n -p kc "];
+    const verbs = "add-generic delete-generic add-internet set-generic";
+    for (const verb of verbs.split(" ")) {
+      const command = `${verb}-password${verb.startsWith("set") ? "-partition-list" : ""}`;
+      for (const gap of gaps) {
+        expect(findIn(`security${gap}${command}`)).toEqual(["security write"]);
       }
     }
+    for (const line of [`op read ${pipe}`, `op read --account a ${pipe}`]) {
+      expect(findIn(line)).toEqual(["op read keeps newline"]);
+    }
+    expect(findIn('all scopes "readiness"')).toEqual(["scope readiness proof"]);
   });
 });
