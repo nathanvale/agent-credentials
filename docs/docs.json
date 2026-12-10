@@ -1,0 +1,26 @@
+{
+  "$schema": "https://context7.com/schema/docs7.json",
+  "name": "agent-credentials",
+  "colors": {
+    "primary": "#16A34A"
+  },
+  "navigation": {
+    "groups": [
+      {
+        "group": "Overview",
+        "pages": ["agent-credentials"]
+      },
+      {
+        "group": "Guides",
+        "pages": ["trust-anchor", "credential-broker", "ssh-signing"]
+      },
+      {
+        "group": "Architecture Decisions",
+        "pages": [
+          "2026-12-09-root-trust-anchor",
+          "2026-12-09-credential-broker"
+        ]
+      }
+    ]
+  }
+}

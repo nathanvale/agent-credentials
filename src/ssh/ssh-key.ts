@@ -13,11 +13,17 @@ const ed25519Pkcs8SeedPrefix = Buffer.from(
   "302e020100300506032b657004220420",
   "hex",
 );
+const maxSshKeyBytes = 65_536;
 const ed25519OpensshPrivateBytes = 2 * ed25519RawKeyBytes;
 const opensshMagic = Buffer.from("openssh-key-v1\0", "latin1");
 const opensshPemHeader = "-----BEGIN OPENSSH PRIVATE KEY-----";
 const opensshPemFooter = "-----END OPENSSH PRIVATE KEY-----";
+const pkcs8PemHeader = "-----BEGIN PRIVATE KEY-----";
+const pkcs8PemFooter = "-----END PRIVATE KEY-----";
 const encryptedPkcs8PemHeader = "-----BEGIN ENCRYPTED PRIVATE KEY-----";
+const derSequenceTag = 0x30;
+const derLongFormMask = 0x80;
+const derLengthCountMask = 0x7f;
 const opensshPlainName = "none";
 const opensshBlockBytes = 8;
 
@@ -114,11 +120,93 @@ function describeEd25519Key(privateKey: KeyObject): SshKeyRead | undefined {
   };
 }
 
-function readPkcs8Key(pem: string): SshKeyReadResult {
+function decodeCanonicalBase64(body: string): Buffer | undefined {
+  if (
+    body.length === 0 ||
+    body.length % 4 !== 0 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(body)
+  ) {
+    return undefined;
+  }
+  const decoded = Buffer.from(body, "base64");
+  if (decoded.toString("base64") !== body) {
+    decoded.fill(0);
+    return undefined;
+  }
+  return decoded;
+}
+
+function isAsciiWhitespace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
+}
+
+function trimAsciiWhitespace(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && isAsciiWhitespace(value.charCodeAt(start))) {
+    start += 1;
+  }
+  while (end > start && isAsciiWhitespace(value.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return value.slice(start, end);
+}
+
+function decodePkcs8Pem(trimmed: string): Buffer | undefined {
+  const lines = trimmed.replace(/\r\n/g, "\n").split("\n");
+  if (
+    lines.length < 3 ||
+    lines[0] !== pkcs8PemHeader ||
+    lines.at(-1) !== pkcs8PemFooter
+  ) {
+    return undefined;
+  }
+  const bodyLines = lines.slice(1, -1);
+  for (const line of bodyLines) {
+    if (!/^[A-Za-z0-9+/=]+$/.test(line)) {
+      return undefined;
+    }
+  }
+  return decodeCanonicalBase64(bodyLines.join(""));
+}
+
+function hasCanonicalDerSequenceLength(der: Buffer): boolean {
+  if (der.length < 2 || der[0] !== derSequenceTag) return false;
+  const lengthOctet = der[1];
+  if (lengthOctet === undefined) return false;
+  if (lengthOctet < derLongFormMask) {
+    return 2 + lengthOctet === der.length;
+  }
+  const lengthByteCount = lengthOctet & derLengthCountMask;
+  if (
+    lengthOctet === derLongFormMask ||
+    lengthByteCount === 0 ||
+    lengthByteCount > 4 ||
+    der.length < 2 + lengthByteCount ||
+    der[2] === 0
+  ) {
+    return false;
+  }
+  let contentLength = 0;
+  for (let index = 0; index < lengthByteCount; index += 1) {
+    contentLength = contentLength * 256 + (der[2 + index] ?? 0);
+  }
+  return (
+    contentLength >= derLongFormMask &&
+    2 + lengthByteCount + contentLength === der.length
+  );
+}
+
+function readPkcs8Key(trimmed: string): SshKeyReadResult {
+  const der = decodePkcs8Pem(trimmed);
+  if (der === undefined || !hasCanonicalDerSequenceLength(der)) {
+    der?.fill(0);
+    return refuseSshKey("invalid-key");
+  }
   try {
     const privateKey = createPrivateKey({
-      key: pem,
-      format: "pem",
+      key: der,
+      format: "der",
       type: "pkcs8",
     });
     if (privateKey.asymmetricKeyType !== "ed25519") {
@@ -127,6 +215,8 @@ function readPkcs8Key(pem: string): SshKeyReadResult {
     return describeEd25519Key(privateKey) ?? refuseSshKey("invalid-key");
   } catch {
     return refuseSshKey("invalid-key");
+  } finally {
+    der.fill(0);
   }
 }
 
@@ -267,21 +357,19 @@ function decodeOpensshPem(trimmed: string): Buffer | undefined {
   const body = trimmed
     .slice(opensshPemHeader.length, trimmed.length - opensshPemFooter.length)
     .replace(/\s+/g, "");
-  if (body.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(body)) {
-    return undefined;
-  }
-  const decoded = Buffer.from(body, "base64");
-  if (decoded.toString("base64") !== body) {
-    decoded.fill(0);
-    return undefined;
-  }
-  return decoded;
+  return decodeCanonicalBase64(body);
 }
 
-export function readSshKey(pem: string): SshKeyReadResult {
-  const trimmed = pem.trim();
+export function readSshKey(raw: string): SshKeyReadResult {
+  if (Buffer.byteLength(raw, "utf8") > maxSshKeyBytes) {
+    return refuseSshKey("invalid-key");
+  }
+  const trimmed = trimAsciiWhitespace(raw);
   if (trimmed.length === 0) {
     return refuseSshKey("empty-key");
+  }
+  if (trimmed.includes(encryptedPkcs8PemHeader)) {
+    return refuseSshKey("encrypted-key");
   }
   if (trimmed.startsWith(opensshPemHeader)) {
     const decoded = decodeOpensshPem(trimmed);
@@ -289,8 +377,5 @@ export function readSshKey(pem: string): SshKeyReadResult {
       ? refuseSshKey("invalid-key")
       : consumeOpenSshKeyBytes(decoded);
   }
-  if (trimmed.includes(encryptedPkcs8PemHeader)) {
-    return refuseSshKey("encrypted-key");
-  }
-  return readPkcs8Key(pem);
+  return readPkcs8Key(trimmed);
 }

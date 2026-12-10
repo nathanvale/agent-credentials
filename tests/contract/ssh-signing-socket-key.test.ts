@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { createPublicKey, randomBytes, sign, verify } from "node:crypto";
+import {
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  randomBytes,
+  sign,
+  verify,
+} from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { readSshKey, consumeOpenSshKeyBytes } from "../../src/ssh/ssh-key.ts";
@@ -49,6 +56,25 @@ function leakNeedles(pem: string, secretBytes: readonly Uint8Array[]) {
     Buffer.from(bytes).toString("hex"),
   ]);
   return [...pemLines, ...encodings, "OPENSSH PRIVATE KEY", "PRIVATE KEY"];
+}
+
+const base64Alphabet =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function mutateBase64PaddingBit(body: string): string {
+  const unpadded = body.replace(/=+$/, "");
+  const lastSymbol = unpadded.at(-1) ?? "";
+  const mutated = base64Alphabet[base64Alphabet.indexOf(lastSymbol) ^ 1] ?? "";
+  return `${unpadded.slice(0, -1)}${mutated}${body.slice(unpadded.length)}`;
+}
+
+function wrapPkcs8Body(body: string): string {
+  const wrapped = body.replace(/.{1,64}/g, "$&\n");
+  return `-----BEGIN PRIVATE KEY-----\n${wrapped}-----END PRIVATE KEY-----\n`;
+}
+
+function wrapPkcs8Pem(der: Buffer): string {
+  return wrapPkcs8Body(der.toString("base64"));
 }
 
 function expectRefusalWithoutLeak(
@@ -269,14 +295,7 @@ describe("SSH key parsing for PKCS#8 and OpenSSH Ed25519 PEM", () => {
     const wrapBody = (body: string) =>
       `-----BEGIN OPENSSH PRIVATE KEY-----\n${body}\n-----END OPENSSH PRIVATE KEY-----\n`;
     const unpaddedBody = validBody.replace(/=+$/, "");
-    const base64Alphabet =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    const lastSymbol = unpaddedBody.at(-1) ?? "";
-    const looseBitsBody = [
-      unpaddedBody.slice(0, -1),
-      base64Alphabet[base64Alphabet.indexOf(lastSymbol) + 1],
-      validBody.slice(unpaddedBody.length),
-    ].join("");
+    const looseBitsBody = mutateBase64PaddingBit(validBody);
     expect(validBody.endsWith("=")).toBe(true);
     expect(
       Buffer.from(looseBitsBody, "base64").equals(buildOpensshKeyBytes(raw)),
@@ -326,5 +345,151 @@ describe("SSH key parsing for PKCS#8 and OpenSSH Ed25519 PEM", () => {
       expect(consumeOpenSshKeyBytes(keyBytes).ok).toBe(false);
       expect(keyBytes.every((byte) => byte === 0)).toBe(true);
     }
+  });
+
+  test("strict PKCS#8 parser accepts single LF and CRLF Ed25519 keys, classifies RSA-4096 and ECDSA P-256 as unsupported, and preserves encrypted precedence", () => {
+    const pair = generateEd25519Pair();
+    const lfParsed = readSshKey(pair.privateKeyPem);
+    expect(lfParsed.ok).toBe(true);
+    if (lfParsed.ok) {
+      expect(lfParsed.publicKeyOpenSsh).toBe(pair.publicKeyOpenSsh);
+    }
+
+    const crlfPem = `\r\n  \r\n${pair.privateKeyPem.replace(/\n/g, "\r\n")}\r\n`;
+    const crlfParsed = readSshKey(crlfPem);
+    expect(crlfParsed.ok).toBe(true);
+    if (crlfParsed.ok) {
+      expect(crlfParsed.publicKeyOpenSsh).toBe(pair.publicKeyOpenSsh);
+    }
+
+    const rsa = generateKeyPairSync("rsa", { modulusLength: 4096 });
+    const rsaPkcs8Pem = rsa.privateKey
+      .export({ format: "pem", type: "pkcs8" })
+      .toString();
+    expectRefusalWithoutLeak(rsaPkcs8Pem, "unsupported-key-type");
+
+    const rsaPkcs1Pem = rsa.privateKey
+      .export({ format: "pem", type: "pkcs1" })
+      .toString();
+    expectRefusalWithoutLeak(rsaPkcs1Pem, "invalid-key");
+
+    const ecdsa = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const ecdsaPkcs8Pem = ecdsa.privateKey
+      .export({ format: "pem", type: "pkcs8" })
+      .toString();
+    expectRefusalWithoutLeak(ecdsaPkcs8Pem, "unsupported-key-type");
+
+    const encryptedPem =
+      "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n";
+    expectRefusalWithoutLeak(encryptedPem, "encrypted-key");
+    expectRefusalWithoutLeak(
+      `${pair.privateKeyPem}\n${encryptedPem}`,
+      "encrypted-key",
+    );
+    const opensshPem = wrapOpensshPem(
+      buildOpensshKeyBytes(readEd25519RawPair(pair)),
+    );
+    expectRefusalWithoutLeak(`${opensshPem}\n${encryptedPem}`, "encrypted-key");
+  });
+
+  test("NC: strict PKCS#8 parser refuses multi-block PEM, surrounding junk, trailing or concatenated DER, non-canonical base64, and defense-in-depth BER lengths", () => {
+    const first = generateEd25519Pair();
+    const second = generateEd25519Pair();
+    const firstDer = first.privateKey.export({ format: "der", type: "pkcs8" });
+    const secondDer = second.privateKey.export({
+      format: "der",
+      type: "pkcs8",
+    });
+
+    expectRefusalWithoutLeak(
+      `${first.privateKeyPem}${second.privateKeyPem}`,
+      "invalid-key",
+    );
+    expectRefusalWithoutLeak(`junk\n${first.privateKeyPem}`, "invalid-key");
+    expectRefusalWithoutLeak(`${first.privateKeyPem}junk\n`, "invalid-key");
+
+    const trailingDer = Buffer.concat([firstDer, Buffer.from([0x05, 0x00])]);
+    expect(
+      createPrivateKey({ key: trailingDer, format: "der", type: "pkcs8" })
+        .asymmetricKeyType,
+    ).toBe("ed25519");
+    expectRefusalWithoutLeak(wrapPkcs8Pem(trailingDer), "invalid-key");
+
+    const ecdsa256Der = generateKeyPairSync("ec", {
+      namedCurve: "P-256",
+    }).privateKey.export({ format: "der", type: "pkcs8" });
+    expect(ecdsa256Der.subarray(0, 3)).toEqual(Buffer.from([0x30, 0x81, 0x87]));
+    const trailingEcdsaDer = Buffer.concat([
+      ecdsa256Der,
+      Buffer.from([0x05, 0x00]),
+    ]);
+    expect(
+      createPrivateKey({ key: trailingEcdsaDer, format: "der", type: "pkcs8" })
+        .asymmetricKeyType,
+    ).toBe("ec");
+    expectRefusalWithoutLeak(wrapPkcs8Pem(trailingEcdsaDer), "invalid-key");
+
+    const concatenatedDer = Buffer.concat([firstDer, secondDer]);
+    expect(
+      createPrivateKey({ key: concatenatedDer, format: "der", type: "pkcs8" })
+        .asymmetricKeyType,
+    ).toBe("ed25519");
+    expectRefusalWithoutLeak(wrapPkcs8Pem(concatenatedDer), "invalid-key");
+
+    const content = firstDer.subarray(2);
+    for (const badDer of [
+      Buffer.concat([
+        Buffer.from([0x30, 0x80]),
+        content,
+        Buffer.from([0x00, 0x00]),
+      ]),
+      Buffer.concat([Buffer.from([0x30, 0x81, content.length]), content]),
+      Buffer.concat([Buffer.from([0x30, 0x82, 0x00, content.length]), content]),
+      Buffer.concat([
+        Buffer.from([0x30, 0x82, 0x00, 0x80]),
+        Buffer.alloc(0x80),
+      ]),
+    ]) {
+      expectRefusalWithoutLeak(wrapPkcs8Pem(badDer), "invalid-key");
+    }
+
+    const base64Body = firstDer.toString("base64");
+    const ecdsa384Der = generateKeyPairSync("ec", {
+      namedCurve: "P-384",
+    }).privateKey.export({ format: "der", type: "pkcs8" });
+    const ecdsa384Body = ecdsa384Der.toString("base64");
+    const mutatedEcdsaBody = mutateBase64PaddingBit(ecdsa384Body);
+    expect(ecdsa384Body.endsWith("=")).toBe(true);
+    expect(mutatedEcdsaBody).not.toBe(ecdsa384Body);
+    expect(Buffer.from(mutatedEcdsaBody, "base64").equals(ecdsa384Der)).toBe(
+      true,
+    );
+    for (const badPem of [
+      `-----BEGIN PRIVATE KEY-----\n${base64Body.slice(0, 32)}\n\n${base64Body.slice(32)}\n-----END PRIVATE KEY-----\n`,
+      `-----BEGIN PRIVATE KEY-----\n${base64Body.slice(0, -1)}\n-----END PRIVATE KEY-----\n`,
+      wrapPkcs8Body(mutatedEcdsaBody),
+    ]) {
+      expectRefusalWithoutLeak(badPem, "invalid-key");
+    }
+  });
+
+  test("NC: SSH key parser enforces exact 65,536-byte UTF-8 ceiling over encrypted markers and refuses pathological whitespace in linear time", () => {
+    const pair = generateEd25519Pair();
+    const padBytes = 65_536 - Buffer.byteLength(pair.privateKeyPem, "utf8");
+    const exactLimitPem = `${" ".repeat(padBytes)}${pair.privateKeyPem}`;
+    expect(Buffer.byteLength(exactLimitPem, "utf8")).toBe(65_536);
+    expect(readSshKey(exactLimitPem).ok).toBe(true);
+    expectRefusalWithoutLeak(` ${exactLimitPem}`, "invalid-key");
+
+    const encryptedPem =
+      "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n";
+    const utf8OverCeiling = `${"é".repeat(32_768)}${encryptedPem}`;
+    expect(utf8OverCeiling.length).toBeLessThanOrEqual(65_536);
+    expect(Buffer.byteLength(utf8OverCeiling, "utf8")).toBeGreaterThan(65_536);
+    expectRefusalWithoutLeak(utf8OverCeiling, "invalid-key");
+
+    const startedAt = performance.now();
+    expectRefusalWithoutLeak(`x${" ".repeat(65_000)}x`, "invalid-key");
+    expect(performance.now() - startedAt).toBeLessThan(250);
   });
 });
