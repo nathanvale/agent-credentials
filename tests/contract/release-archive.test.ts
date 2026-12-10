@@ -99,6 +99,16 @@ function expectFailure(
   }
 }
 
+function expectExtracted(
+  extractDir: string,
+  expected: Readonly<Record<string, Buffer>>,
+): void {
+  expect(readdirSync(extractDir).sort()).toEqual(Object.keys(expected).sort());
+  for (const [name, content] of Object.entries(expected)) {
+    expect(readFileSync(join(extractDir, name)).equals(content)).toBe(true);
+  }
+}
+
 describe("deterministic release archive builder and checksum verification", () => {
   test("produces byte-identical tar.gz digests across repeated runs and extracts cleanly with real tar", () => {
     withTestRoot("ac-70-archive-det-", (root) => {
@@ -167,18 +177,10 @@ describe("deterministic release archive builder and checksum verification", () =
         root,
       );
       expect(extracted.exitCode).toBe(0);
-      expect(readdirSync(extractDir).sort()).toEqual([
-        "credentials-bin",
-        "credentials-broker",
-      ]);
-      expect(
-        readFileSync(join(extractDir, "credentials-bin")).equals(binPayload),
-      ).toBe(true);
-      expect(
-        readFileSync(join(extractDir, "credentials-broker")).equals(
-          brokerPayload,
-        ),
-      ).toBe(true);
+      expectExtracted(extractDir, {
+        "credentials-bin": binPayload,
+        "credentials-broker": brokerPayload,
+      });
       for (const name of ["credentials-bin", "credentials-broker"]) {
         expect(statSync(join(extractDir, name)).mode & 0o777).toBe(0o755);
       }
@@ -199,8 +201,10 @@ describe("deterministic release archive builder and checksum verification", () =
 
         const launcherBytes = Buffer.alloc(size, (size % 251) + 1);
         const binBytes = Buffer.alloc(size + 7, 0x33);
+        const installerBytes = Buffer.from("#!/bin/sh\necho installer\n");
         writeFileSync(join(inputDir, "credentials"), launcherBytes);
         writeFileSync(join(inputDir, "credentials-bin"), binBytes);
+        writeFileSync(join(inputDir, "host-installer.sh"), installerBytes);
         chmodSync(join(inputDir, "credentials"), 0o644);
 
         const built = runReleaseArchive(
@@ -215,12 +219,11 @@ describe("deterministic release archive builder and checksum verification", () =
           root,
         );
         expect(tarOut.exitCode, `tar size ${String(size)}`).toBe(0);
-        expect(
-          readFileSync(join(extractDir, "credentials")).equals(launcherBytes),
-        ).toBe(true);
-        expect(
-          readFileSync(join(extractDir, "credentials-bin")).equals(binBytes),
-        ).toBe(true);
+        expectExtracted(extractDir, {
+          credentials: launcherBytes,
+          "credentials-bin": binBytes,
+          "host-installer.sh": installerBytes,
+        });
       }
     });
   });
@@ -259,6 +262,16 @@ describe("deterministic release archive builder and checksum verification", () =
         ),
         "missing-input",
         "credentials-bin",
+      );
+
+      writeFileSync(join(missingDir, "credentials-bin"), "bin-only");
+      expectFailure(
+        runReleaseArchive(
+          archiveArgs("2.0.0", "darwin-arm64", missingDir, outDir, pkgPath),
+          root,
+        ),
+        "missing-input",
+        "host-installer.sh",
       );
 
       const good = runReleaseArchive(
@@ -301,6 +314,11 @@ describe("deterministic release archive builder and checksum verification", () =
       writeLinuxFixture(linuxIn, "linux-bin-v1", "linux-broker-v1");
       writeFileSync(join(darwinIn, "credentials"), "darwin-launcher");
       writeFileSync(join(darwinIn, "credentials-bin"), "darwin-bin");
+      mkdirSync(join(root, "scripts"), { recursive: true });
+      writeFileSync(
+        join(root, "scripts", "host-installer.sh"),
+        "#!/bin/sh\necho repo-fallback-installer\n",
+      );
 
       const linuxArgs = archiveArgs(
         "1.5.0",
@@ -462,26 +480,20 @@ describe("deterministic release archive builder and checksum verification", () =
       const validLine = `${created.sha256}  ${created.archiveFilename}`;
       const bogusDigest = "0".repeat(64);
 
-      writeFileSync(created.checksumsPath, `${validLine}\nnot-a-valid-line\n`);
-      expectFailure(
-        verifyReleaseArchiveChecksum(
-          created.archivePath,
-          created.checksumsPath,
-        ),
-        "invalid-checksums",
-      );
-
-      writeFileSync(
-        created.checksumsPath,
+      const invalidPayloads = [
+        `${validLine}\nnot-a-valid-line\n`,
         `${validLine}\n${bogusDigest}  ${created.archiveFilename}\n`,
-      );
-      expectFailure(
-        verifyReleaseArchiveChecksum(
-          created.archivePath,
-          created.checksumsPath,
-        ),
-        "invalid-checksums",
-      );
+      ];
+      for (const payload of invalidPayloads) {
+        writeFileSync(created.checksumsPath, payload);
+        expectFailure(
+          verifyReleaseArchiveChecksum(
+            created.archivePath,
+            created.checksumsPath,
+          ),
+          "invalid-checksums",
+        );
+      }
       expectFailure(runReleaseArchive(args, root), "io-error");
     });
   });
