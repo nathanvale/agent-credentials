@@ -47,6 +47,10 @@ const contractTestsDir = join(import.meta.dir, ".");
 
 const expectedAppleTeamId = "6428AK7884";
 const expectedSigningPrefix = "com.nathanvale.agent-credentials";
+const publishCheckout =
+  "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4";
+const publishDownload =
+  "      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4";
 
 describe("release workflow security policy and darwin CI guard", () => {
   test("real .github/workflows/release.yml satisfies all signing, scoping, and pin invariants", () => {
@@ -256,6 +260,16 @@ describe("release workflow security policy and darwin CI guard", () => {
         "publish-host-installer",
         '            "$STAGE_DIR/host-installer.sh" \\',
         "",
+      ],
+      [
+        "publish-checkout-credentials",
+        `${publishCheckout}\n        with:\n          persist-credentials: false\n${publishDownload}`,
+        `${publishCheckout}\n${publishDownload}`,
+      ],
+      [
+        "publish-checkout-credentials",
+        `persist-credentials: false\n${publishDownload}`,
+        `persist-credentials: true\n${publishDownload}`,
       ],
     ];
     for (const [expectedRule, target, replacement] of mutations) {

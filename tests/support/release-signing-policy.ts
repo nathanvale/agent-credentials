@@ -273,7 +273,7 @@ function checkPublishJob(
   const perms = asRecord(job.permissions) ?? {};
   const publishIf = asString(job.if) ?? "";
   const steps = extractSteps(job);
-  const hasCheckout = steps.some((step) =>
+  const checkoutStep = steps.find((step) =>
     (asString(step.uses) ?? "").startsWith("actions/checkout@"),
   );
   const attestStep = steps.find((step) =>
@@ -307,9 +307,13 @@ function checkPublishJob(
     ["attest-tag-only", hasAttest],
     [
       "publish-host-installer",
-      hasCheckout &&
+      checkoutStep !== undefined &&
         subjectPath.includes("host-installer.sh") &&
         releaseRun.includes("host-installer.sh"),
+    ],
+    [
+      "publish-checkout-credentials",
+      asRecord(checkoutStep?.with)?.["persist-credentials"] === false,
     ],
   ]);
 }
