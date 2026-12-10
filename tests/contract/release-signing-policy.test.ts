@@ -6,10 +6,12 @@ import {
   pinnedSigningIdentifierPrefix,
 } from "../../scripts/release-signing.ts";
 import {
-  appleSecretNames,
   findUncoveredDarwinContractTests,
   homebrewOpDarwinAllowlist,
   isDarwinGatedTestSource,
+} from "../support/native-launcher-policy.ts";
+import {
+  appleSecretNames,
   verifyNativeLauncherWorkflow,
   verifyReleaseWorkflow,
   verifyRules,
@@ -36,6 +38,9 @@ describe("release workflow security policy and darwin CI guard", () => {
       ":::not: [valid yaml",
       "just-a-scalar",
       "name: Release\non: push\n",
+      "name: Release\non: push\njobs:\n  broken: 1\n",
+      "name: Release\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps: 1\n",
+      "name: Release\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - 1\n",
     ]) {
       expect(verifyRules(badInput)).toContain("yaml-syntax");
     }
@@ -57,6 +62,10 @@ describe("release workflow security policy and darwin CI guard", () => {
       expect(mutated).not.toBe(baseYaml);
       expect(verifyRules(mutated)).toContain("sha-pinned-action");
     }
+    const unpinnedReusableJob = `${baseYaml}\n  reusable-check:\n    uses: owner/repo/.github/workflows/build.yml@main\n`;
+    expect(verifyRules(unpinnedReusableJob)).toContain("sha-pinned-action");
+    const pinnedReusableJob = `${baseYaml}\n  reusable-check:\n    uses: owner/repo/.github/workflows/build.yml@11d5960a326750d5838078e36cf38b85af677262\n`;
+    expect(verifyRules(pinnedReusableJob)).not.toContain("sha-pinned-action");
   });
 
   test("planted-fault class: rejects every Apple secret referenced outside environment: release", () => {
@@ -117,6 +126,11 @@ describe("release workflow security policy and darwin CI guard", () => {
         "echo skip-ancestor",
       ],
       [
+        "validate-git-env-hygiene",
+        "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT",
+        "true",
+      ],
+      [
         "validate-tag-version",
         tagVersionGuardBlock,
         '            echo "$GITHUB_REF_NAME $expected_tag"',
@@ -131,6 +145,11 @@ describe("release workflow security policy and darwin CI guard", () => {
       ["publish-tag-gate", " && github.event_name == 'push'", ""],
       ["publish-tag-gate", " && needs.validate.outputs.is_tag == 'true'", ""],
       [
+        "publish-tag-gate",
+        "needs.validate.outputs.is_tag == 'true'",
+        "needs.validate.outputs.is_tag == 'true' || true",
+      ],
+      [
         "attest-tag-only",
         "    needs: validate\n    if: needs.validate.outputs.use_dev_id != 'true'\n    permissions:\n      contents: read\n    steps:",
         "    needs: validate\n    if: needs.validate.outputs.use_dev_id != 'true'\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6",
@@ -138,6 +157,16 @@ describe("release workflow security policy and darwin CI guard", () => {
       ["notary-accepted", '"Accepted"', '"Submitted"'],
       ["keychain-import-least-privilege", "-T /usr/bin/codesign", "-A"],
       ["keychain-import-aggregate", "-t agg -f pkcs12", "-t cert -f pkcs12"],
+      [
+        "keychain-import-repair",
+        'if ! security import "$SIGNING_P12"',
+        'security import "$SIGNING_P12"',
+      ],
+      [
+        "identity-exact-one",
+        'if [ "${#matching_identities[@]}" -ne 1 ]; then',
+        'SIGN_IDENTITY="$(head -n 1)"\n          if [ -z "$SIGN_IDENTITY" ]; then',
+      ],
       [
         "no-probe-signing",
         'bun run build:release --out-dir "$BUILD_OUT" --sign "$SIGN_IDENTITY"',
@@ -227,6 +256,38 @@ describe("release workflow security policy and darwin CI guard", () => {
       "synthetic-describe-darwin.test.ts",
       "synthetic-inbody-darwin.test.ts",
       "synthetic-skipif-darwin.test.ts",
+    ]);
+
+    const commentedOutRunYaml = nativeLauncherYaml.replace(
+      "bun run test tests/contract/",
+      "# bun run test tests/contract/",
+    );
+    expect(commentedOutRunYaml).not.toBe(nativeLauncherYaml);
+    expect(
+      findUncoveredDarwinContractTests(contractFiles, commentedOutRunYaml),
+    ).toEqual(detectedDarwinFiles);
+
+    const withCommentAndUbuntu = new Map(contractFiles);
+    withCommentAndUbuntu.set(
+      "synthetic-comment-only.test.ts",
+      'describe.if(process.platform === "darwin")("x", () => {});\n',
+    );
+    withCommentAndUbuntu.set(
+      "synthetic-ubuntu-only.test.ts",
+      'describe.if(process.platform === "darwin")("x", () => {});\n',
+    );
+    const yamlWithCommentAndUbuntu = `${nativeLauncherYaml.replace(
+      'mkdir -p "$TMPDIR"',
+      'mkdir -p "$TMPDIR"\n          # bun run test tests/contract/synthetic-comment-only.test.ts',
+    )}\n  ubuntu-only:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bun run test tests/contract/synthetic-ubuntu-only.test.ts\n`;
+    expect(
+      findUncoveredDarwinContractTests(
+        withCommentAndUbuntu,
+        yamlWithCommentAndUbuntu,
+      ),
+    ).toEqual([
+      "synthetic-comment-only.test.ts",
+      "synthetic-ubuntu-only.test.ts",
     ]);
   });
 });

@@ -46,6 +46,7 @@ jobs:
             exit 1
           fi
           if [ "$EVENT_NAME" = "push" ]; then
+            unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
             if ! git merge-base --is-ancestor HEAD origin/main; then
               echo "Tag ${GITHUB_REF_NAME} points at a commit not on origin/main. Repair: tag a commit already merged to main." >&2
               exit 1
@@ -161,7 +162,10 @@ jobs:
           security unlock-keychain -p "$KC_PASS" "$BUILD_KC"
           printf '%s' "$APPLE_DEVELOPER_ID_P12_BASE64" | base64 --decode > "$SIGNING_P12"
           printf '%s' "$APPLE_NOTARY_KEY_P8_BASE64" | base64 --decode > "$NOTARY_P8"
-          security import "$SIGNING_P12" -P "$APPLE_DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign -t agg -f pkcs12 -k "$BUILD_KC"
+          if ! security import "$SIGNING_P12" -P "$APPLE_DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign -t agg -f pkcs12 -k "$BUILD_KC"; then
+            echo "Failed importing Developer ID PKCS#12 bundle. Repair: verify APPLE_DEVELOPER_ID_P12_BASE64 and APPLE_DEVELOPER_ID_P12_PASSWORD in environment release." >&2
+            exit 1
+          fi
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$BUILD_KC"
           existing_kcs=()
           while IFS= read -r kc; do
@@ -170,11 +174,18 @@ jobs:
             fi
           done < "$ORIG_SEARCH_LIST"
           security list-keychains -d user -s "$BUILD_KC" "${existing_kcs[@]}"
-          SIGN_IDENTITY="$(security find-identity -v -p codesigning "$BUILD_KC" | sed -n "s/.*\"\(Developer ID Application:.*(${APPLE_TEAM_ID})\)\".*/\1/p" | head -n 1)"
-          if [ -z "$SIGN_IDENTITY" ]; then
-            echo "Could not resolve Developer ID Application identity for team ${APPLE_TEAM_ID}. Repair: verify APPLE_DEVELOPER_ID_P12_BASE64 and APPLE_DEVELOPER_ID_P12_PASSWORD in environment release." >&2
+          find_identity_out="$(security find-identity -v -p codesigning "$BUILD_KC")"
+          matching_identities=()
+          while IFS= read -r identity; do
+            if [ -n "$identity" ]; then
+              matching_identities+=("$identity")
+            fi
+          done <<< "$(printf '%s\n' "$find_identity_out" | sed -n "s/.*\"\(Developer ID Application:.*(${APPLE_TEAM_ID})\)\".*/\1/p")"
+          if [ "${#matching_identities[@]}" -ne 1 ]; then
+            echo "Expected exactly 1 Developer ID Application identity for team ${APPLE_TEAM_ID}, found ${#matching_identities[@]}. Repair: verify APPLE_DEVELOPER_ID_P12_BASE64 and APPLE_DEVELOPER_ID_P12_PASSWORD in environment release contain a single signing identity." >&2
             exit 1
           fi
+          SIGN_IDENTITY="${matching_identities[0]}"
           bun run build:release --out-dir "$BUILD_OUT" --sign "$SIGN_IDENTITY"
           ditto -c -k --keepParent "$BUILD_OUT" "$NOTARY_ZIP"
           set +e

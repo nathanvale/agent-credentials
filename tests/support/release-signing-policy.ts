@@ -1,4 +1,3 @@
-import ts from "typescript";
 import {
   pinnedAppleTeamId,
   pinnedSigningIdentifierPrefix,
@@ -15,17 +14,16 @@ export const appleSecretNames = [
   "APPLE_NOTARY_ISSUER_ID",
 ] as const;
 
-export const homebrewOpDarwinAllowlist: ReadonlySet<string> = new Set<string>([
-  "launch-shim.test.ts",
-  "service-account-adapter.test.ts",
-]);
-
 type WorkflowStep = Record<string, unknown>;
-type WorkflowJob = Record<string, unknown>;
+export type WorkflowJob = Record<string, unknown>;
 type WorkflowDocument = Record<string, unknown>;
 type PolicyFinding = { readonly rule: string; readonly detail: string };
 type ParsedWorkflowResult =
-  | { readonly ok: true; readonly document: WorkflowDocument }
+  | {
+      readonly ok: true;
+      readonly document: WorkflowDocument;
+      readonly jobs: readonly (readonly [string, WorkflowJob])[];
+    }
   | { readonly ok: false; readonly detail: string };
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -35,7 +33,7 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return Object.fromEntries(Object.entries(value));
 }
 
-function asString(value: unknown): string | undefined {
+export function asString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
@@ -51,13 +49,45 @@ function failedChecks(
     .map(([rule]) => finding(rule, `failed ${rule}`));
 }
 
-function parseWorkflowDocument(yamlText: string): ParsedWorkflowResult {
+function validateJobSteps(name: string, job: WorkflowJob): string | undefined {
+  if (job.steps === undefined) return undefined;
+  if (!Array.isArray(job.steps)) return `malformed-steps: ${name}`;
+  const badIndex = job.steps.findIndex((item) => asRecord(item) === undefined);
+  return badIndex === -1 ? undefined : `malformed-step: ${name}[${badIndex}]`;
+}
+
+function parseJobs(document: WorkflowDocument):
+  | {
+      readonly ok: true;
+      readonly jobs: readonly (readonly [string, WorkflowJob])[];
+    }
+  | { readonly ok: false; readonly detail: string } {
+  const jobsRecord = asRecord(document.jobs);
+  if (jobsRecord === undefined) {
+    return { ok: false, detail: "missing-jobs-mapping" };
+  }
+  const jobs: (readonly [string, WorkflowJob])[] = [];
+  for (const [name, value] of Object.entries(jobsRecord)) {
+    const job = asRecord(value);
+    if (job === undefined) {
+      return { ok: false, detail: `malformed-job: ${name}` };
+    }
+    const stepsError = validateJobSteps(name, job);
+    if (stepsError !== undefined) return { ok: false, detail: stepsError };
+    jobs.push([name, job] as const);
+  }
+  return { ok: true, jobs };
+}
+
+export function parseWorkflowDocument(yamlText: string): ParsedWorkflowResult {
   try {
     const parsed = asRecord(Bun.YAML.parse(yamlText));
-    if (parsed === undefined || asRecord(parsed.jobs) === undefined) {
+    if (parsed === undefined) {
       return { ok: false, detail: "missing-jobs-mapping" };
     }
-    return { ok: true, document: parsed };
+    const jobsResult = parseJobs(parsed);
+    if (!jobsResult.ok) return jobsResult;
+    return { ok: true, document: parsed, jobs: jobsResult.jobs };
   } catch (error) {
     return {
       ok: false,
@@ -66,18 +96,7 @@ function parseWorkflowDocument(yamlText: string): ParsedWorkflowResult {
   }
 }
 
-function extractJobs(
-  document: WorkflowDocument,
-): readonly (readonly [string, WorkflowJob])[] {
-  const jobsRecord = asRecord(document.jobs);
-  if (jobsRecord === undefined) return [];
-  return Object.entries(jobsRecord).flatMap(([name, value]) => {
-    const job = asRecord(value);
-    return job === undefined ? [] : [[name, job] as const];
-  });
-}
-
-function extractSteps(job: WorkflowJob): readonly WorkflowStep[] {
+export function extractSteps(job: WorkflowJob): readonly WorkflowStep[] {
   if (!Array.isArray(job.steps)) return [];
   return job.steps.flatMap((item) => {
     const step = asRecord(item);
@@ -97,17 +116,25 @@ function hasWritePermission(permissions: unknown): boolean {
   return record !== undefined && Object.values(record).includes("write");
 }
 
+function checkUsesPin(
+  jobName: string,
+  uses: string | undefined,
+  findings: PolicyFinding[],
+): void {
+  if (uses === undefined || uses === miseActionRef) return;
+  if (!shaPinnedUsesPattern.test(uses)) {
+    findings.push(finding("sha-pinned-action", `${jobName} uses ${uses}`));
+  }
+}
+
 function checkActionPins(
   jobs: readonly (readonly [string, WorkflowJob])[],
 ): readonly PolicyFinding[] {
   const findings: PolicyFinding[] = [];
   for (const [jobName, job] of jobs) {
+    checkUsesPin(jobName, asString(job.uses), findings);
     for (const step of extractSteps(job)) {
-      const uses = asString(step.uses);
-      if (uses === undefined || uses === miseActionRef) continue;
-      if (!shaPinnedUsesPattern.test(uses)) {
-        findings.push(finding("sha-pinned-action", `${jobName} uses ${uses}`));
-      }
+      checkUsesPin(jobName, asString(step.uses), findings);
     }
   }
   return findings;
@@ -163,12 +190,21 @@ function checkValidateJob(
       asRecord(step.with)?.["fetch-depth"] === 0,
   );
   const script = jobRunScriptText(validateJob);
+  const gitEnvUnsetIndex = script.indexOf(
+    "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT",
+  );
+  const mergeBaseIndex = script.indexOf("git merge-base --is-ancestor");
   return failedChecks([
     ["validate-fetch-depth", hasFullCheckout],
     [
       "validate-ancestor",
-      script.includes("git merge-base --is-ancestor") &&
-        script.includes("not on origin/main. Repair:"),
+      mergeBaseIndex !== -1 && script.includes("not on origin/main. Repair:"),
+    ],
+    [
+      "validate-git-env-hygiene",
+      gitEnvUnsetIndex !== -1 &&
+        mergeBaseIndex !== -1 &&
+        gitEnvUnsetIndex < mergeBaseIndex,
     ],
     ["validate-tag-version", hasTagVersionGuard(script)],
     ["validate-dispatch-ref", script.includes("refs/heads/main")],
@@ -226,7 +262,8 @@ function checkPublishJob(
     ],
     [
       "publish-tag-gate",
-      publishIf.includes("is_tag == 'true'") &&
+      !publishIf.includes("||") &&
+        publishIf.includes("is_tag == 'true'") &&
         publishIf.includes("github.event_name == 'push'") &&
         publishIf.includes("startsWith(github.ref, 'refs/tags/v')"),
     ],
@@ -317,6 +354,21 @@ function checkSignedBuildGuards(
         ),
     ],
     ["keychain-import-aggregate", hasAggregatePkcs12Import(signedScript)],
+    [
+      "keychain-import-repair",
+      signedScript.includes("if ! security import") &&
+        signedScript.includes(
+          "Failed importing Developer ID PKCS#12 bundle. Repair:",
+        ),
+    ],
+    [
+      "identity-exact-one",
+      !signedScript.includes("head -n 1") &&
+        signedScript.includes(
+          'if [ "${#matching_identities[@]}" -ne 1 ]; then',
+        ) &&
+        signedScript.includes("Repair: verify APPLE_DEVELOPER_ID_P12_BASE64"),
+    ],
     ["no-probe-signing", !hasForbiddenSignedFlag],
   ]);
 }
@@ -326,13 +378,12 @@ export function verifyReleaseWorkflow(
 ): readonly PolicyFinding[] {
   const parsed = parseWorkflowDocument(yamlText);
   if (!parsed.ok) return [finding("yaml-syntax", parsed.detail)];
-  const jobs = extractJobs(parsed.document);
-  const jobsMap = new Map(jobs);
+  const jobsMap = new Map(parsed.jobs);
   return [
-    ...checkActionPins(jobs),
+    ...checkActionPins(parsed.jobs),
     ...checkValidateJob(jobsMap),
-    ...checkSecretScoping(parsed.document, jobs),
-    ...checkPermissionsAndAttestation(jobs),
+    ...checkSecretScoping(parsed.document, parsed.jobs),
+    ...checkPermissionsAndAttestation(parsed.jobs),
     ...checkSignedBuildGuards(parsed.document, jobsMap),
   ];
 }
@@ -346,100 +397,10 @@ export function verifyNativeLauncherWorkflow(
 ): readonly PolicyFinding[] {
   const parsed = parseWorkflowDocument(yamlText);
   if (!parsed.ok) return [finding("yaml-syntax", parsed.detail)];
-  const allRuns = extractJobs(parsed.document)
+  const allRuns = parsed.jobs
     .map(([, job]) => jobRunScriptText(job))
     .join("\n");
   return failedChecks([
     ["keychain-import-aggregate", hasAggregatePkcs12Import(allRuns)],
   ]);
-}
-
-function isProcessPlatformExpr(node: ts.Node): boolean {
-  return (
-    ts.isPropertyAccessExpression(node) &&
-    ts.isIdentifier(node.expression) &&
-    node.expression.text === "process" &&
-    node.name.text === "platform"
-  );
-}
-
-function darwinComparisonKind(node: ts.Node): "eq" | "neq" | undefined {
-  if (!ts.isBinaryExpression(node)) return undefined;
-  const op = node.operatorToken.kind;
-  const isEq =
-    op === ts.SyntaxKind.EqualsEqualsEqualsToken ||
-    op === ts.SyntaxKind.EqualsEqualsToken;
-  const isNeq =
-    op === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
-    op === ts.SyntaxKind.ExclamationEqualsToken;
-  if (!isEq && !isNeq) return undefined;
-  const matches =
-    (isProcessPlatformExpr(node.left) &&
-      ts.isStringLiteral(node.right) &&
-      node.right.text === "darwin") ||
-    (isProcessPlatformExpr(node.right) &&
-      ts.isStringLiteral(node.left) &&
-      node.left.text === "darwin");
-  return matches ? (isEq ? "eq" : "neq") : undefined;
-}
-
-function isSkipOnDarwinCall(node: ts.Node): boolean {
-  if (
-    !ts.isCallExpression(node) ||
-    !ts.isPropertyAccessExpression(node.expression) ||
-    !ts.isIdentifier(node.expression.expression)
-  ) {
-    return false;
-  }
-  const target = node.expression.expression.text;
-  const prop = node.expression.name.text;
-  const firstArg = node.arguments[0];
-  return (
-    (target === "describe" || target === "test") &&
-    prop === "skipIf" &&
-    firstArg !== undefined &&
-    darwinComparisonKind(firstArg) === "eq"
-  );
-}
-
-export function isDarwinGatedTestSource(
-  filename: string,
-  sourceText: string,
-): boolean {
-  const sourceFile = ts.createSourceFile(
-    filename,
-    sourceText,
-    ts.ScriptTarget.Latest,
-    true,
-  );
-  let found = false;
-  function visit(node: ts.Node): void {
-    if (found || isSkipOnDarwinCall(node)) return;
-    if (darwinComparisonKind(node) !== undefined) {
-      found = true;
-      return;
-    }
-    ts.forEachChild(node, visit);
-  }
-  visit(sourceFile);
-  return found;
-}
-
-export function findUncoveredDarwinContractTests(
-  contractFiles: ReadonlyMap<string, string>,
-  nativeLauncherYaml: string,
-): readonly string[] {
-  const parsed = parseWorkflowDocument(nativeLauncherYaml);
-  if (!parsed.ok)
-    throw new Error(`Invalid native-launcher.yml: ${parsed.detail}`);
-  const allRuns = extractJobs(parsed.document)
-    .map(([, job]) => jobRunScriptText(job))
-    .join("\n");
-  const missing: string[] = [];
-  for (const [fileName, sourceText] of contractFiles.entries()) {
-    if (homebrewOpDarwinAllowlist.has(fileName)) continue;
-    if (!isDarwinGatedTestSource(fileName, sourceText)) continue;
-    if (!allRuns.includes(`tests/contract/${fileName}`)) missing.push(fileName);
-  }
-  return missing.toSorted();
 }
