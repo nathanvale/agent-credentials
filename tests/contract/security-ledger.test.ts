@@ -4,12 +4,8 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 const repoRoot = resolve(import.meta.dir, "..", "..");
 const ledgerPath = join(repoRoot, "docs", "security-ledger.md");
-const nativeLauncherAdrPath = join(
-  repoRoot,
-  "docs",
-  "2026-12-10-native-launcher.md",
-);
 const trustAnchorDocPath = join(repoRoot, "docs", "trust-anchor.md");
+const keychainProvisionerPath = `${hostPrefix("usr", "local", "libexec", "agent-credentials")}credentials-provisioner`;
 
 const canonicalDispositions = new Set([
   "fixed-and-gated",
@@ -292,6 +288,19 @@ function findTrustAnchorDocViolations(markdown: string): string[] {
   return violations;
 }
 
+function findManualKeychainProvisioning(markdown: string): string[] {
+  const violations: string[] = [];
+  if (
+    /\bsecurity(?:\s|\\\n)+(?:add|delete)-generic-password\b/.test(markdown)
+  ) {
+    violations.push("manual security generic-password provisioning");
+  }
+  if (!markdown.includes(keychainProvisionerPath)) {
+    violations.push("missing credentials-provisioner route");
+  }
+  return violations;
+}
+
 describe("security ledger verification gate", () => {
   test("every cited repository path and link in docs/security-ledger.md exists inside repoRoot", () => {
     const ledger = readFileSync(ledgerPath, "utf8");
@@ -318,17 +327,26 @@ describe("security ledger verification gate", () => {
     expect(findTrustAnchorDocViolations(trustAnchorDoc)).toEqual([]);
   });
 
-  test("docs/2026-12-10-native-launcher.md exists and links cleanly inside repoRoot", () => {
-    expect(existsSync(nativeLauncherAdrPath)).toBe(true);
-    const adr = readFileSync(nativeLauncherAdrPath, "utf8");
-    const checked = validateRelativeMarkdownLinks(
-      adr,
-      nativeLauncherAdrPath,
-      repoRoot,
-    );
+  test.each([
+    "2026-12-10-native-launcher.md",
+    "2026-12-10-release-archive.md",
+    "release-archive.md",
+  ])("docs/%s exists and links cleanly inside repoRoot", (doc) => {
+    const docPath = join(repoRoot, "docs", doc);
+    expect(existsSync(docPath)).toBe(true);
+    const markdown = readFileSync(docPath, "utf8");
+    const checked = validateRelativeMarkdownLinks(markdown, docPath, repoRoot);
     expect(checked.links.length).toBeGreaterThanOrEqual(2);
     expect(checked.errors).toEqual([]);
   });
+
+  test.each(["trust-anchor.md", "ssh-signing.md", "release-archive.md"])(
+    "docs/%s provisions Keychain items through credentials-provisioner only",
+    (doc) => {
+      const markdown = readFileSync(join(repoRoot, "docs", doc), "utf8");
+      expect(findManualKeychainProvisioning(markdown)).toEqual([]);
+    },
+  );
 });
 
 describe("security ledger validator planted-fault self-tests", () => {
@@ -452,5 +470,21 @@ describe("security ledger validator planted-fault self-tests", () => {
         "build:release Native launcher\nbun build --compile src/cli.ts\n",
       ),
     ).toContain("forbidden raw bun build --compile");
+  });
+
+  test("generated class: every manual generic-password form is refused and the provisioner route alone passes", () => {
+    const route = `Pipe the secret to ${keychainProvisionerPath}.`;
+    expect(findManualKeychainProvisioning(route)).toEqual([]);
+    expect(findManualKeychainProvisioning("Pipe the secret.")).toEqual([
+      "missing credentials-provisioner route",
+    ]);
+    for (const verb of ["add", "delete"]) {
+      for (const gap of [" ", "  ", "\t", " \\\n  "]) {
+        const planted = `${route}\nsecurity${gap}${verb}-generic-password -s s`;
+        expect(findManualKeychainProvisioning(planted)).toEqual([
+          "manual security generic-password provisioning",
+        ]);
+      }
+    }
   });
 });
