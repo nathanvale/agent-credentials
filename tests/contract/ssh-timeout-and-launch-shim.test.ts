@@ -157,14 +157,11 @@ function compileShimmedBinary(
   });
   expect(compiled.exitCode).toBe(0);
   const shimPath = join(rootDir, shimName);
-  writeFileSync(
-    shimPath,
-    buildLaunchShim(
-      requireAbsolutePath(binaryPath, "binaryPath"),
-      process.platform === "darwin" ? "darwin" : "linux",
-    ),
-    { mode: 0o700 },
-  );
+  const shimContent =
+    process.platform === "darwin"
+      ? `#!/bin/zsh -f\nexec /usr/bin/env -i -- '${binaryPath.replaceAll("'", "'\\''")}' "$@"\n`
+      : buildLaunchShim(requireAbsolutePath(binaryPath, "binaryPath"), "linux");
+  writeFileSync(shimPath, shimContent, { mode: 0o700 });
   chmodSync(shimPath, 0o700);
   mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
   return shimPath;

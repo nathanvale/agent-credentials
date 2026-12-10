@@ -59,15 +59,11 @@ function escapeShellSingleQuoted(value: string): string {
 
 export function buildLaunchShim(
   binaryPath: AbsolutePath,
-  platform: "darwin" | "linux" = "darwin",
+  platform: "linux" = "linux",
 ): string {
   const envBinary = join("/", "usr", "bin", "env");
   const escaped = escapeShellSingleQuoted(binaryPath.value);
   switch (platform) {
-    case "darwin": {
-      const zshBinary = join("/", "bin", "zsh");
-      return `#!${zshBinary} -f\nexec ${envBinary} -i -- '${escaped}' "$@"\n`;
-    }
     case "linux": {
       const dashBinary = join("/", "usr", "bin", "dash");
       return `#!${dashBinary}\nexec ${envBinary} -i -- '${escaped}' "$@"\n`;

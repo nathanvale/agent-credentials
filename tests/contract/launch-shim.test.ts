@@ -19,7 +19,7 @@ import {
 import { testFolder } from "../support/test-folder.ts";
 
 const envBinary = join("/", "usr", "bin", "env");
-const zshBinary = join("/", "bin", "zsh");
+const dashBinary = join("/", "usr", "bin", "dash");
 const homebrewOpPath = join("/", "opt", "homebrew", "bin", "op");
 
 function assertNoPlantedMarkers(
@@ -87,10 +87,10 @@ describe("spec check 5: launch shim and caller folder isolation", () => {
     }
   });
 
-  test.skipIf(!existsSync(zshBinary))(
-    "macOS / zsh: built #!/bin/zsh -f launch shim ignores all planted caller files and env vars",
+  test.skipIf(!existsSync(dashBinary))(
+    "Linux / dash: built #!/usr/bin/dash launch shim ignores all planted caller files and env vars",
     () => {
-      const ws = createCheck5Workspace("ac5-zsh-shim-");
+      const ws = createCheck5Workspace("ac5-dash-shim-");
       try {
         const binaryPath = join(ws.root, "credentials-test");
         const compiled = compileTestBinary({
