@@ -1,0 +1,155 @@
+# Release Runbook: Publishing, Installing and Upgrading
+
+This runbook publishes a signed **Release archive**, installs it on a fresh host with the **Host installer**, moves an ad-hoc macOS host to Developer ID signing, and checks an install from a consumer repository. The design and its residual risks are in [ADR 0004](2026-12-10-release-archive.md) and the [Security Ledger](security-ledger.md).
+
+Status: the workflow, installer and provisioner are shipped and tested, but no Developer ID notarized run or `v*` tag has happened yet. Until the first release, install from source with the [macOS Trust Anchor Setup and Migration Guide](trust-anchor.md).
+
+## What a Release Contains
+
+Each tag publishes three archives, `SHA256SUMS.txt`, and a standalone `host-installer.sh`, each with a GitHub Artifact Attestation.
+
+| Archive | `/usr/local/bin/credentials` | `/usr/local/libexec/agent-credentials/` |
+| --- | --- | --- |
+| `darwin-arm64` | **Native launcher** | `credentials-bin`, `credentials-provisioner`, `host-installer.sh` |
+| `linux-x64`, `linux-arm64` | `#!/usr/bin/dash` **Launch shim** | `credentials`, `credential-broker`, `host-installer.sh` |
+
+Files are `0755`, owned by `root:wheel` on macOS and `root:root` on Linux.
+
+## 1. One-Time GitHub Setup
+
+`repository-settings.json` models only the branch ruleset, so set these by hand in the repository settings. Environments, required reviewers, tag rulesets and attestations are free on this public repository.
+
+1. **`release` Environment.** Settings, Environments, New environment `release`. Add yourself as the required reviewer and limit deployments to the `main` branch and tags matching `v*.*.*`.
+2. **Five Apple secrets in that Environment only**, set from stdin so no value enters shell history:
+
+   ```sh
+   R=nathanvale/agent-credentials
+   base64 -i <developer-id>.p12 | gh secret set APPLE_DEVELOPER_ID_P12_BASE64 --env release -R "$R"
+   gh secret set APPLE_DEVELOPER_ID_P12_PASSWORD --env release -R "$R"
+   base64 -i <AuthKey>.p8 | gh secret set APPLE_NOTARY_KEY_P8_BASE64 --env release -R "$R"
+   gh secret set APPLE_NOTARY_KEY_ID --env release -R "$R"
+   gh secret set APPLE_NOTARY_ISSUER_ID --env release -R "$R"
+   ```
+
+   The `.p12` holds exactly one `Developer ID Application` identity for Team `6428AK7884`; the `.p8` is an App Store Connect API key for `notarytool`.
+3. **`v*` tag ruleset.** Settings, Rules, Rulesets, New tag ruleset targeting `v*`: restrict creation, update and deletion, with yourself as the only bypass.
+
+Rehearse before the first tag. A dry run builds ad-hoc archives with no secrets; `dry_run=false` waits for your approval, then signs, notarizes and runs the live sibling ACL proof without publishing:
+
+```sh
+gh workflow run release.yml --ref main -f dry_run=true
+gh workflow run release.yml --ref main -f dry_run=false
+```
+
+A green `dry_run=false` run is the receipt the ledger's Developer ID row needs.
+
+## 2. Cut a Release with Changesets
+
+`.changeset/config.json` sets `privatePackages.tag: false`, so Changesets never creates the git tag; you push it.
+
+1. On a branch from `origin/main`, consume the pending changesets and bump `package.json`:
+
+   ```sh
+   bunx changeset version
+   bunx changeset add --empty
+   bun run check:pr
+   ```
+
+   The version pull request changes `package.json`, a gated path, but has no changeset left after `changeset version`, so the `--empty` changeset keeps `check:changesets` green.
+2. Open the pull request titled `chore(release): version X.Y.Z` and squash-merge it into `main`.
+3. Tag the squash commit (from `git log -1 --format=%H origin/main` right after the merge) and push the tag:
+
+   ```sh
+   git fetch origin main
+   git tag vX.Y.Z <squash commit>
+   git push origin vX.Y.Z
+   ```
+
+   The workflow refuses a tag that is not on `main` or that differs from `v` plus the `package.json` version.
+4. Approve the `release` deployment. The publish job attests every asset and runs `gh release create`.
+
+## 3. Bootstrap a Fresh Host
+
+Use this on a host with no install yet (`mac-mini`, a new Linux host). The standalone `host-installer.sh` is the first thing you will run, so verify it before it runs:
+
+```sh
+V=vX.Y.Z
+BOOT="$(mktemp -d)"
+gh release download "$V" -R nathanvale/agent-credentials -p host-installer.sh -D "$BOOT"
+gh attestation verify "$BOOT/host-installer.sh" -R nathanvale/agent-credentials \
+  --signer-workflow nathanvale/agent-credentials/.github/workflows/release.yml \
+  --source-ref "refs/tags/$V" --deny-self-hosted-runners
+sh "$BOOT/host-installer.sh" stage --version "$V" --out-dir "$(mktemp -d)"
+```
+
+Without `gh` on the host, verify the file on a trusted machine and compare `shasum -a 256` (or `sha256sum`) against that digest; `SHA256SUMS.txt` lists only the archives.
+
+`stage` attests the archive, `SHA256SUMS.txt` and the installer, checks signatures, replaces the staged installer with the copy inside the verified archive, and prints one line:
+
+```text
+sudo sh <private out-dir>/host-installer.sh install --version vX.Y.Z --sha256 <hex> --from-dir <private out-dir>
+```
+
+Run that line exactly. The out-dir must be a fresh `"$(mktemp -d)"` because root runs the staged script: in a shared or fixed folder another user could replace `host-installer.sh` after `stage` checked it, and `stage` refuses such a folder. `install` needs no network.
+
+On macOS, continue with the [macOS Trust Anchor Setup and Migration Guide](trust-anchor.md) from section 3; on Linux, with the [Linux Credential Broker Setup Guide](credential-broker.md).
+
+Air-gapped hosts pass `--from-dir <folder with the three assets>` plus either `--bundle <file> --custom-trusted-root <file>` or `--skip-attestation --sha256 <hex>` with a digest you got out of band. Add `--offline` to skip the online notarization check.
+
+## 4. Upgrade an Installed Host
+
+The installed installer is **Root-owned**, so it needs no bootstrap check:
+
+```sh
+/usr/local/libexec/agent-credentials/host-installer.sh stage --version vX.Y.Z --out-dir "$(mktemp -d)"
+```
+
+Then run the printed `sudo` line. A failed install restores the previous files and says `Install failed; rolled back.`
+
+## 5. Move a macOS Host from Ad-Hoc to Developer ID
+
+An ad-hoc install binds each Keychain item to one launcher `cdhash`, so the first Developer ID launcher cannot read any existing item until you re-provision it.
+
+1. **Stop callers and drain.** Stop every caller of `/usr/local/bin/credentials`, then repeat until the list is empty (see section 5 of the [macOS Trust Anchor Setup and Migration Guide](trust-anchor.md) for `held` and `unresolved` cases):
+
+   ```sh
+   /usr/local/bin/credentials pending --json
+   ```
+
+2. **List the items.** From your **Credential policy**, note the service and account of every `keychain://` reference and every `macos-keychain` **Token source**. Note the commit of your current build for rollback.
+3. **Install the release** with section 3 or 4. `install` prints `Cutover notice:` because the old launcher shows `Signature=adhoc`.
+4. **Re-provision every item** by piping the secret from its source of record:
+
+   ```sh
+   op read "<secret reference>" | /usr/local/libexec/agent-credentials/credentials-provisioner \
+     --service <service> --account <account>
+   ```
+
+   The provisioner pins the item to `/usr/local/bin/credentials` in your default keychain, refuses a terminal on stdin, and never takes the secret as an argument.
+5. **Verify**, then resume callers by absolute path:
+
+   ```sh
+   /usr/local/bin/credentials check --json
+   /usr/local/libexec/agent-credentials/host-installer.sh check --min-version X.Y.Z
+   ```
+
+   Expect exit `0` and `"causeCode": "SUCCESS_UNCHANGED"`.
+
+**Rollback.** Fix forward first: re-run step 4 for any item `check --json` reports. To return to the ad-hoc build, rebuild the noted commit with `bun run build:release`, reinstall it with sections 1 and 2 of the [macOS Trust Anchor Setup and Migration Guide](trust-anchor.md), and re-provision every item with that build's `credentials-provisioner`, since items pinned to the Developer ID launcher are unreadable to an ad-hoc one.
+
+## 6. Linux Notes
+
+- **CPU.** Bun 1.4 ships one x64 runtime that needs SSE4.2 (Intel Nehalem, AMD Bulldozer or newer) and picks AVX2 code paths at run time; the `-baseline` target names are aliases of that binary, so no separate baseline archive exists. Check with `grep -m1 -o sse4_2 /proc/cpuinfo`. Source: [Bun CPU requirements](https://github.com/oven-sh/bun/blob/bun-v1.4.2/docs/installation.mdx); this repository pins Bun 1.4.5.
+- **Restart the broker after an upgrade.** `install` prints `Restart notice:` for each active unit (`agent-credentials-broker.service` or `credential-broker.service`); run the `sudo systemctl restart` it names.
+
+## 7. Consumer Doctor in `the-world-library`
+
+Do not install `agent-credentials` through `mise`. Add a task to `.config/mise.toml` that checks the **Root-owned** install:
+
+```toml
+[tasks."credentials:doctor"]
+description = "Check the root-owned agent-credentials install"
+run = "/usr/local/libexec/agent-credentials/host-installer.sh check --min-version 0.1.0"
+```
+
+`mise run credentials:doctor` exits `0` with `OK: v<version> under /usr/local`, or names the failed check with a `Repair:` line giving the `stage` and `sudo install` commands.
