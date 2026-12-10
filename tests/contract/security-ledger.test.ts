@@ -1,14 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import {
+  findKeychainRecipeViolations,
+  findUnverifiedInstallerRuns,
+} from "../support/release-archive-policy.ts";
 
 const repoRoot = resolve(import.meta.dir, "..", "..");
 const ledgerPath = join(repoRoot, "docs", "security-ledger.md");
-const nativeLauncherAdrPath = join(
-  repoRoot,
-  "docs",
-  "2026-12-10-native-launcher.md",
-);
 const trustAnchorDocPath = join(repoRoot, "docs", "trust-anchor.md");
 
 const canonicalDispositions = new Set([
@@ -318,16 +317,31 @@ describe("security ledger verification gate", () => {
     expect(findTrustAnchorDocViolations(trustAnchorDoc)).toEqual([]);
   });
 
-  test("docs/2026-12-10-native-launcher.md exists and links cleanly inside repoRoot", () => {
-    expect(existsSync(nativeLauncherAdrPath)).toBe(true);
-    const adr = readFileSync(nativeLauncherAdrPath, "utf8");
-    const checked = validateRelativeMarkdownLinks(
-      adr,
-      nativeLauncherAdrPath,
-      repoRoot,
-    );
+  test.each([
+    "2026-12-10-native-launcher.md",
+    "2026-12-10-release-archive.md",
+    "release-archive.md",
+  ])("docs/%s exists and links cleanly inside repoRoot", (doc) => {
+    const docPath = join(repoRoot, "docs", doc);
+    expect(existsSync(docPath)).toBe(true);
+    const markdown = readFileSync(docPath, "utf8");
+    const checked = validateRelativeMarkdownLinks(markdown, docPath, repoRoot);
     expect(checked.links.length).toBeGreaterThanOrEqual(2);
     expect(checked.errors).toEqual([]);
+  });
+
+  test.each(["trust-anchor.md", "ssh-signing.md", "release-archive.md"])(
+    "docs/%s provisions Keychain items with op read -n into credentials-provisioner and verifies each label",
+    (doc) => {
+      const markdown = readFileSync(join(repoRoot, "docs", doc), "utf8");
+      expect(findKeychainRecipeViolations(markdown)).toEqual([]);
+    },
+  );
+
+  test("docs/release-archive.md bootstrap runs host-installer.sh only after a passed attestation verify", () => {
+    const runbookPath = join(repoRoot, "docs", "release-archive.md");
+    const runbook = readFileSync(runbookPath, "utf8");
+    expect(findUnverifiedInstallerRuns(runbook)).toEqual([]);
   });
 });
 

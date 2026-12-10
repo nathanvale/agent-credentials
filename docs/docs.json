@@ -16,6 +16,7 @@
           "trust-anchor",
           "credential-broker",
           "ssh-signing",
+          "release-archive",
           "security-ledger"
         ]
       },
@@ -24,7 +25,8 @@
         "pages": [
           "2026-12-09-root-trust-anchor",
           "2026-12-09-credential-broker",
-          "2026-12-10-native-launcher"
+          "2026-12-10-native-launcher",
+          "2026-12-10-release-archive"
         ]
       }
     ]

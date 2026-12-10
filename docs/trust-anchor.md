@@ -9,6 +9,7 @@ Replace `<owner>` with your macOS short username (`id -un`). Keep every **Creden
 | Path | Owner | Mode | Role |
 | --- | --- | --- | --- |
 | `/usr/local/libexec/agent-credentials/credentials-bin` | `root:wheel` | `0755` | Compiled **Release build** binary (`autoload* = false`, **Hardened runtime**, zero entitlements) |
+| `/usr/local/libexec/agent-credentials/credentials-provisioner` | `root:wheel` | `0755` | Compiled C **Keychain provisioner** (**Hardened runtime**, zero entitlements; secret on stdin only) |
 | `/usr/local/bin/credentials` | `root:wheel` | `0755` | Compiled C **Native launcher** (`__RESTRICT,__restrict`, **Hardened runtime**, zero entitlements, FD 3 **Keychain pipe**) |
 | `/private/etc/agent-credentials/` | `root:wheel` | `0755` | Ancestor folder in the **Root chain** holding the **Trust anchor** and **Credential policy** |
 | `/private/etc/agent-credentials/policy.json` | `root:wheel` | `0400` + APFS read ACL | Host-owned **Credential policy** (max 256 KiB; outside git) |
@@ -31,11 +32,13 @@ bun run build:release --out-dir "${BUILD_DIR}"
 
 The **Native launcher** replaces the retired macOS `zsh` **Launch shim** (see [ADR 0003](2026-12-10-native-launcher.md)). It links only `libSystem`, scrubs its environment to empty before lazily loading `CoreFoundation` and `Security` via `dlopen`, verifies the **Root chain** of `/usr/local/libexec/agent-credentials/credentials-bin`, launches `credentials-bin` with an empty environment, and serves Keychain lookups over the private FD 3 **Keychain pipe**.
 
-Local builds default to ad-hoc signing (`--sign -`), which changes each binary's `cdhash` on rebuild and requires re-pinning Keychain item ACLs locally. Pass `--sign "<Developer ID Application: ...>"` when signing with an Apple Developer ID (automated in Spec 7 with `xcrun notarytool` notarization so upgrades keep a stable Keychain identity).
+The same build also compiles the **Keychain provisioner** (`native/keychain-provisioner.c`) as `credentials-provisioner`.
+
+Local builds default to ad-hoc signing (`--sign -`), which changes each binary's `cdhash` on rebuild, so every rebuild needs Keychain items re-provisioned (Section 7). Releases cut by `.github/workflows/release.yml` (none published yet) are Developer ID signed and notarized, keep a stable Keychain identity across upgrades, and install with the **Host installer**; see the [Release Runbook](release-archive.md).
 
 ## 2. Install Root-Owned Binary and Native Launcher
 
-Install both files as `0755 root:wheel` under `/usr/local/` and remove the temporary build folder. Every ancestor folder (`/`, `/usr`, `/usr/local`, `/usr/local/bin`, `/usr/local/libexec`, `/usr/local/libexec/agent-credentials`) must be **Root-owned** (`uid 0`) and not group-writable or world-writable (`(mode & 0o022) === 0`).
+Install the three files as `0755 root:wheel` under `/usr/local/` and remove the temporary build folder. Every ancestor folder (`/`, `/usr`, `/usr/local`, `/usr/local/bin`, `/usr/local/libexec`, `/usr/local/libexec/agent-credentials`) must be **Root-owned** (`uid 0`) and not group-writable or world-writable (`(mode & 0o022) === 0`).
 
 > **Note:** `sudo install -d -o root -g wheel -m 0755 /usr/local/bin` changes existing folder ownership. On Intel Macs where Homebrew owns `/usr/local/bin`, inspect `ls -ld /usr/local/bin` first, because the **Root chain** requires **Root-owned** `/usr/local/bin`.
 
@@ -48,6 +51,10 @@ sudo install -d -o root -g wheel -m 0755 \
 sudo install -o root -g wheel -m 0755 \
   "${BUILD_DIR}/credentials-bin" \
   /usr/local/libexec/agent-credentials/credentials-bin
+
+sudo install -o root -g wheel -m 0755 \
+  "${BUILD_DIR}/credentials-provisioner" \
+  /usr/local/libexec/agent-credentials/credentials-provisioner
 
 sudo install -o root -g wheel -m 0755 \
   "${BUILD_DIR}/credentials" \
@@ -172,7 +179,7 @@ Run `check --json` through the installed **Native launcher** as your normal non-
 /usr/local/bin/credentials check --json
 ```
 
-Confirm exit code `0` and `"causeCode": "SUCCESS_UNCHANGED"` with the expected **Secret scope** **Readiness** entries.
+Confirm exit code `0` and `"causeCode": "SUCCESS_UNCHANGED"` with the expected **Secret scope** **Readiness** entries. Scope readiness never probes your Keychain items; prove each item with `check --label` (Section 7).
 
 ### Run the Attended Check 3 Custody Contract
 
@@ -216,12 +223,20 @@ sudo rm -f \
 
 ## 7. Native Keychain Provisioning and Accepted Residual Risks
 
-A dedicated native delete-then-create operator Keychain provisioner is planned for Spec 7 and is not yet shipped. In the meantime, for `macos-keychain` **Token sources** and **Keychain adapter** items, human operators delete any pre-existing item first with `security delete-generic-password -s <service> -a <account>` and recreate it pinned solely to `/usr/local/bin/credentials` via `security add-generic-password -s <service> -a <account> -T /usr/local/bin/credentials ...` (avoiding `-U` update-in-place, which preserves rogue ACL entries). Never grant ACL access to `/usr/local/libexec/agent-credentials/credentials-bin` or `/usr/bin/security`. Both the **Keychain adapter** and the **Service-account adapter** read macOS Keychain items solely over the FD 3 **Keychain pipe**, with zero `/usr/bin/security` secret-read spawns.
+Provision every `macos-keychain` **Token source** and **Keychain adapter** item with the shipped **Keychain provisioner**, piping the secret on stdin from its source of record:
+
+```sh
+op read -n "<secret reference>" | /usr/local/libexec/agent-credentials/credentials-provisioner \
+  --service <service> --account <account>
+/usr/local/bin/credentials check --label <label> --json
+```
+
+Use `op read -n`, because the provisioner stores every byte and a trailing newline would reach the child. Then require `"readiness": "ready"` from `check --label` for every label that uses the item, since only a label check probes the item against its ACL. The provisioner verifies the **Root chain** of `/usr/local/bin/credentials`, builds a replacement item whose ACL trusts only that launcher, then deletes any prior item (including a rogue pre-planted one) and adds the replacement in your default keychain (pass `--keychain <path>` for another). It refuses a terminal on stdin, an empty secret, more than 65,536 bytes, and any secret on the command line. Re-run it after every ad-hoc rebuild, and once when moving to a Developer ID release (see the [Release Runbook](release-archive.md)). Never grant ACL access to `/usr/local/libexec/agent-credentials/credentials-bin` or `/usr/bin/security`. Both the **Keychain adapter** and the **Service-account adapter** read macOS Keychain items solely over the FD 3 **Keychain pipe**, with zero `/usr/bin/security` secret-read spawns.
 
 The `local-macos` **Trust anchor** and **Native launcher** harden policy custody, environment hygiene, and Keychain access against same-UID agents inside the logged-in macOS user session. The following residual risks remain (tracked with owning tests in the [Security Ledger](security-ledger.md) and [ADR 0003](2026-12-10-native-launcher.md)):
 
 - **Owner-writable `stateRoot`:** Touch ID and the macOS login Keychain require the logged-in user session, so `stateRoot` remains writable by `<owner>`.
 - **Same-UID `host-secret-file` reads:** User-owned `host-secret-file` tokens remain reachable by same-UID processes. Prefer `macos-keychain` (read through the **Keychain pipe**) on macOS or the Linux three-UID **Credential broker**.
-- **Same-UID Keychain item deletion and ad-hoc `cdhash` re-pinning:** macOS allows a same-UID process to delete a login Keychain item (mitigated by delete-then-create reprovisioning), and ad-hoc local rebuilds change `cdhash` until Spec 7 Apple Developer ID signing and notarization ship.
+- **Same-UID Keychain item deletion and ad-hoc `cdhash` re-pinning:** macOS allows a same-UID process to delete a login Keychain item (mitigated by re-provisioning), and ad-hoc local rebuilds change `cdhash`, so items need re-provisioning after each rebuild. Developer ID releases avoid the re-pinning but accept that any launcher signed with the production identifier satisfies the ACL ([ADR 0004](2026-12-10-release-archive.md)).
 - **No cryptographic `credentials-bin` binary-identity binding:** Neither the **Trust anchor** nor **Native launcher**'s `verify_target_custody` (`native/native-launcher.c`) cryptographically binds `credentials-bin` by `cdhash` or signature; it verifies root ownership, non-writable permissions, regular file type, and the `O_NOFOLLOW` ancestor chain.
 - **Writable approved programs and Working folders:** User-owned approved programs and **Working folders** remain writable by same-UID processes unless they are **Root-owned** (`validateProgramCustody` accepts `uid 0`). Install approved programs under a **Root-owned** folder where possible.
