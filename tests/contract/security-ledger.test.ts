@@ -224,8 +224,20 @@ function validateSingleLedgerTable(
       `table ${String(tableIndex + 1)} has fewer than 3 rows (${String(dataRows.length)})`,
     );
   }
-  for (const row of dataRows) {
+  for (let rowIndex = 0; rowIndex < dataRows.length; rowIndex += 1) {
+    const row = dataRows[rowIndex];
+    if (row === undefined) continue;
     const cells = splitTableCells(row);
+    if (cells.length !== headerCells.length) {
+      errors.push(
+        `table ${String(tableIndex + 1)} row ${String(rowIndex + 1)} column count mismatch: expected ${String(headerCells.length)}, got ${String(cells.length)}`,
+      );
+    }
+    if (!cells.every((cell) => cell.length > 0)) {
+      errors.push(
+        `table ${String(tableIndex + 1)} row ${String(rowIndex + 1)} has empty cell`,
+      );
+    }
     const value = (cells[dispositionIndex] ?? "").replaceAll("`", "").trim();
     dispositions.push(value);
     if (!canonicalDispositions.has(value)) {
@@ -394,6 +406,30 @@ describe("security ledger validator planted-fault self-tests", () => {
     const narrowSeparatorResult = validateLedgerTables(narrowSeparatorTable);
     expect(narrowSeparatorResult.errors).toContain(
       "table 1 missing valid separator row",
+    );
+  });
+
+  test("rejects rows with empty cells or mismatched column counts", () => {
+    const emptyCellsTable = [
+      "| Defense | Anchor | Disposition | Owning test | Negative control |",
+      "| --- | --- | --- | --- | --- |",
+      "| defense | `dfcd34d` | `fixed-and-gated` | | |",
+      "| B | `dfcd34d` | `fixed-and-gated` | `t` | `nc` |",
+      "| C | `dfcd34d` | `fixed-and-gated` | `t` | `nc` |",
+    ].join("\n");
+    const emptyCellsResult = validateLedgerTables(emptyCellsTable);
+    expect(emptyCellsResult.errors).toContain("table 1 row 1 has empty cell");
+
+    const shortRowTable = [
+      "| Defense | Anchor | Disposition | Owning test | Negative control |",
+      "| --- | --- | --- | --- | --- |",
+      "| defense | `dfcd34d` | `fixed-and-gated` |",
+      "| B | `dfcd34d` | `fixed-and-gated` | `t` | `nc` |",
+      "| C | `dfcd34d` | `fixed-and-gated` | `t` | `nc` |",
+    ].join("\n");
+    const shortRowResult = validateLedgerTables(shortRowTable);
+    expect(shortRowResult.errors).toContain(
+      "table 1 row 1 column count mismatch: expected 5, got 3",
     );
   });
 

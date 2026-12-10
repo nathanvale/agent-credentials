@@ -137,7 +137,7 @@ Follow this order so no held **Pending case** is orphaned during cutover:
 
 1. **Stop callers and drain pending cases first** using the existing binary:
 
-   - Stop automated callers, scripts, and hooks invoking `~/.local/bin/credentials` before draining, and keep them stopped through cutover until step 3 removes `~/.local/bin/credentials`, so no new run starts after `pending --json` returns empty.
+   - Stop automated callers, scripts, and hooks invoking `~/.local/bin/credentials` before draining, and keep them stopped through cutover until step 3 removes `~/.local/bin/credentials` and step 4 completes Keychain reprovisioning and verification, so no new run starts after `pending --json` returns empty.
    - Run `pending --json`, which is read-only and lists both `held` (in-flight) and `unresolved` **Pending case** records:
 
      ```sh
@@ -154,7 +154,13 @@ Follow this order so no held **Pending case** is orphaned during cutover:
    rm -f "$HOME/.local/bin/credentials"
    ```
 
-4. **Invoke `/usr/local/bin/credentials` by absolute path** from every caller, script, and hook instead of relying on `PATH` resolution.
+4. **Reprovision macOS Keychain items and verify readiness before resuming callers**: For each existing `macos-keychain` **Token source** or **Keychain adapter** item, reprovision it via delete-then-create pinned solely to `/usr/local/bin/credentials` (see Section 7), and verify each label before callers resume:
+
+   ```sh
+   /usr/local/bin/credentials check --label <label> --json
+   ```
+
+5. **Resume callers by invoking `/usr/local/bin/credentials` by absolute path** from every caller, script, and hook instead of relying on `PATH` resolution.
 
 ## 6. Verify Live
 
