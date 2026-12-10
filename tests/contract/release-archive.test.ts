@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   mkdirSync,
@@ -88,6 +89,10 @@ describe("deterministic release archive builder and checksum verification", () =
 
       const bytesOne = readFileSync(first.archivePath);
       const bytesTwo = readFileSync(second.archivePath);
+      const independentDigest = createHash("sha256")
+        .update(bytesOne)
+        .digest("hex");
+      expect(first.sha256).toBe(independentDigest);
       expect(bytesOne.equals(bytesTwo)).toBe(true);
       expect(bytesOne[0]).toBe(0x1f);
       expect(bytesOne[1]).toBe(0x8b);
@@ -319,5 +324,43 @@ describe("deterministic release archive builder and checksum verification", () =
     });
     expect(badCli.exitCode).toBe(2);
     expect(badCli.stderr.toString()).toContain("Repair:");
+
+    const root = testFolder("ac-70-archive-cli-");
+    try {
+      const inputDir = join(root, "in");
+      const outDir = join(root, "out");
+      mkdirSync(inputDir, { recursive: true });
+      const pkgPath = writeFixturePackageJson(root, "3.1.0");
+      writeFileSync(join(inputDir, "credentials-bin"), "bin");
+      writeFileSync(join(inputDir, "credentials-broker"), "broker");
+
+      const goodCli = Bun.spawnSync(
+        [
+          "bun",
+          "scripts/release-archive.ts",
+          "--version",
+          "v3.1.0",
+          "--platform",
+          "linux-arm64",
+          "--input-dir",
+          inputDir,
+          "--out-dir",
+          outDir,
+          "--package-json",
+          pkgPath,
+        ],
+        {
+          cwd: repoRoot,
+          env: { ...process.env },
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 15_000,
+        },
+      );
+      expect(goodCli.exitCode).toBe(0);
+      expect(goodCli.stderr.toString()).toBe("");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -346,9 +346,9 @@ export function runReleaseArchive(
   const checksumsPath = join(options.outDir, "SHA256SUMS.txt");
 
   try {
-    mkdirSync(options.outDir, { recursive: true });
     const archiveBytes = createDeterministicTarGz(loaded.entries);
     const sha256 = createHash("sha256").update(archiveBytes).digest("hex");
+    mkdirSync(options.outDir, { recursive: true });
     writeFileSync(archivePath, archiveBytes);
     writeFileSync(checksumsPath, `${sha256}  ${archiveFilename}\n`, "utf8");
     return {
@@ -400,13 +400,15 @@ export function verifyReleaseArchiveChecksum(
   const lines = checksumsText
     .split(/\r?\n/)
     .filter((line) => line.trim() !== "");
-  const matchedLine = lines.find((line) => {
+  let expectedSha256: string | undefined;
+  for (const line of lines) {
     const match = sha256LinePattern.exec(line);
-    return match !== null && match[2] === expectedFilename;
-  });
-  const match =
-    matchedLine === undefined ? null : sha256LinePattern.exec(matchedLine);
-  if (match === null || match[1] === undefined) {
+    if (match !== null && match[2] === expectedFilename) {
+      expectedSha256 = match[1];
+      break;
+    }
+  }
+  if (expectedSha256 === undefined) {
     return {
       ok: false,
       code: "invalid-checksums",
@@ -414,11 +416,11 @@ export function verifyReleaseArchiveChecksum(
     };
   }
   const actualSha256 = createHash("sha256").update(archiveBytes).digest("hex");
-  if (actualSha256 !== match[1]) {
+  if (actualSha256 !== expectedSha256) {
     return {
       ok: false,
       code: "checksum-mismatch",
-      message: `SHA-256 mismatch for ${expectedFilename}: expected ${match[1]}, got ${actualSha256}. Repair: re-download or rebuild the release archive.`,
+      message: `SHA-256 mismatch for ${expectedFilename}: expected ${expectedSha256}, got ${actualSha256}. Repair: re-download or rebuild the release archive.`,
     };
   }
   return { ok: true, sha256: actualSha256 };
