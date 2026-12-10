@@ -76,7 +76,7 @@ Because `install` re-hashes its own private copy against the digest on its comma
 ## Consequences
 
 - Developer ID releases keep Keychain items readable across upgrades, because the ACL holds the launcher's designated requirement rather than a `cdhash`.
-- **Accepted residual, launcher downgrade:** any launcher signed with identifier `com.nathanvale.agent-credentials` by Team `6428AK7884`, from any release and at any path, satisfies the item ACL. The launcher still launches only the **Root-owned** `credentials-bin`, but revoking a flawed launcher release needs a new identifier or re-provisioning every item.
+- **Accepted residual, launcher downgrade:** any launcher signed with identifier `com.nathanvale.agent-credentials` by Team `6428AK7884`, from any release and at any path, satisfies the item ACL. The launcher still launches only the **Root-owned** `credentials-bin`, but revoking a flawed launcher release needs a new identifier and re-provisioning every item.
 - **Accepted residual, add after delete:** if `SecItemAdd` fails after the prior item is deleted, that item is lost. Every failure a test can reach happens before the delete; rerun the provisioner from the secret's source of record.
 - Linux archives carry the `#!/usr/bin/dash` **Launch shim** and the **Credential broker** binary and have no code signature; attestation and the archive digest are their integrity proof.
 - GitHub settings this design needs (the `release` Environment, its five Apple secrets, and the `v*` tag ruleset) live outside `repository-settings.json`. The [Release Runbook](release-archive.md) sets them up and covers bootstrap, upgrades and the Developer ID cutover.
