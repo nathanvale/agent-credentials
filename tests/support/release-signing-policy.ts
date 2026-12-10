@@ -285,6 +285,7 @@ function checkPublishJob(
     (asString(step.run) ?? "").includes("gh release create"),
   );
   const releaseRun = asString(releaseStep?.run) ?? "";
+  const persists = asRecord(checkoutStep?.with)?.["persist-credentials"];
   return failedChecks([
     [
       "publish-permissions",
@@ -311,10 +312,7 @@ function checkPublishJob(
         subjectPath.includes("host-installer.sh") &&
         releaseRun.includes("host-installer.sh"),
     ],
-    [
-      "publish-checkout-credentials",
-      asRecord(checkoutStep?.with)?.["persist-credentials"] === false,
-    ],
+    ["publish-checkout-credentials", persists === false],
   ]);
 }
 
