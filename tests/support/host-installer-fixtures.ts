@@ -138,17 +138,24 @@ export function sha256Hex(bytes: Buffer): string {
 
 function buildStubCredentialsLauncher(
   version: string,
-  options?: { readonly leakBunHelp?: boolean | undefined },
+  options?: {
+    readonly leakBunHelp?: boolean | undefined;
+    readonly adhocStub?: boolean | undefined;
+    readonly versionPrefix?: string | undefined;
+  },
 ): Buffer {
   const helpBody =
     options?.leakBunHelp === true
       ? 'if [ "${BUN_BE_BUN:-}" = "1" ]; then printf "%s\\n" "Bun is a fast JavaScript runtime"; exit 0; fi'
       : 'printf "%s\\n" "credentials CLI: exec ssh check pending"';
+  const adhocLine = options?.adhocStub === true ? ": AC_STUB_ADHOC" : ":";
+  const prefix = options?.versionPrefix ?? "credentials";
   const script = [
     "#!/bin/sh",
     "set -eu",
+    adhocLine,
     'if [ "${1:-}" = "--version" ]; then',
-    `  printf "credentials %s (kernel contract 3.0.0)\\n" "${version}"`,
+    `  printf "${prefix} %s (kernel contract 3.0.0)\\n" "${version}"`,
     "  exit 0",
     "fi",
     'if [ "${1:-}" = "--help" ]; then',
@@ -166,6 +173,8 @@ export function createFixtureReleaseDir(
   options?: {
     readonly reportedVersion?: string;
     readonly leakBunHelp?: boolean;
+    readonly adhocStub?: boolean;
+    readonly versionPrefix?: string;
     readonly binContent?: Buffer;
     readonly installerContent?: Buffer;
   },
@@ -181,7 +190,11 @@ export function createFixtureReleaseDir(
   const checksumsPath = join(dir, "SHA256SUMS.txt");
   const launcher = buildStubCredentialsLauncher(
     options?.reportedVersion ?? version,
-    { leakBunHelp: options?.leakBunHelp },
+    {
+      leakBunHelp: options?.leakBunHelp,
+      adhocStub: options?.adhocStub,
+      versionPrefix: options?.versionPrefix,
+    },
   );
   const binContent =
     options?.binContent ??
@@ -214,20 +227,112 @@ export function writeStubGh(
   binDir: string,
   logPath: string,
   exitCode = 0,
+  downloadFromDir?: string,
 ): void {
   mkdirSync(binDir, { recursive: true });
   const ghPath = join(binDir, "gh");
+  const copyBlock =
+    downloadFromDir !== undefined
+      ? [
+          'if [ "${1:-}" = "release" ] && [ "${2:-}" = "download" ]; then',
+          '  out=""',
+          '  while [ "$#" -gt 0 ]; do',
+          '    if [ "$1" = "--dir" ]; then out="$2"; shift 2; continue; fi',
+          "    shift",
+          "  done",
+          `  if [ -n "$out" ]; then cp "${downloadFromDir}/"* "$out/"; fi`,
+          "fi",
+        ]
+      : [];
   const script = [
     "#!/bin/sh",
     `printf '%s\\n' "$*" >> "${logPath}"`,
+    ...copyBlock,
     `exit ${String(exitCode)}`,
   ].join("\n");
   writeFileSync(ghPath, `${script}\n`, "utf8");
   chmodSync(ghPath, 0o755);
 }
 
+function writeStubCodesign(binDir: string): void {
+  mkdirSync(binDir, { recursive: true });
+  const csPath = join(binDir, "codesign");
+  const script = [
+    "#!/bin/sh",
+    "set -eu",
+    'target=""',
+    'for arg in "$@"; do target="$arg"; done',
+    'case " $* " in',
+    '  *" --test-requirement "*)',
+    '    if [ "${AC_STUB_CODESIGN_TEAM_FAIL:-0}" = "1" ]; then exit 3; fi',
+    "    exit 0",
+    "    ;;",
+    '  *" --verify "*)',
+    '    if [ "${AC_STUB_CODESIGN_VERIFY_FAIL:-0}" = "1" ]; then exit 1; fi',
+    "    exit 0",
+    "    ;;",
+    '  *" --entitlements "*)',
+    '    if [ "${AC_STUB_CODESIGN_ENTITLEMENTS:-0}" = "1" ]; then',
+    "      printf '<?xml version=\"1.0\"?><plist><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>\\n'",
+    "    fi",
+    "    exit 0",
+    "    ;;",
+    '  *" -dv "*)',
+    '    base="$(basename "$target")"',
+    '    cid="com.nathanvale.agent-credentials"',
+    '    if [ "$base" = "credentials-bin" ]; then cid="com.nathanvale.agent-credentials.bin"; fi',
+    '    printf "Executable=%s\\nIdentifier=%s\\nCodeDirectory v=20500 size=123 flags=0x10000(runtime) hashes=1+2\\n" "$target" "$cid" >&2',
+    '    if grep -Fq "AC_STUB_ADHOC" "$target" 2>/dev/null; then',
+    '      printf "Signature=adhoc\\n" >&2',
+    "    else",
+    '      printf "Authority=Developer ID Application: Nathan Vale (6428AK7884)\\n" >&2',
+    "    fi",
+    "    exit 0",
+    "    ;;",
+    "esac",
+    "exit 0",
+  ].join("\n");
+  writeFileSync(csPath, `${script}\n`, "utf8");
+  chmodSync(csPath, 0o755);
+}
+
+export function writeStubUnameDarwin(binDir: string): void {
+  mkdirSync(binDir, { recursive: true });
+  const unamePath = join(binDir, "uname");
+  const script = ["#!/bin/sh", 'printf "Darwin\\n"', "exit 0"].join("\n");
+  writeFileSync(unamePath, `${script}\n`, "utf8");
+  chmodSync(unamePath, 0o755);
+}
+
+export function writeStubId(binDir: string, uid: string): void {
+  mkdirSync(binDir, { recursive: true });
+  const idPath = join(binDir, "id");
+  const script = ["#!/bin/sh", `printf "%s\\n" "${uid}"`, "exit 0"].join("\n");
+  writeFileSync(idPath, `${script}\n`, "utf8");
+  chmodSync(idPath, 0o755);
+}
+
+export function stubCodesignEnv(
+  binDir: string,
+  extra?: Readonly<Record<string, string | undefined>>,
+): Readonly<Record<string, string | undefined>> {
+  writeStubCodesign(binDir);
+  return {
+    PATH: `${binDir}:${process.env.PATH ?? ""}`,
+    ...extra,
+  };
+}
+
 export function currentUidString(): string {
   return String(process.getuid?.() ?? 0);
+}
+
+export function testStageArgs(
+  version: string,
+  outDir: string,
+  extra: readonly string[] = [],
+): string[] {
+  return ["stage", "--version", version, "--out-dir", outDir, ...extra];
 }
 
 export function testInstallArgs(

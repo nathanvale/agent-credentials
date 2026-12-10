@@ -157,9 +157,7 @@ function validateToolsTable(
 ): { readonly ok: true; readonly rawBun: unknown } | ValidatedLayout {
   if (!isRecord(tools))
     return d21Problem("mise.toml must declare [tools] with bun.");
-  const unexpectedTool = Object.keys(tools).find(
-    (tool) => tool !== "bun" && tool !== "shellcheck",
-  );
+  const unexpectedTool = Object.keys(tools).find((tool) => tool !== "bun");
   if (unexpectedTool !== undefined)
     return d21Problem(
       `mise.toml declares unexpected tool "${unexpectedTool}" under [tools].`,
