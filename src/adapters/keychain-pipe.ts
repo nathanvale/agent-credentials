@@ -64,6 +64,7 @@ type KeychainPipeSeam = {
 };
 
 export type KeychainPipe = {
+  readonly adopt: () => Promise<boolean>;
   readonly readSecret: (
     input: KeychainPipeReadRequest,
   ) => Promise<KeychainPipeSecretRead>;
@@ -401,12 +402,24 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
   };
 
   return {
+    adopt: (): Promise<boolean> =>
+      serialize(async (): Promise<boolean> => {
+        const adopted = await ensureAdopted(greetingTimeoutMilliseconds);
+        return adopted.ok;
+      }),
+
     readSecret: (
       input: KeychainPipeReadRequest,
     ): Promise<KeychainPipeSecretRead> =>
       serialize(async (): Promise<KeychainPipeSecretRead> => {
+        if (!Number.isSafeInteger(input.maxBytes) || input.maxBytes < 0) {
+          return {
+            kind: "unavailable",
+            reason: "keychain-pipe-invalid-request",
+          };
+        }
         const effectiveMaxBytes = Math.min(
-          Math.max(0, input.maxBytes),
+          input.maxBytes,
           keychainPipeOutputLimit,
         );
         const response = await exchangeFrame({

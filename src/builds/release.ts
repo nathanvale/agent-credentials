@@ -45,6 +45,11 @@ import {
   type TrustAnchorBuildResult,
 } from "./launch-shim.ts";
 
+type ReleaseAdapterSettings = {
+  readonly keychainPipe?: KeychainPipe;
+  readonly readKeychainSecret?: ReadKeychainSecret;
+};
+
 type ReleaseBuildSettings = {
   readonly trustAnchorPath?: AbsolutePath;
   readonly socketSeam?: BrokerSocketSeam;
@@ -76,22 +81,24 @@ function buildPipeSecretReader(pipe: KeychainPipe): ReadKeychainSecret {
 export function buildReleaseAdapters(
   opPath: AbsolutePath,
   host: HostSeam,
-  keychainPipe?: KeychainPipe,
+  options?: ReleaseAdapterSettings,
 ): ReadonlyMap<CredentialAdapterName, CredentialAdapter> {
   const securityPath = requireAbsolutePath(
     join("/", "usr", "bin", "security"),
     "securityPath",
   );
   const opVerifier = buildCodesignVerifier();
+  const readKeychainSecret =
+    options?.keychainPipe === undefined
+      ? options?.readKeychainSecret
+      : buildPipeSecretReader(options.keychainPipe);
   const serviceAccount = buildServiceAccountAdapter({
     opPath,
     opVerifier,
     userHome: host.userHome,
     host,
     platform: host.platform,
-    ...(keychainPipe === undefined
-      ? {}
-      : { readKeychainSecret: buildPipeSecretReader(keychainPipe) }),
+    ...(readKeychainSecret === undefined ? {} : { readKeychainSecret }),
   });
   const desktopApp = buildDesktopAppAdapter({
     opPath,
@@ -102,7 +109,9 @@ export function buildReleaseAdapters(
     securityPath,
     userHome: host.userHome,
     platform: host.platform,
-    ...(keychainPipe === undefined ? {} : { keychainPipe }),
+    ...(options?.keychainPipe === undefined
+      ? {}
+      : { keychainPipe: options.keychainPipe }),
   });
   return new Map<CredentialAdapterName, CredentialAdapter>([
     [serviceAccount.name, serviceAccount],
@@ -115,13 +124,13 @@ function buildLocalMacosCli(
   anchor: Extract<TrustAnchor, { readonly kind: "local-macos" }>,
   host: HostSeam,
   adapters?: AdapterRegistry,
-  keychainPipe?: KeychainPipe,
+  adapterSettings?: ReleaseAdapterSettings,
 ) {
   return credentialsCli({
     policyPath: anchor.policyPath,
     stateRoot: anchor.stateRoot,
     adapters:
-      adapters ?? buildReleaseAdapters(anchor.opPath, host, keychainPipe),
+      adapters ?? buildReleaseAdapters(anchor.opPath, host, adapterSettings),
     host,
     policyMode: "root-chain",
     ...(anchor.policySha256 === undefined
@@ -133,6 +142,7 @@ function buildLocalMacosCli(
 export function buildTrustAnchorReleaseCli(
   trustAnchorPath: AbsolutePath,
   host: HostSeam = buildHostSeam(),
+  options?: ReleaseAdapterSettings,
 ): TrustAnchorBuildResult {
   const anchorRead = readTrustAnchor(trustAnchorPath, host);
   if (!anchorRead.ok) {
@@ -154,7 +164,7 @@ export function buildTrustAnchorReleaseCli(
   }
   return {
     ok: true,
-    cli: buildLocalMacosCli(anchor, host),
+    cli: buildLocalMacosCli(anchor, host, undefined, options),
   };
 }
 
@@ -300,7 +310,9 @@ export async function runReleaseCli(
         anchor,
         host,
         options?.adapters,
-        options?.keychainPipe,
+        options?.keychainPipe === undefined
+          ? undefined
+          : { keychainPipe: options.keychainPipe },
       );
       return await runContractWithCapture(
         cli.contract,
@@ -320,8 +332,12 @@ export async function runReleaseCli(
 
 if (import.meta.main) {
   await runBuildProcess(async (argv) => {
+    const pipe = sharedKeychainPipe();
+    if (!checkCliCommand(argv)) {
+      await pipe.adopt();
+    }
     await runReleaseCli(argv, buildHostSeam(), {
-      keychainPipe: sharedKeychainPipe(),
+      keychainPipe: pipe,
     });
   });
   process.exit(typeof process.exitCode === "number" ? process.exitCode : 0);

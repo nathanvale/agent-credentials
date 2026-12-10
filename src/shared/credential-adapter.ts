@@ -110,6 +110,7 @@ type CredentialAdapterBase = {
     scopeSettings: SecretScopeSettings,
     programs: ProgramsCapability,
   ) => Promise<SecretRead>;
+  readonly clearTokenCache?: () => void;
 };
 
 export type CredentialAdapter =

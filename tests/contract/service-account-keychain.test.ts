@@ -18,9 +18,11 @@ import {
   writePolicyFile,
 } from "../support/credentials-fixtures.ts";
 import {
+  buildFixtureHost,
   buildKeychainPipeFixtureSeam,
   buildKeychainPipeTestFixtures,
   buildNoSecurityPrograms,
+  buildOkOpResult,
   encodePipeResponse,
 } from "../support/keychain-pipe-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
@@ -180,15 +182,40 @@ describe("Keychain pipe FD 3 client and adapter contracts", () => {
     }
   });
 
+  test("readSecret rejects NaN, negative, fractional, and infinite maxBytes without reading the pipe", async () => {
+    const oversizedSecret = Buffer.from("s".repeat(128), "utf8");
+    const mock = buildKeychainPipeFixtureSeam({
+      onRequest: () => encodePipeResponse(0x00, oversizedSecret),
+    });
+    const pipe = buildKeychainPipe(mock.seam);
+
+    for (const invalidMaxBytes of [
+      Number.NaN,
+      -1,
+      1.5,
+      Number.POSITIVE_INFINITY,
+    ]) {
+      expect(
+        await pipe.readSecret({
+          service: "svc",
+          account: "acct",
+          timeoutMilliseconds: 2_000,
+          maxBytes: invalidMaxBytes,
+        }),
+      ).toEqual({
+        kind: "unavailable",
+        reason: "keychain-pipe-invalid-request",
+      });
+    }
+    expect(mock.recordedRequests).toHaveLength(0);
+    expect(pipe.isAdopted()).toBe(false);
+  });
+
   test("service-account macos-keychain never spawns /usr/bin/security and fails closed on non-darwin", async () => {
     const fx = buildKeychainPipeTestFixtures();
-    const strict = buildNoSecurityPrograms(() => ({
-      stdout: "op-secret\n",
-      stderr: "",
-      exitCode: 0,
-      terminationConfirmed: true,
-      outputTruncated: false,
-    }));
+    const strict = buildNoSecurityPrograms(() =>
+      buildOkOpResult("op-secret\n"),
+    );
     const tokenScope = {
       scope: fx.scope,
       adapter: "service-account" as const,
@@ -203,10 +230,7 @@ describe("Keychain pipe FD 3 client and adapter contracts", () => {
       opPath: fx.opPath,
       opVerifier: () => Promise.resolve({ ok: true }),
       userHome: fx.userHome,
-      host: {
-        uid: 501,
-        ownerUidForPath: (_path: string, statUid: number): number => statUid,
-      },
+      host: buildFixtureHost("darwin", fx.userHome),
       platform: "darwin",
       readKeychainSecret: () => Promise.resolve("ops_token_value\n"),
     });
@@ -227,10 +251,7 @@ describe("Keychain pipe FD 3 client and adapter contracts", () => {
       opPath: fx.opPath,
       opVerifier: () => Promise.resolve({ ok: true }),
       userHome: fx.userHome,
-      host: {
-        uid: 501,
-        ownerUidForPath: (_path: string, statUid: number): number => statUid,
-      },
+      host: buildFixtureHost("linux", fx.userHome),
       platform: "linux",
       readKeychainSecret: () => {
         linuxReaderCalled = true;
@@ -250,21 +271,14 @@ describe("Keychain pipe FD 3 client and adapter contracts", () => {
   test("service-account macos-keychain enforces exact 16,384-byte UTF-8 boundary including multibyte characters", async () => {
     const fx = buildKeychainPipeTestFixtures();
     const runWithToken = async (tokenValue: string) => {
-      const strict = buildNoSecurityPrograms(() => ({
-        stdout: "secret-ok\n",
-        stderr: "",
-        exitCode: 0,
-        terminationConfirmed: true,
-        outputTruncated: false,
-      }));
+      const strict = buildNoSecurityPrograms(() =>
+        buildOkOpResult("secret-ok\n"),
+      );
       const adapter = buildServiceAccountAdapter({
         opPath: fx.opPath,
         opVerifier: () => Promise.resolve({ ok: true }),
         userHome: fx.userHome,
-        host: {
-          uid: 501,
-          ownerUidForPath: (_path: string, statUid: number): number => statUid,
-        },
+        host: buildFixtureHost("darwin", fx.userHome),
         platform: "darwin",
         readKeychainSecret: () => Promise.resolve(tokenValue),
       });

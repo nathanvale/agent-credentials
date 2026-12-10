@@ -29,7 +29,6 @@ import {
 } from "./one-password-cli.ts";
 
 const tokenOutputLimitBytes = 16_384;
-const maxCachedKeychainTokens = 64;
 
 function opEnvironment(
   userHome: AbsolutePath,
@@ -126,7 +125,7 @@ async function readKeychainToken(input: {
       resolved = trimmed;
     }
   }
-  if (resolved !== undefined && input.cache.size < maxCachedKeychainTokens) {
+  if (resolved !== undefined) {
     input.cache.set(cacheKey, resolved);
   }
   return resolved;
@@ -305,6 +304,9 @@ export function buildServiceAccountAdapter(settings: {
         programs,
       );
       return readOpSecret(ran);
+    },
+    clearTokenCache: (): void => {
+      keychainTokenCache.clear();
     },
   };
 }

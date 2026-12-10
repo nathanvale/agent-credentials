@@ -3,8 +3,12 @@ import type {
   ProgramRequest,
   ProgramResult,
   ProgramsCapability,
+  RunAddon,
 } from "agent-cli-kernel";
+import { programsAddon } from "agent-cli-kernel/addons/programs";
+import { buildHostSeam, type HostSeam } from "../../src/shared/host-seam.ts";
 import {
+  type AbsolutePath,
   readAbsolutePath,
   readKeychainSecretReference,
   readKeychainService,
@@ -190,4 +194,65 @@ export function buildNoSecurityPrograms(
     },
   };
   return { requests, capability };
+}
+
+export function buildFixtureHost(
+  platform: NodeJS.Platform,
+  userHome: AbsolutePath,
+): HostSeam {
+  return {
+    ...buildHostSeam(),
+    platform,
+    userHome,
+    uid: 501,
+    ownerUidForPath: (_path: string, statUid: number): number => statUid,
+  };
+}
+
+export function buildOkOpResult(stdout: string): ProgramResult {
+  return {
+    stdout,
+    stderr: "",
+    exitCode: 0,
+    terminationConfirmed: true,
+    outputTruncated: false,
+  };
+}
+
+export function buildObservedProgramsAddon(
+  events: string[],
+): RunAddon<ProgramsCapability> {
+  const basePrograms = programsAddon();
+  return {
+    attach(run) {
+      const attached = basePrograms.attach(run);
+      return {
+        ...attached,
+        capability: {
+          ...attached.capability,
+          domain: (recorded) => {
+            const domain = attached.capability.domain(recorded);
+            return {
+              ...domain,
+              start: (request) => {
+                events.push(`start:${String(request.executable)}`);
+                return domain.start({
+                  executable: request.executable,
+                  args: request.args,
+                  workingFolder: request.workingFolder,
+                  environment: request.environment,
+                  ...(request.input === undefined
+                    ? {}
+                    : { input: request.input }),
+                  timeoutMilliseconds: request.timeoutMilliseconds,
+                  outputLimitBytes: request.outputLimitBytes,
+                  shutdownMilliseconds: request.shutdownMilliseconds,
+                });
+              },
+            };
+          },
+        },
+      };
+    },
+  };
 }

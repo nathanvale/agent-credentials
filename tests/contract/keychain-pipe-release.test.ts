@@ -7,21 +7,28 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { runInProcess } from "agent-cli-kernel";
 import {
-  type ProgramsCapability,
-  type RunAddon,
-  runInProcess,
-} from "agent-cli-kernel";
-import { programsAddon } from "agent-cli-kernel/addons/programs";
-import { buildKeychainPipe } from "../../src/adapters/keychain-pipe.ts";
+  buildKeychainPipe,
+  closeKeychainPipe,
+} from "../../src/adapters/keychain-pipe.ts";
 import { buildServiceAccountAdapter } from "../../src/adapters/service-account-adapter.ts";
 import { buildReleaseAdapters } from "../../src/builds/release.ts";
+import { testBuild } from "../../src/builds/test.ts";
 import { recordKeychainPipeClose } from "../../src/shared/credential-adapter.ts";
-import { buildHostSeam } from "../../src/shared/host-seam.ts";
 import {
+  makeFixtureId,
+  rootChainHostForPolicy,
+  writeOpDouble,
+  writePolicyFile,
+} from "../support/credentials-fixtures.ts";
+import {
+  buildFixtureHost,
   buildKeychainPipeFixtureSeam,
   buildKeychainPipeTestFixtures,
   buildNoSecurityPrograms,
+  buildObservedProgramsAddon,
+  buildOkOpResult,
   encodePipeResponse,
 } from "../support/keychain-pipe-fixtures.ts";
 import {
@@ -47,21 +54,13 @@ describe("Release Keychain pipe wiring and child FD 3 close contracts", () => {
       },
     });
     const pipe = buildKeychainPipe(mock.seam);
-    const host = {
-      ...buildHostSeam(),
-      platform: "darwin" as const,
-      userHome: fx.userHome,
-      uid: 501,
-      ownerUidForPath: (_path: string, statUid: number): number => statUid,
-    };
-    const adapters = buildReleaseAdapters(fx.opPath, host, pipe);
-    const strict = buildNoSecurityPrograms(() => ({
-      stdout: "op-secret-via-pipe-token\n",
-      stderr: "",
-      exitCode: 0,
-      terminationConfirmed: true,
-      outputTruncated: false,
-    }));
+    const host = buildFixtureHost("darwin", fx.userHome);
+    const adapters = buildReleaseAdapters(fx.opPath, host, {
+      keychainPipe: pipe,
+    });
+    const strict = buildNoSecurityPrograms(() =>
+      buildOkOpResult("op-secret-via-pipe-token\n"),
+    );
 
     const serviceAccount = adapters.get("service-account");
     const keychain = adapters.get("keychain");
@@ -121,22 +120,15 @@ describe("Release Keychain pipe wiring and child FD 3 close contracts", () => {
 
   test("service-account macos-keychain retries after failed null read without poisoning cache", async () => {
     const fx = buildKeychainPipeTestFixtures();
-    const strict = buildNoSecurityPrograms(() => ({
-      stdout: "op-secret-retried\n",
-      stderr: "",
-      exitCode: 0,
-      terminationConfirmed: true,
-      outputTruncated: false,
-    }));
+    const strict = buildNoSecurityPrograms(() =>
+      buildOkOpResult("op-secret-retried\n"),
+    );
     let attempts = 0;
     const adapter = buildServiceAccountAdapter({
       opPath: fx.opPath,
       opVerifier: () => Promise.resolve({ ok: true }),
       userHome: fx.userHome,
-      host: {
-        uid: 501,
-        ownerUidForPath: (_path: string, statUid: number): number => statUid,
-      },
+      host: buildFixtureHost("darwin", fx.userHome),
       platform: "darwin",
       readKeychainSecret: () => {
         attempts += 1;
@@ -206,39 +198,7 @@ describe("Release Keychain pipe wiring and child FD 3 close contracts", () => {
     chmodSync(sshProgram, 0o755);
 
     const events: string[] = [];
-    const basePrograms = programsAddon();
-    const observedPrograms: RunAddon<ProgramsCapability> = {
-      attach(run) {
-        const attached = basePrograms.attach(run);
-        return {
-          ...attached,
-          capability: {
-            ...attached.capability,
-            domain: (recorded) => {
-              const domain = attached.capability.domain(recorded);
-              return {
-                ...domain,
-                start: (request) => {
-                  events.push(`start:${String(request.executable)}`);
-                  return domain.start({
-                    executable: request.executable,
-                    args: request.args,
-                    workingFolder: request.workingFolder,
-                    environment: request.environment,
-                    ...(request.input === undefined
-                      ? {}
-                      : { input: request.input }),
-                    timeoutMilliseconds: request.timeoutMilliseconds,
-                    outputLimitBytes: request.outputLimitBytes,
-                    shutdownMilliseconds: request.shutdownMilliseconds,
-                  });
-                },
-              };
-            },
-          },
-        };
-      },
-    };
+    const observedPrograms = buildObservedProgramsAddon(events);
 
     const hostPair = generateEd25519Pair();
     const clientPair = generateEd25519Pair();
@@ -344,4 +304,185 @@ console.log(JSON.stringify(result));
       });
     },
   );
+
+  test("adopt transitions a greeted FD 3 to adopted so closeKeychainPipe closes it with zero secret reads or probes", async () => {
+    const mock = buildKeychainPipeFixtureSeam({});
+    const pipe = buildKeychainPipe(mock.seam);
+    recordKeychainPipeClose(() => {
+      pipe.close();
+    });
+    try {
+      expect(pipe.isAdopted()).toBe(false);
+      expect(await pipe.adopt()).toBe(true);
+      expect(pipe.isAdopted()).toBe(true);
+      expect(mock.recordedRequests).toHaveLength(0);
+      expect(mock.closedCount()).toBe(0);
+
+      closeKeychainPipe();
+      expect(mock.closedCount()).toBe(1);
+      expect(pipe.isAdopted()).toBe(false);
+    } finally {
+      recordKeychainPipeClose(() => undefined);
+    }
+
+    const nonSocket = buildKeychainPipeFixtureSeam({ isSocket: false });
+    const rejectedPipe = buildKeychainPipe(nonSocket.seam);
+    recordKeychainPipeClose(() => {
+      rejectedPipe.close();
+    });
+    try {
+      expect(await rejectedPipe.adopt()).toBe(false);
+      expect(rejectedPipe.isAdopted()).toBe(false);
+      closeKeychainPipe();
+      expect(nonSocket.closedCount()).toBe(0);
+    } finally {
+      recordKeychainPipeClose(() => undefined);
+    }
+  });
+
+  test("buildReleaseAdapters with explicit readKeychainSecret seam serves service-account macos-keychain on darwin and fails closed on linux", async () => {
+    const fx = buildKeychainPipeTestFixtures();
+    const tokenScope = {
+      scope: fx.scope,
+      adapter: "service-account" as const,
+      vaultId: fx.vaultId,
+      tokenSource: {
+        kind: "macos-keychain" as const,
+        service: "live-sa-svc",
+        account: "live-sa-acct",
+      },
+    };
+    const darwinStrict = buildNoSecurityPrograms(() =>
+      buildOkOpResult("op-secret-via-live-seam\n"),
+    );
+    const darwinAdapters = buildReleaseAdapters(
+      fx.opPath,
+      buildFixtureHost("darwin", fx.userHome),
+      {
+        readKeychainSecret: (input) =>
+          Promise.resolve(
+            `live-seam-token:${input.service.value}:${input.account.value}\n`,
+          ),
+      },
+    );
+    const darwinServiceAccount = darwinAdapters.get("service-account");
+    if (darwinServiceAccount === undefined) {
+      throw new Error("Expected darwin service-account adapter.");
+    }
+    const darwinResult = await darwinServiceAccount.readSecret(
+      fx.opRef.reference,
+      tokenScope,
+      darwinStrict.capability,
+    );
+    expect(darwinResult.kind).toBe("secret");
+    expect(darwinStrict.requests).toHaveLength(1);
+    expect(
+      darwinStrict.requests[0]?.environment?.OP_SERVICE_ACCOUNT_TOKEN,
+    ).toBe("live-seam-token:live-sa-svc:live-sa-acct");
+
+    let linuxReaderCalls = 0;
+    const linuxStrict = buildNoSecurityPrograms(() =>
+      buildOkOpResult("should-not-run\n"),
+    );
+    const linuxAdapters = buildReleaseAdapters(
+      fx.opPath,
+      buildFixtureHost("linux", fx.userHome),
+      {
+        readKeychainSecret: () => {
+          linuxReaderCalls += 1;
+          return Promise.resolve("linux-token-should-not-be-read");
+        },
+      },
+    );
+    const linuxServiceAccount = linuxAdapters.get("service-account");
+    if (linuxServiceAccount === undefined) {
+      throw new Error("Expected linux service-account adapter.");
+    }
+    expect(
+      await linuxServiceAccount.readSecret(
+        fx.opRef.reference,
+        tokenScope,
+        linuxStrict.capability,
+      ),
+    ).toEqual({ kind: "unavailable", reason: "token-unavailable" });
+    expect(linuxReaderCalls).toBe(0);
+    expect(linuxStrict.requests).toHaveLength(0);
+  });
+
+  test("check scopes service-account token cache to a single check run and deduplicates beyond 64 distinct pairs", async () => {
+    const root = testFolder("ac62-cache-scope-");
+    try {
+      const recordFile = join(root, "op-records.jsonl");
+      const opDouble = writeOpDouble(root, {
+        recordFile,
+        secretValue: "unused-secret",
+        mode: "normal",
+      });
+      const scopes: Record<string, unknown> = {};
+      const addScope = (name: string, index: number): void => {
+        scopes[name] = {
+          adapter: "service-account",
+          vaultId: makeFixtureId(String.fromCharCode(97 + (index % 26))),
+          tokenSource: {
+            kind: "macos-keychain",
+            service: `svc-${String(index)}`,
+            account: `acct-${String(index)}`,
+          },
+        };
+      };
+      for (let index = 0; index < 66; index += 1) {
+        addScope(`sa-scope-${String(index)}`, index);
+      }
+      addScope("sa-scope-dup-64", 64);
+      addScope("sa-scope-dup-65", 65);
+      const policyPath = writePolicyFile(join(root, "policy"), "policy.json", {
+        scopes,
+        rules: [],
+      });
+
+      let generation = 1;
+      const seenKeys: string[] = [];
+      const built = testBuild({
+        policyPath,
+        stateRoot: join(root, "state"),
+        opPath: opDouble.path,
+        opSha256: opDouble.sha256,
+        userHome: join(root, "home"),
+        platform: "darwin",
+        ...rootChainHostForPolicy(policyPath),
+        readKeychainSecret: (input) => {
+          seenKeys.push(`${input.service.value}:${input.account.value}`);
+          return Promise.resolve(
+            `tok-gen-${String(generation)}-${input.account.value}\n`,
+          );
+        },
+      });
+
+      const firstRun = await runInProcess(
+        built.contract,
+        built.setup,
+      )(["check", "--json"]);
+      expect(firstRun).toMatchObject({
+        kind: "envelope",
+        exitCode: 0,
+        envelope: { result: { causeCode: "SUCCESS_UNCHANGED" } },
+      });
+      expect(seenKeys).toHaveLength(66);
+
+      generation = 2;
+      seenKeys.length = 0;
+      const secondRun = await runInProcess(
+        built.contract,
+        built.setup,
+      )(["check", "--json"]);
+      expect(secondRun).toMatchObject({
+        kind: "envelope",
+        exitCode: 0,
+        envelope: { result: { causeCode: "SUCCESS_UNCHANGED" } },
+      });
+      expect(seenKeys).toHaveLength(66);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
