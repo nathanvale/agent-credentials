@@ -20,8 +20,6 @@ const opensshPemHeader = "-----BEGIN OPENSSH PRIVATE KEY-----";
 const opensshPemFooter = "-----END OPENSSH PRIVATE KEY-----";
 const pkcs8PemHeader = "-----BEGIN PRIVATE KEY-----";
 const pkcs8PemFooter = "-----END PRIVATE KEY-----";
-const pemBeginPrefix = "-----BEGIN";
-const pemEndPrefix = "-----END";
 const encryptedPkcs8PemHeader = "-----BEGIN ENCRYPTED PRIVATE KEY-----";
 const derSequenceTag = 0x30;
 const derLongFormMask = 0x80;
@@ -138,11 +136,24 @@ function decodeCanonicalBase64(body: string): Buffer | undefined {
   return decoded;
 }
 
-function decodePkcs8Pem(raw: string): Buffer | undefined {
-  const normalized = raw
-    .replace(/\r\n/g, "\n")
-    .replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, "");
-  const lines = normalized.split("\n");
+function isAsciiWhitespace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
+}
+
+function trimAsciiWhitespace(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && isAsciiWhitespace(value.charCodeAt(start))) {
+    start += 1;
+  }
+  while (end > start && isAsciiWhitespace(value.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return value.slice(start, end);
+}
+
+function decodePkcs8Pem(trimmed: string): Buffer | undefined {
+  const lines = trimmed.replace(/\r\n/g, "\n").split("\n");
   if (
     lines.length < 3 ||
     lines[0] !== pkcs8PemHeader ||
@@ -152,12 +163,7 @@ function decodePkcs8Pem(raw: string): Buffer | undefined {
   }
   const bodyLines = lines.slice(1, -1);
   for (const line of bodyLines) {
-    if (
-      line.length === 0 ||
-      line.includes(pemBeginPrefix) ||
-      line.includes(pemEndPrefix) ||
-      !/^[A-Za-z0-9+/=]+$/.test(line)
-    ) {
+    if (!/^[A-Za-z0-9+/=]+$/.test(line)) {
       return undefined;
     }
   }
@@ -191,8 +197,8 @@ function hasCanonicalDerSequenceLength(der: Buffer): boolean {
   );
 }
 
-function readPkcs8Key(raw: string): SshKeyReadResult {
-  const der = decodePkcs8Pem(raw);
+function readPkcs8Key(trimmed: string): SshKeyReadResult {
+  const der = decodePkcs8Pem(trimmed);
   if (der === undefined || !hasCanonicalDerSequenceLength(der)) {
     der?.fill(0);
     return refuseSshKey("invalid-key");
@@ -358,7 +364,7 @@ export function readSshKey(raw: string): SshKeyReadResult {
   if (Buffer.byteLength(raw, "utf8") > maxSshKeyBytes) {
     return refuseSshKey("invalid-key");
   }
-  const trimmed = raw.trim();
+  const trimmed = trimAsciiWhitespace(raw);
   if (trimmed.length === 0) {
     return refuseSshKey("empty-key");
   }
@@ -371,5 +377,5 @@ export function readSshKey(raw: string): SshKeyReadResult {
       ? refuseSshKey("invalid-key")
       : consumeOpenSshKeyBytes(decoded);
   }
-  return readPkcs8Key(raw);
+  return readPkcs8Key(trimmed);
 }
