@@ -32,6 +32,12 @@ function runProof(
     stderr: "pipe",
     timeout: 15_000,
   });
+  if (ran.exitedDueToTimeout === true) {
+    return {
+      exitCode: 124,
+      stderr: `release-keychain-provisioner.sh ${args.join(" ")} timed out after 15 s.`,
+    };
+  }
   return { exitCode: ran.exitCode ?? 128, stderr: ran.stderr.toString() };
 }
 

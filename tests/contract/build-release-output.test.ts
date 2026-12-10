@@ -60,7 +60,9 @@ describe("build:release output folder guards", () => {
           expect(failed.ok, outputName).toBe(false);
           if (!failed.ok) {
             expect(failed.code, outputName).toBe("build-failed");
-            expect(failed.message, outputName).toContain("Repair:");
+            expect(failed.message, outputName).toContain(
+              `Output path ${blockingFolder} exists and is not a regular file. Repair:`,
+            );
           }
           expect(readdirSync(outDir), outputName).toEqual([outputName]);
           expect(readdirSync(blockingFolder), outputName).toEqual([]);

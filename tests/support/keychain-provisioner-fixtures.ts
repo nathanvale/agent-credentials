@@ -127,15 +127,25 @@ function deleteKeychains(
   return failures;
 }
 
+function workspaceKeychainPaths(root: string): {
+  readonly keychainPath: string;
+  readonly lockedKeychainPath: string;
+} {
+  return {
+    keychainPath: join(root, "isolated.keychain-db"),
+    lockedKeychainPath: join(root, "locked.keychain-db"),
+  };
+}
+
 export function createDarwinProvisionerWorkspace(
   options: DarwinProvisionerWorkspaceOptions,
 ): DarwinProvisionerWorkspace {
   const root = realpathSync(options.root);
-  const createdKeychains: string[] = [];
   try {
-    return buildDarwinProvisionerWorkspace(root, options, createdKeychains);
+    return buildDarwinProvisionerWorkspace(root, options);
   } catch (error) {
-    const failures = deleteKeychains(createdKeychains, root);
+    const { keychainPath, lockedKeychainPath } = workspaceKeychainPaths(root);
+    const failures = deleteKeychains([keychainPath, lockedKeychainPath], root);
     rmSync(root, { recursive: true, force: true });
     if (failures.length === 0) throw error;
     throw new Error(failures.join("\n"), { cause: error });
@@ -145,18 +155,15 @@ export function createDarwinProvisionerWorkspace(
 function buildDarwinProvisionerWorkspace(
   root: string,
   options: DarwinProvisionerWorkspaceOptions,
-  createdKeychains: string[],
 ): DarwinProvisionerWorkspace {
   chmodSync(root, 0o700);
   const uid = process.getuid ? process.getuid() : 0;
-  const keychainPath = join(root, "isolated.keychain-db");
-  const lockedKeychainPath = join(root, "locked.keychain-db");
+  const { keychainPath, lockedKeychainPath } = workspaceKeychainPaths(root);
   const kcPass = "ac-74-throwaway-pass";
   mustCompileBinary(
     ["security", "create-keychain", "-p", kcPass, keychainPath],
     root,
   );
-  createdKeychains.push(keychainPath);
   mustCompileBinary(
     ["security", "unlock-keychain", "-p", kcPass, keychainPath],
     root,
@@ -165,7 +172,6 @@ function buildDarwinProvisionerWorkspace(
     ["security", "create-keychain", "-p", kcPass, lockedKeychainPath],
     root,
   );
-  createdKeychains.push(lockedKeychainPath);
   mustCompileBinary(["security", "lock-keychain", lockedKeychainPath], root);
 
   const provisionerBin = join(root, "credentials-provisioner");

@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -444,47 +445,75 @@ describe.if(process.platform === "darwin")(
   },
 );
 
+function thrownMessage(run: () => unknown): string {
+  try {
+    run();
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  return "";
+}
+
+function userKeychainSearchList(): string {
+  const listed = Bun.spawnSync(["security", "list-keychains", "-d", "user"], {
+    env: { ...process.env },
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 15_000,
+  });
+  return listed.stdout.toString();
+}
+
 describe.if(process.platform === "darwin")(
   "macOS keychain provisioner workspace cleans up its keychains",
   () => {
-    test("a failed workspace setup deletes the keychains it created and its folder", () => {
-      const root = testFolder("ac-74-setup-fail-");
-      expect(() =>
-        createDarwinProvisionerWorkspace({
-          root,
-          rootChainSourcePath,
-          provisionerSourcePath: join(root, "missing-provisioner.c"),
-        }),
-      ).toThrow(/clang failed/);
-      const keychainsLeft = [
-        join(root, "isolated.keychain-db"),
-        join(root, "locked.keychain-db"),
-      ].filter((path) => existsSync(path));
-      rmSync(root, { recursive: true, force: true });
-      expect(keychainsLeft).toEqual([]);
+    test("a failed workspace setup leaves no keychain, keychain search-list entry or folder behind", () => {
+      const root = realpathSync(testFolder("ac-74-setup-fail-"));
+      try {
+        const failure = thrownMessage(() =>
+          createDarwinProvisionerWorkspace({
+            root,
+            rootChainSourcePath,
+            provisionerSourcePath: join(root, "missing-provisioner.c"),
+          }),
+        );
+        expect(failure).toContain("clang failed");
+        expect(existsSync(root)).toBe(false);
+        expect(userKeychainSearchList()).not.toContain(root);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
 
     test("a failed keychain deletion is reported with its path and a Repair after the folder is removed", () => {
       const root = testFolder("ac-74-teardown-fail-");
-      const notAKeychain = join(root, "folder.keychain-db");
-      mkdirSync(notAKeychain);
-      const unused = join(root, "unused");
-      expect(() =>
-        destroyDarwinProvisionerWorkspace({
-          root,
-          keychainPath: notAKeychain,
-          lockedKeychainPath: join(root, "absent.keychain-db"),
-          provisionerBin: unused,
-          asanProvisionerBin: unused,
-          rootUidProvisionerBin: unused,
-          launcherReaderBin: unused,
-          rogueReaderBin: unused,
-          uid: 0,
-        }),
-      ).toThrow(`security delete-keychain ${notAKeychain} failed`);
-      const rootLeft = existsSync(root);
-      rmSync(root, { recursive: true, force: true });
-      expect(rootLeft).toBe(false);
+      try {
+        const notAKeychain = join(root, "folder.keychain-db");
+        mkdirSync(notAKeychain);
+        const unused = join(root, "unused");
+        const failure = thrownMessage(() =>
+          destroyDarwinProvisionerWorkspace({
+            root,
+            keychainPath: notAKeychain,
+            lockedKeychainPath: join(root, "absent.keychain-db"),
+            provisionerBin: unused,
+            asanProvisionerBin: unused,
+            rootUidProvisionerBin: unused,
+            launcherReaderBin: unused,
+            rogueReaderBin: unused,
+            uid: 0,
+          }),
+        );
+        expect(failure).toContain(
+          `security delete-keychain ${notAKeychain} failed`,
+        );
+        expect(failure).toContain(
+          `Repair: run security delete-keychain ${notAKeychain}`,
+        );
+        expect(existsSync(root)).toBe(false);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
   },
 );

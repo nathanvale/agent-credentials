@@ -16,6 +16,7 @@ import {
   testInstallArgs,
   testStageArgs,
   withInstallerTemp,
+  writeStubUnameDarwin,
 } from "../support/host-installer-fixtures.ts";
 
 function stageOfflineArgs(
@@ -39,6 +40,7 @@ describe("host-installer artifact and destination paths", () => {
     withInstallerTemp("ac-74-colon-", (root) => {
       const colonTemp = join(root, "tmp:dir");
       mkdirSync(colonTemp);
+      writeStubUnameDarwin(join(root, "stub-bin"));
       const env = stubCodesignEnv(join(root, "stub-bin"), {
         TMPDIR: colonTemp,
       });
