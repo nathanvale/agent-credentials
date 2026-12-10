@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { openSsfC17Flags } from "./check-native.ts";
 import {
@@ -239,7 +239,7 @@ export function parseBuildReleaseArgs(
 
 function cleanupPaths(paths: readonly string[]): void {
   for (const filePath of paths) {
-    if (existsSync(filePath)) {
+    if (lstatSync(filePath, { throwIfNoEntry: false })?.isFile() === true) {
       rmSync(filePath, { force: true });
     }
   }
@@ -373,6 +373,56 @@ function buildMacOsProvisioner(
   return setExecutableMode(provisionerOutfile);
 }
 
+type MacOsReleaseOutputs = {
+  readonly compiledOutfile: string;
+  readonly launcherOutfile: string;
+  readonly provisionerOutfile: string;
+};
+
+function buildAndSignMacOsArtifacts(
+  repoRoot: string,
+  options: BuildReleaseOptions,
+  outputs: MacOsReleaseOutputs,
+): BuildReleaseResult | undefined {
+  const clangPath = Bun.which("clang");
+  const codesignPath = Bun.which("codesign");
+  if (clangPath === null || codesignPath === null) {
+    return fail(
+      "toolchain-unavailable",
+      "macOS release builds require clang and codesign. Repair: install Xcode Command Line Tools with xcode-select --install, then rerun bun run build:release.",
+    );
+  }
+  const nativeFailure =
+    buildMacOsLauncher(repoRoot, options, outputs.launcherOutfile, clangPath) ??
+    buildMacOsProvisioner(
+      repoRoot,
+      options,
+      outputs.provisionerOutfile,
+      clangPath,
+    );
+  if (nativeFailure !== undefined) return nativeFailure;
+  const signedTargets: readonly {
+    readonly binary: SignedReleaseBinary;
+    readonly path: string;
+  }[] = [
+    { binary: "credentials-bin", path: outputs.compiledOutfile },
+    { binary: "credentials", path: outputs.launcherOutfile },
+    { binary: "credentials-provisioner", path: outputs.provisionerOutfile },
+  ];
+  for (const target of signedTargets) {
+    const signResult = signAndVerifyReleaseBinary({
+      codesignPath,
+      binaryPath: target.path,
+      sign: options.sign,
+      identifier: resolveSigningIdentifier(target.binary, options),
+      timestamp: options.timestamp,
+      cwd: repoRoot,
+    });
+    if (!signResult.ok) return signResult;
+  }
+  return undefined;
+}
+
 export async function runBuildRelease(
   argv: readonly string[],
   repoRoot: string = join(import.meta.dir, ".."),
@@ -387,11 +437,9 @@ export async function runBuildRelease(
       "Target broker is Linux-only. Repair: pass --target release on macOS.",
     );
   }
-  const created: string[] = [];
   try {
     mkdirSync(options.outDir, { recursive: true });
   } catch (error) {
-    cleanupPaths(created);
     return fail(
       "build-failed",
       `mkdir failed for ${options.outDir}: ${formatBuildError(error)}. Repair: pass a writable folder to --out-dir and rerun bun run build:release.`,
@@ -403,75 +451,36 @@ export async function runBuildRelease(
     "builds",
     options.target === "broker" ? "broker.ts" : "release.ts",
   );
-  const compiledOutfile = join(
-    options.outDir,
-    options.target === "broker" ? "credentials-broker" : "credentials-bin",
+  const outputs: MacOsReleaseOutputs = {
+    compiledOutfile: join(
+      options.outDir,
+      options.target === "broker" ? "credentials-broker" : "credentials-bin",
+    ),
+    launcherOutfile: join(options.outDir, "credentials"),
+    provisionerOutfile: join(options.outDir, "credentials-provisioner"),
+  };
+  const artifacts =
+    platform === "darwin" ? Object.values(outputs) : [outputs.compiledOutfile];
+  const blockedOutput = artifacts.find(
+    (filePath) =>
+      lstatSync(filePath, { throwIfNoEntry: false })?.isFile() === false,
   );
-  created.push(compiledOutfile);
-  const bunFailure = await compileBunBinary(entrypoint, compiledOutfile);
-  if (bunFailure !== undefined) {
-    cleanupPaths(created);
-    return bunFailure;
-  }
-  if (platform !== "darwin") {
-    return { ok: true, artifacts: created };
-  }
-  const clangPath = Bun.which("clang");
-  const codesignPath = Bun.which("codesign");
-  if (clangPath === null || codesignPath === null) {
-    cleanupPaths(created);
+  if (blockedOutput !== undefined) {
     return fail(
-      "toolchain-unavailable",
-      "macOS release builds require clang and codesign. Repair: install Xcode Command Line Tools with xcode-select --install, then rerun bun run build:release.",
+      "build-failed",
+      `Output path ${blockedOutput} exists and is not a regular file. Repair: move ${blockedOutput} out of --out-dir and rerun bun run build:release.`,
     );
   }
-  const launcherOutfile = join(options.outDir, "credentials");
-  created.push(launcherOutfile);
-  const launcherFailure = buildMacOsLauncher(
-    repoRoot,
-    options,
-    launcherOutfile,
-    clangPath,
-  );
-  if (launcherFailure !== undefined) {
-    cleanupPaths(created);
-    return launcherFailure;
+  const buildFailure =
+    (await compileBunBinary(entrypoint, outputs.compiledOutfile)) ??
+    (platform === "darwin"
+      ? buildAndSignMacOsArtifacts(repoRoot, options, outputs)
+      : undefined);
+  if (buildFailure !== undefined) {
+    cleanupPaths(artifacts);
+    return buildFailure;
   }
-  const provisionerOutfile = join(options.outDir, "credentials-provisioner");
-  created.push(provisionerOutfile);
-  const provisionerFailure = buildMacOsProvisioner(
-    repoRoot,
-    options,
-    provisionerOutfile,
-    clangPath,
-  );
-  if (provisionerFailure !== undefined) {
-    cleanupPaths(created);
-    return provisionerFailure;
-  }
-  const signedTargets: readonly {
-    readonly binary: SignedReleaseBinary;
-    readonly path: string;
-  }[] = [
-    { binary: "credentials-bin", path: compiledOutfile },
-    { binary: "credentials", path: launcherOutfile },
-    { binary: "credentials-provisioner", path: provisionerOutfile },
-  ];
-  for (const target of signedTargets) {
-    const signResult = signAndVerifyReleaseBinary({
-      codesignPath,
-      binaryPath: target.path,
-      sign: options.sign,
-      identifier: resolveSigningIdentifier(target.binary, options),
-      timestamp: options.timestamp,
-      cwd: repoRoot,
-    });
-    if (!signResult.ok) {
-      cleanupPaths(created);
-      return signResult;
-    }
-  }
-  return { ok: true, artifacts: created };
+  return { ok: true, artifacts };
 }
 
 if (import.meta.main) {
