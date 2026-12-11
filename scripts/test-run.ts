@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   openSync,
   readdirSync,
+  readFileSync,
   readSync,
   realpathSync,
   renameSync,
@@ -15,7 +16,7 @@ import {
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, isAbsolute, join, relative } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 
 export type TestRunEnvironment = Readonly<Record<string, string | undefined>>;
 
@@ -182,10 +183,14 @@ function isStartingRunFolder(path: string): boolean {
 }
 
 function hasMarkEntry(path: string): boolean {
-  return (
-    lstatSync(join(path, testRunProcessMark), { throwIfNoEntry: false }) !==
-    undefined
-  );
+  try {
+    return (
+      lstatSync(join(path, testRunProcessMark), { throwIfNoEntry: false }) !==
+      undefined
+    );
+  } catch {
+    return false;
+  }
 }
 
 function isLiveRunFolder(path: string): boolean {
@@ -238,7 +243,7 @@ function leftoversOf(
       .map((name) => join(folder, name))
       .filter(
         (path) =>
-          path !== runFolder && !isLiveRunFolder(path) && ownedBy(path, owner),
+          path !== runFolder && ownedBy(path, owner) && !isLiveRunFolder(path),
       ),
   );
 }
@@ -314,6 +319,70 @@ function leftoverProblems(
   return [];
 }
 
+const reportRefusals = {
+  missing: (path: string) =>
+    `bun test exited 0 but wrote no JUnit report at ${path}, so either the test run stopped before its end and later tests never ran (a test or the code under test called process.exit), or the run held no test (an empty test file or --shard). Repair: replace each process.exit call the tests reach with process.exitCode, or inject the exit so a test can replace it (run each test file alone with bun test; the one that prints no summary holds the call), or add a test; then run the tests again.`,
+  unparseable: (path: string) =>
+    `bun test exited 0 but its JUnit report at ${path} is not a complete <testsuites> report with tests and failures counts, so the test run cannot show that it reached its end. Repair: make sure no test or code under test writes to that path or calls process.exit, then run the tests again.`,
+  special: (path: string, kind: string) =>
+    `The JUnit report path ${path} holds a ${kind}, not a regular file, so the test run left it untouched and cannot read a report there. Repair: give --reporter-outfile a path that is free or holds a regular file, make sure no test or code under test creates anything at that path, then run the tests again.`,
+  malformed: () =>
+    `--reporter-outfile gives bun test no report path (its value is empty, missing or another option), so the test run cannot check a report. Repair: give the path in the same argument, as --reporter-outfile=<path>, then run the tests again.`,
+  empty: (path: string) =>
+    `bun test exited 0 but its JUnit report at ${path} counts 0 tests, so the test run proved nothing. Repair: give the run at least one test, then run the tests again.`,
+  failed: (path: string, failures: number) =>
+    `bun test exited 0 but its JUnit report at ${path} counts ${failures} failure(s), so the exit code hid failed tests. Repair: find what set the exit code to 0 after a failure (process.exit(0) or process.exitCode = 0 in a test, a hook or the code under test), remove it, then run the tests again.`,
+};
+
+const reportPattern =
+  /^(?:<\?xml\b[^>]*\?>\s*)?<testsuites\b([^>]*)>[\s\S]*<\/testsuites>$/;
+const reportCount = (attributes: string, name: string) =>
+  Number(new RegExp(`\\s${name}="(\\d+)"`).exec(attributes)?.[1]);
+
+function reportEntryKind(path: string): string | undefined {
+  const stats = lstatSync(path, { throwIfNoEntry: false });
+  if (stats === undefined) return undefined;
+  if (stats.isFile()) return "regular file";
+  if (stats.isSymbolicLink()) return "symbolic link";
+  if (stats.isDirectory()) return "directory";
+  if (stats.isFIFO()) return "FIFO";
+  if (stats.isSocket()) return "socket";
+  return "device";
+}
+
+function prepareCallerReport(path: string | undefined, cwd: string) {
+  if (path === undefined) return undefined;
+  if (path === "") return reportRefusals.malformed();
+  const target = resolve(cwd, path);
+  const kind = reportEntryKind(target);
+  if (kind === "regular file" || kind === "symbolic link") rmSync(target);
+  else if (kind !== undefined) return reportRefusals.special(target, kind);
+  return undefined;
+}
+
+// Platform: Bun JUnit reports open with one <testsuites> root; generated repositories carry no XML parser, so this reads only that root.
+function countedRefusal(path: string, text: string): string | undefined {
+  const attributes = reportPattern.exec(text.trim())?.[1] ?? "";
+  const tests = reportCount(attributes, "tests");
+  const failures = reportCount(attributes, "failures");
+  if (!Number.isSafeInteger(tests) || !Number.isSafeInteger(failures))
+    return reportRefusals.unparseable(path);
+  if (tests === 0) return reportRefusals.empty(path);
+  if (failures > 0) return reportRefusals.failed(path, failures);
+  return undefined;
+}
+
+function testRunReportRefusal(path: string): string | undefined {
+  const kind = reportEntryKind(path);
+  if (kind === undefined) return reportRefusals.missing(path);
+  if (kind !== "regular file") return reportRefusals.special(path, kind);
+  try {
+    return countedRefusal(path, readFileSync(path, "utf8"));
+  } catch {
+    return reportRefusals.unparseable(path);
+  }
+}
+
 function testRunResult(
   code: number,
   rawSignal: NodeJS.Signals | number | null,
@@ -328,6 +397,12 @@ export async function runTests(
   args: readonly string[],
   options: TestRunOptions,
 ): Promise<TestRunResult> {
+  const callerReport = outfileOf(args);
+  const refusal = prepareCallerReport(callerReport, options.cwd);
+  if (refusal !== undefined) {
+    options.report(refusal);
+    return { exitCode: 1, signalCode: null };
+  }
   const before = new Map(
     options.leftoverFolders.map((folder) => [folder, namesIn(folder)]),
   );
@@ -338,20 +413,28 @@ export async function runTests(
     mkdtempSync(join(parent, `${runFolderPrefix}${process.pid}-`)),
   );
   const problems: string[] = [];
+  const reportPath = resolve(
+    options.cwd,
+    callerReport ?? join(runFolder, ".test-run-report.xml"),
+  );
+  const reportArgs = ["--reporter=junit", `--reporter-outfile=${reportPath}`];
   let markFd: number | undefined;
   let child: ReturnType<typeof startBunTest> | undefined;
   let code: number;
   let marked: boolean;
+  let junitRefusal: string | undefined;
   try {
     markFd = writeProcessMark(runFolder, process.pid);
-    child = startBunTest(args, options, runFolder);
+    child = startBunTest([...args, ...reportArgs], options, runFolder);
     code = await finished(child, options);
   } finally {
     if (child !== undefined) stopProcess(child.pid, true);
     marked = existsSync(join(runFolder, teardownMark));
+    junitRefusal = testRunReportRefusal(reportPath);
     if (markFd !== undefined) closeSync(markFd);
     rmSync(runFolder, { recursive: true, force: true });
   }
+  if (code === 0 && junitRefusal !== undefined) problems.push(junitRefusal);
   if (code === 0 && !marked)
     problems.push(
       `bun test did not load tests/support/test-run-folder.ts, so plain bun test is unguarded and a killed test run would leave its folder behind. Repair: add preload = ["./tests/support/test-run-folder.ts"] under [test] in bunfig.toml.`,
@@ -376,11 +459,13 @@ export async function runTests(
 
 export const hostedCheckTestResultsFolder = ".test-results";
 
-function hasReporterOutfile(args: readonly string[]): boolean {
-  return args.some(
-    (arg) =>
-      arg === "--reporter-outfile" || arg.startsWith("--reporter-outfile="),
-  );
+const outfilePattern = /^--reporter-outfile(?:=([\s\S]*))?$/;
+function outfileOf(args: readonly string[]): string | undefined {
+  const at = args.findLastIndex((arg) => outfilePattern.test(arg));
+  if (at < 0) return undefined;
+  const next = args[at + 1] ?? "";
+  const inline = outfilePattern.exec(args[at] ?? "")?.[1];
+  return inline ?? (next.startsWith("-") ? "" : next);
 }
 
 export function hostedCheckReportArgs(
@@ -388,7 +473,7 @@ export function hostedCheckReportArgs(
   cwd: string,
   existingArgs: readonly string[] = [],
 ): string[] {
-  if (env.CI !== "true" || hasReporterOutfile(existingArgs)) return [];
+  if (env.CI !== "true" || outfileOf(existingArgs) !== undefined) return [];
   const folder = join(cwd, hostedCheckTestResultsFolder);
   mkdirSync(folder, { recursive: true });
   return [

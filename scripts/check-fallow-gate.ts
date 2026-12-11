@@ -241,7 +241,16 @@ async function gateStagedTree(
   try {
     const added = git(
       root,
-      ["worktree", "add", "--quiet", "--detach", tree, commit],
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "worktree",
+        "add",
+        "--quiet",
+        "--detach",
+        tree,
+        commit,
+      ],
       withoutRepositoryLocation(env),
     );
     if (added.code !== 0)
