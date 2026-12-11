@@ -1,18 +1,9 @@
-import { join } from "node:path";
 import {
   pinnedAppleTeamId,
   pinnedSigningIdentifierPrefix,
 } from "../../scripts/release-signing.ts";
 
-const installedProvisionerPath = join(
-  "/",
-  "usr",
-  "local",
-  "libexec",
-  "agent-credentials",
-  "credentials-provisioner",
-);
-const installedLauncherPath = join("/", "usr", "local", "bin", "credentials");
+const proofScriptCall = "bash scripts/release-keychain-provisioner.sh";
 
 const miseActionRef = "jdx/mise-action@v5";
 const shaPinnedUsesPattern = /^[^@\s]+@[0-9a-f]{40}$/;
@@ -266,6 +257,8 @@ function runsHostInstallerCheck(script: string, platform: string): boolean {
   return archiveAt >= 0 && checkAt > archiveAt;
 }
 
+const stagedInstallSh = 'fetching-installer.sh "$STAGE_DIR/install.sh"\n';
+
 function checkPublishJob(
   job: WorkflowJob,
   hasAttest: boolean,
@@ -285,6 +278,7 @@ function checkPublishJob(
     (asString(step.run) ?? "").includes("gh release create"),
   );
   const releaseRun = asString(releaseStep?.run) ?? "";
+  const allRuns = steps.map((step) => asString(step.run) ?? "").join("\n");
   const persists = asRecord(checkoutStep?.with)?.["persist-credentials"];
   return failedChecks([
     [
@@ -311,6 +305,12 @@ function checkPublishJob(
       checkoutStep !== undefined &&
         subjectPath.includes("host-installer.sh") &&
         releaseRun.includes("host-installer.sh"),
+    ],
+    [
+      "publish-fetching-installer",
+      subjectPath.includes("release-publish/install.sh") &&
+        allRuns.includes(stagedInstallSh) &&
+        releaseRun.includes('"$STAGE_DIR/install.sh" \\'),
     ],
     ["publish-checkout-credentials", persists === false],
   ]);
@@ -421,10 +421,9 @@ function checkSignedBuildGuards(
     ],
     [
       "live-sibling-proof",
-      signedScript.includes(installedProvisionerPath) &&
-        signedScript.includes(`${installedLauncherPath} exec`) &&
-        signedScript.includes("-25293") &&
-        signedScript.includes("$SIBLING_KC"),
+      signedScript.includes(`${proofScriptCall} setup\n`) &&
+        signedScript.includes(`${proofScriptCall} provision\n`) &&
+        signedScript.includes(`${proofScriptCall} verify -25293`),
     ],
     [
       "notary-accepted",

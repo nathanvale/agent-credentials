@@ -226,9 +226,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/release-keychain-provisioner.sh setup
-          printf '%s' "ITEM_A_DEV_ID_SECRET" | /usr/local/libexec/agent-credentials/credentials-provisioner \
-            --service ac7.release.sibling.acl --account item-a --launcher /usr/local/bin/credentials --keychain "$SIBLING_KC"
-          /usr/local/bin/credentials exec --label sibling-item-a --json >/dev/null
+          bash scripts/release-keychain-provisioner.sh provision
           SIGN_IDENTITY="$(security find-identity -v -p codesigning "$BUILD_KC" | sed -n "s/.*\"\(Developer ID Application:.*(${APPLE_TEAM_ID})\)\".*/\1/p" | sed -n '1p')"
           test -n "$SIGN_IDENTITY"
           codesign --force --options runtime --keychain "$BUILD_KC" --sign "$SIGN_IDENTITY" --identifier "${SIGNING_IDENTIFIER_PREFIX}.bin" "$SIBLING_TMP/bin-reader"
@@ -371,12 +369,14 @@ jobs:
           ' "$ARTIFACTS_DIR" "$STAGE_DIR"
           (cd "$STAGE_DIR" && sha256sum -c SHA256SUMS.txt)
           install -m 0755 scripts/host-installer.sh "$STAGE_DIR/host-installer.sh"
+          install -m 0755 scripts/fetching-installer.sh "$STAGE_DIR/install.sh"
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: |
             ${{ runner.temp }}/release-publish/*.tar.gz
             ${{ runner.temp }}/release-publish/SHA256SUMS.txt
             ${{ runner.temp }}/release-publish/host-installer.sh
+            ${{ runner.temp }}/release-publish/install.sh
       - name: Publish Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -388,6 +388,7 @@ jobs:
             "$STAGE_DIR"/*.tar.gz \
             "$STAGE_DIR/SHA256SUMS.txt" \
             "$STAGE_DIR/host-installer.sh" \
+            "$STAGE_DIR/install.sh" \
             --repo "${{ github.repository }}" \
             --verify-tag \
             --generate-notes

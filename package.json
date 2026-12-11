@@ -1,6 +1,6 @@
 {
   "name": "agent-credentials",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "main": "src/cli.ts",
@@ -21,7 +21,7 @@
     "release:archive": "bun scripts/release-archive.ts",
     "check:bundles": "bun scripts/build-bundles.ts --check",
     "check:native": "bun --no-install scripts/check-native.ts",
-    "check:host-installer": "sh -c 'dash -n scripts/host-installer.sh && dash -n scripts/release-host-installer-check.sh && if command -v shellcheck >/dev/null 2>&1; then shellcheck -s sh scripts/host-installer.sh scripts/release-host-installer-check.sh; else mise x shellcheck@0.11.0 -- shellcheck -s sh scripts/host-installer.sh scripts/release-host-installer-check.sh; fi'",
+    "check:host-installer": "sh -c 'dash -n scripts/host-installer.sh && dash -n scripts/release-host-installer-check.sh && dash -n scripts/fetching-installer.sh && if command -v shellcheck >/dev/null 2>&1; then shellcheck -s sh scripts/host-installer.sh scripts/release-host-installer-check.sh scripts/fetching-installer.sh; else mise x shellcheck@0.11.0 -- shellcheck -s sh scripts/host-installer.sh scripts/release-host-installer-check.sh scripts/fetching-installer.sh; fi'",
     "regenerate": "bun run build:bundles",
     "check:changesets": "bun scripts/check-gated-paths.ts && bun run --bun changeset status --since \"${BASE:-origin/main}\"",
     "check:recorded-health-sizes": "bun scripts/check-recorded-health-sizes.ts",

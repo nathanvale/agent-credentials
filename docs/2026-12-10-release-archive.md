@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-12-11). Implemented in Spec 7 (`fc4ceca`, `8909af2`, `1dbecdb`, `8e7f815`, `7636207`). The first Developer ID notarized run and the first `v*` tag are still pending; the [Security Ledger](security-ledger.md) keeps that row `open-fixable` until a run receipt exists. [ADR 0003](2026-12-10-native-launcher.md) stays accepted and unchanged; this record supersedes only its note that the **Keychain provisioner** was not yet shipped.
+Accepted (2026-12-11). Implemented in Spec 7 (`fc4ceca`, `8909af2`, `1dbecdb`, `8e7f815`, `7636207`). The first Developer ID signed and notarized run passed end to end on `main` ([run 48677383070](https://github.com/nathanvale/agent-credentials/actions/runs/48677383070), with fixes `a51958c` and `799f8d8`); the first `v*` tag is still pending, and the [Security Ledger](security-ledger.md) keeps that row `open-fixable` until a tag run receipt exists. [ADR 0003](2026-12-10-native-launcher.md) stays accepted and unchanged; this record supersedes only its note that the **Keychain provisioner** was not yet shipped.
 
 ## Context
 
@@ -77,6 +77,7 @@ Because `install` re-hashes its own root `0700` copy against the digest on its c
 
 - Developer ID releases keep Keychain items readable across upgrades, because the ACL holds the launcher's designated requirement rather than a `cdhash`.
 - **Accepted residual, launcher downgrade:** any launcher signed with identifier `com.nathanvale.agent-credentials` by Team `6428AK7884`, from any release and at any path, satisfies the item ACL. The launcher still launches only the **Root-owned** `credentials-bin`, but revoking a flawed launcher release needs a new identifier and re-provisioning every item.
+- **Accepted residual, same-user script swap:** `stage` and the **Fetching installer** (`scripts/fetching-installer.sh`) keep the verified `host-installer.sh` in folders the installing user owns, and root re-checks the archive digest but not that script before running it. A process running as that user can replace it between the check and `sudo`, which is within reach of the same-user agents this design defends against; Developer ID signatures cover the binaries only. Both refuse a temporary folder that other users can write.
 - **Accepted residual, add after delete:** if `SecItemAdd` fails after the prior item is deleted, that item is lost. Every failure a test can reach happens before the delete; rerun the provisioner from the secret's source of record.
 - Linux archives carry the `#!/usr/bin/dash` **Launch shim** and the **Credential broker** binary and have no code signature; attestation and the archive digest are their integrity proof.
 - GitHub settings this design needs (the `release` Environment, its five Apple secrets, and the `v*` tag ruleset) live outside `repository-settings.json`. The [Release Runbook](release-archive.md) sets them up and covers bootstrap, upgrades and the Developer ID cutover.

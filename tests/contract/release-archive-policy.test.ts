@@ -68,6 +68,8 @@ describe("release archive policy planted-fault self-tests", () => {
     expect(findUnverifiedInstallerRuns(bootstrap(gatedByIf))).toEqual([]);
     const gatedByAnd = `${download} &&\n  ${verify} &&\n  ${run}`;
     expect(findUnverifiedInstallerRuns(bootstrap(gatedByAnd))).toEqual([]);
+    const oneLine = `${download} && ${verify} && sh install.sh "$V"`;
+    expect(findUnverifiedInstallerRuns(bootstrap(oneLine))).toEqual([]);
   });
 
   test("generated class: an installer run that does not wait for a passed verify is refused", () => {
@@ -75,6 +77,8 @@ describe("release archive policy planted-fault self-tests", () => {
       `${download}\n${verify}\n${run}`,
       `${download}\n${verify}; ${run}`,
       `${download}\n${verify} || ${run}`,
+      `${download} && sh install.sh && ${verify}`,
+      `${download}; ${verify}; sh install.sh`,
       `${download}\n${verify} &&\n  ${run}\n${run}`,
       `if ${download}; then\n  ${run}\nfi\n${verify}`,
     ]) {

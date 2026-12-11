@@ -8,7 +8,7 @@ CR=credentials; CB=credentials-bin; CP=credentials-provisioner; CK=credentials-b
 UL=/usr/local; LD=libexec/agent-credentials
 U="$HI <stage|install|check> [flags]"
 FH="${AC_HOST_INSTALLER_FAULT_AFTER_LIBEXEC:-0}"
-U0="$(id -u)"; OSN="$(uname -s)"; TD=; rep="$U"
+U0="$(id -u)"; OSN="$(uname -s)"; TD=; SW=0; rep="$U"
 q() { "$@" >/dev/null 2>&1; }
 fail() { printf 'host-installer: %s Repair: %s\n' "$1" "${2:-$rep}" >&2; exit 1; }
 case "$OSN" in
@@ -20,7 +20,7 @@ esac
 A="$CR $CB $A $HI"; M="$M $HI:$LD/$HI $CR:bin/$CR"
 cln() { [ -n "$TD" ] || return 0; [ ! -f "$TD/t" ] || while IFS= read -r f; do rm -f "$f" || :; done < "$TD/t"; rm -rf "$TD" || :; }
 trap 'cln' EXIT
-trap 'cln; exit 130' HUP INT TERM
+trap '[ "$SW" != 1 ] || { rbk; fail "Install interrupted; rolled back." "rerun install."; }; cln; exit 130' HUP INT TERM
 rf() { [ -f "$1" ] && [ ! -L "$1" ] || fail "Missing $1."; }
 arc() { printf 'agent-credentials-v%s-%s.tar.gz' "$1" "$PL"; }
 nrt() { [ "$U0" -ne 0 ] || fail "$1 must run unprivileged." "rerun without sudo."; }
@@ -115,6 +115,12 @@ prep() {
   b=; if [ -f "$1" ]; then b="$(mktemp "$2/.ac-prev.XXXXXX")"; printf '%s\n' "$b" >> "$TD/t"; cp -p "$1" "$b"; fi
   s="$(nw "$2" "$3")"; printf '%s\n%s\n%s\n' "$1" "$b" "$s" >> "$TD/m"
 }
+rbk() {
+  trap '' HUP INT TERM; rk=; while IFS= read -r d && IFS= read -r b && IFS= read -r s; do
+    if [ -n "$b" ]; then mv -f "$b" "$d" || rk="$rk preserved: $b;"; else rm -f "$d" || rk="$rk Remove failed: $d;"; fi; rm -f "$s" || :
+  done < "$TD/m"; : > "$TD/t"
+  [ -z "$rk" ] || fail "Rollback incomplete;${rk%;}."
+}
 adh() { codesign -dv "$1" 2>&1 | grep -Fq Signature=adhoc; }
 pdir() {
   pr="pass --out-dir \"\$(mktemp -d)\"."; [ -L "$OO" ] || (umask 077; mkdir -p "$OO") || :
@@ -157,18 +163,12 @@ cinst() {
   tb="$rp/bin/$CR"; if adh "$tb" && ! adh "$ex/$CR"; then
     printf 'Cutover notice: re-provision with %s/%s/credentials-provisioner and verify %s/bin/credentials check --json.\n' "$UL" "$LD" "$UL"
   fi
-  ok=1; while IFS= read -r d && IFS= read -r _ && IFS= read -r s; do
+  SW=1; ok=1; while IFS= read -r d && IFS= read -r _ && IFS= read -r s; do
     [ "$d" = "$tb" ] && { nb="$s"; continue; }; mv -f "$s" "$d" || { ok=0; break; }
   done < "$TD/m"
   [ "$ok$ON$FH" = 111 ] && [ "$rp" != "$UL" ] && ok=0 || :
   if [ "$ok" -eq 1 ]; then mv -f "$nb" "$tb" && iv="$(rdrv "$tb")" && [ "$iv" = "$nv" ] && (vhlp "$tb") || ok=0; fi
-  if [ "$ok" -ne 1 ]; then
-    rk=; while IFS= read -r d && IFS= read -r b && IFS= read -r s; do
-      if [ -n "$b" ]; then mv -f "$b" "$d" || rk="$rk preserved: $b;"; else rm -f "$d" || rk="$rk Remove failed: $d;"; fi; rm -f "$s" || :
-    done < "$TD/m"; : > "$TD/t"
-    [ -z "$rk" ] || fail "Rollback incomplete;${rk%;}."
-    fail "Install failed; rolled back."
-  fi
+  if [ "$ok" -ne 1 ]; then rbk; fail "Install failed; rolled back."; fi; SW=0
   if [ "$OSN" = Linux ] && q command -v systemctl; then
     for u in agent-credentials-broker.service credential-broker.service; do
       if q systemctl is-active --quiet "$u"; then printf 'Restart notice: %s is active; run sudo systemctl restart %s\n' "$u" "$u"; fi

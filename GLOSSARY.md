@@ -189,6 +189,10 @@ A native macOS executable that builds a replacement Keychain item bound to the l
 **Host installer**:
 A privilege-separated POSIX shell script that stages verified release artifacts and installs or checks them under the **Root chain**.
 
+**Fetching installer**:
+A POSIX shell script, published with each release as `install.sh`, that verifies the **Host installer**'s attestation, runs its `stage`, then runs its `install` behind one `sudo` prompt.
+_Avoid_: bootstrap script, setup script, install script
+
 **Credential execution**:
 Running one approved program via the **Exec command** with a secret from an **Access rule** inside a kernel state transaction.
 
