@@ -13,6 +13,11 @@ import {
   repoRoot,
   stubCodesignEnv,
 } from "./host-installer-fixtures.ts";
+import {
+  createLinuxFixtureReleaseDir,
+  linuxArchName,
+  writeStubUname,
+} from "./host-installer-linux-fixtures.ts";
 
 const fetchingInstallerPath = join(
   repoRoot,
@@ -53,8 +58,11 @@ function writeStubGh(path: string, logPath: string, releaseDir: string): void {
     'case "$1 ${2:-}" in',
     '  "auth status") [ "${AC_STUB_GH_SIGNED_OUT:-0}" = 1 ] && exit 1; exit 0 ;;',
     `  "release view") printf '%s\\n' "\${AC_STUB_GH_LATEST:-}"; exit 0 ;;`,
-    '  "attestation verify") [ "${AC_STUB_GH_ATTEST_FAIL:-0}" = 1 ] && exit 1; exit 0 ;;',
+    '  "attestation verify")',
+    '    case "$3" in *"${AC_STUB_GH_ATTEST_FAIL_IN:-no-such-path}"*) exit 1 ;; esac',
+    "    exit 0 ;;",
     '  "release download")',
+    '    [ "${AC_STUB_GH_DOWNLOAD_FAIL:-0}" = 1 ] && exit 1',
     '    out=""',
     '    while [ "$#" -gt 0 ]; do',
     '      if [ "$1" = "--dir" ]; then out="$2"; shift 2; continue; fi',
@@ -71,17 +79,37 @@ function writeStubSudo(path: string, logPath: string): void {
     "#!/bin/sh",
     `printf '%s\\n' "$*" >> "${logPath}"`,
     '[ "${AC_STUB_SUDO_FAIL:-0}" = 1 ] && { echo "sudo: a password is required" >&2; exit 1; }',
+    '[ "$1 $2" = "/usr/bin/env -i" ] && shift 3',
     `exec "$@" --expect-uid ${currentUidString()} --allow-non-root-for-tests --allow-adhoc-for-tests`,
   ]);
 }
 
+function createRelease(
+  releaseDir: string,
+  prefix: string,
+  platform: "darwin" | "linux",
+): string {
+  if (platform === "darwin") {
+    return createFixtureReleaseDir(releaseDir, fixtureVersion, {
+      installerContent: hostInstallerBytes,
+    }).sha256;
+  }
+  const release = createLinuxFixtureReleaseDir(
+    releaseDir,
+    fixtureVersion,
+    prefix,
+  );
+  writeFileSync(join(releaseDir, "host-installer.sh"), hostInstallerBytes);
+  return release.sha256;
+}
+
 export function prepareFetchingInstallerHost(
   root: string,
+  platform: "darwin" | "linux" = "darwin",
 ): FetchingInstallerHost {
+  const prefix = join(root, "prefix");
+  const sha256 = createRelease(join(root, "release"), prefix, platform);
   const releaseDir = join(root, "release");
-  const release = createFixtureReleaseDir(releaseDir, fixtureVersion, {
-    installerContent: hostInstallerBytes,
-  });
   const stubBin = join(root, "stub-bin");
   const scratch = join(root, "scratch");
   mkdirSync(scratch, { recursive: true, mode: 0o700 });
@@ -93,13 +121,20 @@ export function prepareFetchingInstallerHost(
   });
   writeStubGh(join(stubBin, "gh"), ghLog, releaseDir);
   writeStubSudo(join(stubBin, "sudo"), sudoLog);
+  if (platform === "linux") {
+    writeStubUname(
+      stubBin,
+      "Linux",
+      linuxArchName() === "linux-arm64" ? "aarch64" : "x86_64",
+    );
+  }
   return {
-    prefix: join(root, "prefix"),
+    prefix,
     scratch,
     ghLog,
     sudoLog,
     stubBin,
-    sha256: release.sha256,
+    sha256,
     env,
   };
 }

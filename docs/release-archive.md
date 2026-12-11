@@ -76,19 +76,19 @@ Use this on a host with no install yet (`mac-mini`, a new Linux host). It needs 
 ### One command
 
 ```sh
-cd "$(mktemp -d)" && gh release download -R nathanvale/agent-credentials -p install.sh && gh attestation verify install.sh -R nathanvale/agent-credentials --signer-workflow nathanvale/agent-credentials/.github/workflows/release.yml && sh install.sh
+R=nathanvale/agent-credentials; V="$(gh release view -R "$R" --json tagName -q .tagName)" && cd "$(mktemp -d)" && gh release download "$V" -R "$R" -p install.sh && gh attestation verify install.sh -R "$R" --signer-workflow "$R/.github/workflows/release.yml" --source-ref "refs/tags/$V" --deny-self-hosted-runners && sh install.sh "$V"
 ```
 
-`install.sh` runs only after its own attestation check passes. It installs the latest release (pass `vX.Y.Z` to pin one), checks the attestation of `host-installer.sh` before running it, runs `stage` in a fresh private folder, then asks for your password once for `install`:
+`install.sh` runs only after its own attestation check passes for that tag. Set `V=vX.Y.Z` instead of the lookup to pin a version. It checks the attestation of `host-installer.sh` before running it, runs `stage` in a fresh private folder, then asks for your password once for `install`, which runs with a clean environment and `PATH=/usr/bin:/bin:/usr/sbin:/sbin`:
 
 ```text
 Checking agent-credentials vX.Y.Z...
-Verified: checksum, build attestation and signatures all match release vX.Y.Z.
+Verified: checksum, build attestation and Developer ID signatures match release vX.Y.Z.
 Installing into /usr/local needs your password once.
 Installed agent-credentials vX.Y.Z. Try: credentials --version
 ```
 
-It prints any `Cutover notice:` or `Restart notice:` from `install`; `--verbose` also shows the digest and every `stage` and `install` line. If that version is already installed it stops without asking for a password; `--reinstall` installs it again. Every refusal names its cause and its repair, and nothing privileged runs before every check passes.
+On Linux the second line names only the checksum and build attestation. `install.sh` prints any `Cutover notice:` or `Restart notice:` from `install`; `--verbose` also shows the digest and every `stage` and `install` line. Every refusal names its cause and its repair, and nothing privileged runs before every check passes.
 
 ### Step by step
 
