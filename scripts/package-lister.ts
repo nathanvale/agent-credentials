@@ -227,3 +227,26 @@ export function listWorkspacePackages(
 export function isWorkspaceRepository(packages: readonly string[]): boolean {
   return packages.length !== 1 || packages[0] !== ".";
 }
+
+const rootManifest = "package.json";
+
+function gatedPackageFile(path: string, folder: string): boolean {
+  const prefix = folder === "." ? "" : `${folder}/`;
+  if (!path.startsWith(prefix)) return false;
+  const inside = path.slice(prefix.length);
+  return inside === rootManifest || inside.startsWith("src/");
+}
+
+export function gatedPackage(
+  path: string,
+  packages: readonly string[],
+): string | undefined {
+  return packages.find((folder) => gatedPackageFile(path, folder));
+}
+
+export function isGatedPath(
+  path: string,
+  packages: readonly string[],
+): boolean {
+  return path === rootManifest || gatedPackage(path, packages) !== undefined;
+}

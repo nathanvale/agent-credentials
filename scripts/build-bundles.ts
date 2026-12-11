@@ -1,5 +1,6 @@
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { kernelPinRefusalText, resolveKernelPin } from "./kernel-pin.ts";
 
 type Bundle = { readonly output: string; readonly entry: string };
 
@@ -65,16 +66,34 @@ function readBundles(manifest: unknown): Bundle[] {
     .toSorted((a, b) => (a.output < b.output ? -1 : 1));
 }
 
-function kernelCommit(root: string, manifest: unknown): string {
-  const spec = field(field(manifest, "dependencies"), KERNEL);
-  const pinned =
-    typeof spec === "string" ? /#([0-9a-f]{40})$/.exec(spec)?.[1] : undefined;
-  if (pinned === undefined)
+function pinnedKernelCommit(manifest: unknown): string {
+  const resolved = resolveKernelPin(
+    new Map(
+      typeof manifest === "object" && manifest !== null
+        ? Object.entries(manifest)
+        : [],
+    ),
+  );
+  if (resolved.status === "resolved") return resolved.commit;
+  if (
+    (resolved.status === "missing" || resolved.status === "invalid") &&
+    resolved.source.kind === "dependency"
+  )
     throw new Refusal(
       "bundle_kernel_mismatch",
       `package.json does not pin dependencies["${KERNEL}"] to a full 40-character commit, so no bundle can be stamped.`,
       `pin ${KERNEL} to a full commit, then ${REBUILD}`,
     );
+  const { cause, repair } = kernelPinRefusalText(resolved);
+  throw new Refusal(
+    "bundle_kernel_mismatch",
+    `${cause}, so no bundle can be stamped.`,
+    `${repair}, then ${REBUILD}`,
+  );
+}
+
+function kernelCommit(root: string, manifest: unknown): string {
+  const pinned = pinnedKernelCommit(manifest);
   const lock =
     lstatSync(join(root, "bun.lock"), { throwIfNoEntry: false })?.isFile() ===
     true

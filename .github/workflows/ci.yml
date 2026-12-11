@@ -64,7 +64,7 @@ jobs:
           name: test-results
           path: .test-results/junit.xml
           include-hidden-files: true
-          if-no-files-found: warn
+          if-no-files-found: error
       - name: Check Fallow recorded hits did not grow
         if: github.event_name != 'schedule'
         env:
