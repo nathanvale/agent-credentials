@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-12-11). Implemented in Spec 7 (`fc4ceca`, `8909af2`, `1dbecdb`, `8e7f815`, `7636207`). The first Developer ID notarized run and the first `v*` tag are still pending; the [Security Ledger](security-ledger.md) keeps that row `open-fixable` until a run receipt exists. [ADR 0003](2026-12-10-native-launcher.md) stays accepted and unchanged; this record supersedes only its note that the **Keychain provisioner** was not yet shipped.
+Accepted (2026-12-11). Implemented in Spec 7 (`fc4ceca`, `8909af2`, `1dbecdb`, `8e7f815`, `7636207`). The first Developer ID signed and notarized run passed end to end on `main` ([run 48677383070](https://github.com/nathanvale/agent-credentials/actions/runs/48677383070), with fixes `a51958c` and `799f8d8`); the first `v*` tag is still pending, and the [Security Ledger](security-ledger.md) keeps that row `open-fixable` until a tag run receipt exists. [ADR 0003](2026-12-10-native-launcher.md) stays accepted and unchanged; this record supersedes only its note that the **Keychain provisioner** was not yet shipped.
 
 ## Context
 
