@@ -12,7 +12,7 @@ export const keychainLabelCheck = `${join("/", "usr", "local", "bin", "credentia
 
 const manualSecurityWrite =
   /\bsecurity["']?(?:\s+-\w+(?:\s+[^-\s]\S*)?)*\s+(?:(?:add|delete)-(?:generic|internet)-password|set-(?:generic|internet)-password-partition-list)\b/;
-const installerRun = /(?:^|\s)sh\s+\S*host-installer\.sh\b/;
+const installerRun = /(?:^|\s)sh\s+\S*(?:host-installer|install)\.sh\b/;
 const verifiedGate = /\bgh attestation verify\b.*(?:&&|;\s*then)$/;
 
 function joinShellContinuations(markdown: string): string {
@@ -49,9 +49,12 @@ export function findUnverifiedInstallerRuns(markdown: string): string[] {
   const blocks = verifyBlocks(markdown);
   if (blocks.length === 0) return ["no attestation verify block"];
   return blocks.flatMap((lines) => {
-    const runs = lines.flatMap((line, index) =>
-      installerRun.test(line) ? [lines[index - 1] ?? ""] : [],
-    );
+    const runs = lines.flatMap((line, index) => {
+      const found = installerRun.exec(line);
+      if (found === null) return [];
+      const before = line.slice(0, found.index).trim();
+      return [before === "" ? (lines[index - 1] ?? "") : before];
+    });
     if (runs.length === 0) return ["verify block runs no installer"];
     return runs
       .filter((gate) => !verifiedGate.test(gate))

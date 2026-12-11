@@ -2,11 +2,11 @@
 
 This runbook publishes a signed **Release archive**, installs it on a fresh host with the **Host installer**, moves an ad-hoc macOS host to Developer ID signing, and checks an install from a consumer repository. The design and its residual risks are in [ADR 0004](2026-12-10-release-archive.md) and the [Security Ledger](security-ledger.md).
 
-Status: the workflow, installer and provisioner are shipped and tested, but no Developer ID notarized run or `v*` tag has happened yet. Until the first release, install from source with the [macOS Trust Anchor Setup and Migration Guide](trust-anchor.md).
+Status: the workflow, installer and provisioner are shipped and tested, and the first Developer ID signed and notarized run passed (run 48677383070), but no `v*` tag has happened yet. Until the first release, install from source with the [macOS Trust Anchor Setup and Migration Guide](trust-anchor.md).
 
 ## What a Release Contains
 
-Each tag publishes three archives, `SHA256SUMS.txt`, and a standalone `host-installer.sh`, each with a GitHub Artifact Attestation.
+Each tag publishes three archives, `SHA256SUMS.txt`, a standalone `host-installer.sh`, and `install.sh` (the **Fetching installer**), each with a GitHub Artifact Attestation.
 
 | Archive | `/usr/local/bin/credentials` | `/usr/local/libexec/agent-credentials/` |
 | --- | --- | --- |
@@ -71,7 +71,28 @@ A green `dry_run=false` run is the receipt the ledger's Developer ID row needs.
 
 ## 3. Bootstrap a Fresh Host
 
-Use this on a host with no install yet (`mac-mini`, a new Linux host). The standalone `host-installer.sh` is the first thing you will run, so verify it before it runs:
+Use this on a host with no install yet (`mac-mini`, a new Linux host). It needs `gh`, signed in with `gh auth login`.
+
+### One command
+
+```sh
+R=nathanvale/agent-credentials; V="$(gh release view -R "$R" --json tagName -q .tagName)" && cd "$(mktemp -d)" && gh release download "$V" -R "$R" -p install.sh && gh attestation verify install.sh -R "$R" --signer-workflow "$R/.github/workflows/release.yml" --source-ref "refs/tags/$V" --deny-self-hosted-runners && sh install.sh "$V"
+```
+
+`install.sh` runs only after its own attestation check passes for that tag. Set `V=vX.Y.Z` instead of the lookup to pin a version. It checks the attestation of `host-installer.sh` before running it, runs `stage` in a fresh private folder, then asks for your password once for `install`, which runs with a clean environment and `PATH=/usr/bin:/bin:/usr/sbin:/sbin`:
+
+```text
+Checking agent-credentials vX.Y.Z...
+Verified: checksum, build attestation and Developer ID signatures match release vX.Y.Z.
+Installing into /usr/local needs your password once.
+Installed agent-credentials vX.Y.Z. Try: credentials --version
+```
+
+On Linux the second line names only the checksum and build attestation. `install.sh` prints any `Cutover notice:` or `Restart notice:` from `install`; `--verbose` also shows the digest and every `stage` and `install` line. Every refusal names its cause and its repair, and nothing privileged runs before every check passes.
+
+### Step by step
+
+The standalone `host-installer.sh` is the first thing you will run, so verify it before it runs:
 
 ```sh
 V=vX.Y.Z
@@ -104,7 +125,7 @@ Air-gapped hosts pass `--from-dir <folder with the three assets>` plus either `-
 
 ## 4. Upgrade an Installed Host
 
-The installed installer is **Root-owned**, so it needs no bootstrap check:
+Run the one command from section 3 again. Step by step, the installed installer is **Root-owned**, so it needs no bootstrap check:
 
 ```sh
 /usr/local/libexec/agent-credentials/host-installer.sh stage --version vX.Y.Z --out-dir "$(mktemp -d)"
