@@ -16,6 +16,11 @@
       "approved": "Nathan 8 Dec 21:36 AEDT (#4)"
     },
     {
+      "word": "domain",
+      "reason": "Fixed filename convention for agent skill domain doc rules (docs/agents/domain.md)",
+      "approved": "setup-matt-pocock-skills: fixed docs/agents/ filename required by installed engineering skills"
+    },
+    {
       "word": "milliseconds",
       "reason": "Standard SI duration unit used in Milliseconds and readMilliseconds.",
       "approved": "Nathan 8 Dec 21:36 AEDT (#4)"
@@ -34,6 +39,16 @@
       "word": "shared",
       "reason": "Standard subject-layout folder name src/shared/ defined by agent-cli-kernel.",
       "approved": "Nathan 8 Dec 21:36 AEDT (#4)"
+    },
+    {
+      "word": "tracker",
+      "reason": "Fixed filename convention for agent skill issue tracker config (docs/agents/issue-tracker.md)",
+      "approved": "setup-matt-pocock-skills: fixed docs/agents/ filename required by installed engineering skills"
+    },
+    {
+      "word": "triage",
+      "reason": "Fixed filename convention for agent skill triage label mapping (docs/agents/triage-labels.md)",
+      "approved": "setup-matt-pocock-skills: fixed docs/agents/ filename required by installed engineering skills"
     }
   ]
 }
