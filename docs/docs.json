@@ -23,10 +23,11 @@
       {
         "group": "Architecture Decisions",
         "pages": [
-          "2026-12-09-root-trust-anchor",
-          "2026-12-09-credential-broker",
-          "2026-12-10-native-launcher",
-          "2026-12-10-release-archive"
+          "adr/0001-root-trust-anchor",
+          "adr/0002-credential-broker",
+          "adr/0003-native-launcher",
+          "adr/0004-release-archive",
+          "adr/0005-web-session-handoff"
         ]
       }
     ]

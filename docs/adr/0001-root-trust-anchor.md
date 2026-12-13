@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-12-09). Decision 4 (macOS `zsh` **Launch shim**) is superseded by [ADR 0003](2026-12-10-native-launcher.md).
+Accepted (2026-12-09). Decision 4 (macOS `zsh` **Launch shim**) is superseded by [ADR 0003](0003-native-launcher.md).
 
 ## Context
 

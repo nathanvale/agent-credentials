@@ -4,24 +4,29 @@ How the engineering skills should consume this repo's domain documentation when 
 
 ## Before exploring, read these
 
-- **`GLOSSARY.md`** at the repo root. `GLOSSARY-MAP.md` points at it, and will point at one `GLOSSARY.md` per context if the glossary splits.
-- **Decision records in `docs/`**: the dated files such as `docs/2026-12-10-native-launcher.md` (ADR 0003). Read the ones that touch the area you're about to work in.
+- **`GLOSSARY-MAP.md`** at the repo root. It maps the core `GLOSSARY.md` and the context glossaries (`src/ssh/GLOSSARY.md`, `src/broker/GLOSSARY.md`, `src/web/GLOSSARY.md`). Read the root glossary plus each context glossary relevant to your work.
+- **`docs/adr/`**: sequentially numbered decision records such as `docs/adr/0003-native-launcher.md` (ADR 0003). Read the ones that touch the area you're about to work in.
 
 If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill creates them lazily when terms or decisions actually get resolved.
 
 ## File structure
 
-Single-context repo:
+Multi-context glossary map with repo-wide ADRs:
 
 ```text
 /
-├── GLOSSARY-MAP.md      → GLOSSARY.md
+├── GLOSSARY-MAP.md
 ├── GLOSSARY.md
-├── docs/
-│   ├── 2026-12-09-credential-broker.md
-│   ├── 2026-12-09-root-trust-anchor.md
-│   └── 2026-12-10-native-launcher.md
+├── docs/adr/
+│   ├── 0001-root-trust-anchor.md
+│   ├── 0002-credential-broker.md
+│   ├── 0003-native-launcher.md
+│   ├── 0004-release-archive.md
+│   └── 0005-web-session-handoff.md
 └── src/
+    ├── broker/GLOSSARY.md
+    ├── ssh/GLOSSARY.md
+    └── web/GLOSSARY.md
 ```
 
 ## Use the glossary's vocabulary

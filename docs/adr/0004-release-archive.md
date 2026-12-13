@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-12-11). Implemented in Spec 7 (`fc4ceca`, `8909af2`, `1dbecdb`, `8e7f815`, `7636207`). The first Developer ID signed and notarized run passed end to end on `main` ([run 48677383070](https://github.com/nathanvale/agent-credentials/actions/runs/48677383070), with fixes `a51958c` and `799f8d8`); the first `v*` tag is still pending, and the [Security Ledger](security-ledger.md) keeps that row `open-fixable` until a tag run receipt exists. [ADR 0003](2026-12-10-native-launcher.md) stays accepted and unchanged; this record supersedes only its note that the **Keychain provisioner** was not yet shipped.
+Accepted (2026-12-11). Implemented in Spec 7 (`fc4ceca`, `8909af2`, `1dbecdb`, `8e7f815`, `7636207`). The first Developer ID signed and notarized run passed end to end on `main` ([run 48677383070](https://github.com/nathanvale/agent-credentials/actions/runs/48677383070), with fixes `a51958c` and `799f8d8`); the first `v*` tag is still pending, and the [Security Ledger](../security-ledger.md) keeps that row `open-fixable` until a tag run receipt exists. [ADR 0003](0003-native-launcher.md) stays accepted and unchanged; this record supersedes only its note that the **Keychain provisioner** was not yet shipped.
 
 ## Context
 
@@ -63,7 +63,7 @@ Because `install` re-hashes its own root `0700` copy against the digest on its c
 
 ### 6. Shipped Keychain provisioner
 
-`native/keychain-provisioner.c` reads 1 to 65,536 bytes from a non-TTY stdin, never from arguments. It checks the launcher's **Root chain**, turns off Keychain user interaction, builds the replacement item and its ACL pinned to `/usr/local/bin/credentials`, then deletes any prior item and adds the replacement in the same keychain. `scripts/native-source-scan.ts` fails `check:native` when the source has no `memset_s` call or no Annex K define. Four scanner blind spots and one masked proof assertion are `open-fixable` in the [Security Ledger](security-ledger.md).
+`native/keychain-provisioner.c` reads 1 to 65,536 bytes from a non-TTY stdin, never from arguments. It checks the launcher's **Root chain**, turns off Keychain user interaction, builds the replacement item and its ACL pinned to `/usr/local/bin/credentials`, then deletes any prior item and adds the replacement in the same keychain. `scripts/native-source-scan.ts` fails `check:native` when the source has no `memset_s` call or no Annex K define. Four scanner blind spots and one masked proof assertion are `open-fixable` in the [Security Ledger](../security-ledger.md).
 
 ## Alternatives Rejected
 
@@ -80,4 +80,4 @@ Because `install` re-hashes its own root `0700` copy against the digest on its c
 - **Accepted residual, same-user script swap:** `stage` and the **Fetching installer** (`scripts/fetching-installer.sh`) keep the verified `host-installer.sh` in folders the installing user owns, and root re-checks the archive digest but not that script before running it. A process running as that user can replace it between the check and `sudo`, which is within reach of the same-user agents this design defends against; Developer ID signatures cover the binaries only. Both refuse a temporary folder that other users can write.
 - **Accepted residual, add after delete:** if `SecItemAdd` fails after the prior item is deleted, that item is lost. Every failure a test can reach happens before the delete; rerun the provisioner from the secret's source of record.
 - Linux archives carry the `#!/usr/bin/dash` **Launch shim** and the **Credential broker** binary and have no code signature; attestation and the archive digest are their integrity proof.
-- GitHub settings this design needs (the `release` Environment, its five Apple secrets, and the `v*` tag ruleset) live outside `repository-settings.json`. The [Release Runbook](release-archive.md) sets them up and covers bootstrap, upgrades and the Developer ID cutover.
+- GitHub settings this design needs (the `release` Environment, its five Apple secrets, and the `v*` tag ruleset) live outside `repository-settings.json`. The [Release Runbook](../release-archive.md) sets them up and covers bootstrap, upgrades and the Developer ID cutover.

@@ -1,6 +1,6 @@
 # Release Runbook: Publishing, Installing and Upgrading
 
-This runbook publishes a signed **Release archive**, installs it on a fresh host with the **Host installer**, moves an ad-hoc macOS host to Developer ID signing, and checks an install from a consumer repository. The design and its residual risks are in [ADR 0004](2026-12-10-release-archive.md) and the [Security Ledger](security-ledger.md).
+This runbook publishes a signed **Release archive**, installs it on a fresh host with the **Host installer**, moves an ad-hoc macOS host to Developer ID signing, and checks an install from a consumer repository. The design and its residual risks are in [ADR 0004](adr/0004-release-archive.md) and the [Security Ledger](security-ledger.md).
 
 Status: the workflow, installer and provisioner are shipped and tested, and the first Developer ID signed and notarized run passed (run 48677383070), but no `v*` tag has happened yet. Until the first release, install from source with the [macOS Trust Anchor Setup and Migration Guide](trust-anchor.md).
 

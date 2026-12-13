@@ -79,4 +79,4 @@ Uses the five canonical triage labels (`needs-triage`, `needs-info`, `ready-for-
 
 ### Domain docs
 
-Single-context layout (`GLOSSARY.md` at the repo root, dated decision records in `docs/`). See `docs/agents/domain.md`.
+Multi-context glossary map (`GLOSSARY-MAP.md` linking `GLOSSARY.md` plus `src/{broker,ssh,web}/GLOSSARY.md`, with numbered ADRs in `docs/adr/`). See `docs/agents/domain.md`.

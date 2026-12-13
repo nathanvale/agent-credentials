@@ -6,7 +6,7 @@ Accepted (2026-12-10). Implemented in Spec 6 (`ef13d74`, `bb52dfa`).
 
 ## Context
 
-In Spec 3 ([ADR 0001](2026-12-09-root-trust-anchor.md)), macOS custody placed a `#!/bin/zsh -f` **Launch shim** at `/usr/local/bin/credentials` to invoke the compiled Bun **Release build** at `/usr/local/libexec/agent-credentials/credentials-bin` under `/usr/bin/env -i`. That shim cleared the environment when callers invoked `/usr/local/bin/credentials`, but two structural gaps remained under the macOS same-UID threat model:
+In Spec 3 ([ADR 0001](0001-root-trust-anchor.md)), macOS custody placed a `#!/bin/zsh -f` **Launch shim** at `/usr/local/bin/credentials` to invoke the compiled Bun **Release build** at `/usr/local/libexec/agent-credentials/credentials-bin` under `/usr/bin/env -i`. That shim cleared the environment when callers invoked `/usr/local/bin/credentials`, but two structural gaps remained under the macOS same-UID threat model:
 
 1. **Direct-exec Bun pre-JS environment bypasses**: Because `credentials-bin` is a standalone compiled Bun executable, any same-UID caller could invoke `/usr/local/libexec/agent-credentials/credentials-bin` directly with Bun pre-JS environment variables (`BUN_BE_BUN`, `BUN_OPTIONS`, `BUN_INSPECT`, `BUN_BYTECODE_ORDER_OUT`, `BUN_BYTECODE_DIGEST_OUT`, `BUN_JSC_useSamplingProfiler`), an empty-name environment entry (`""="1"`), or `DYLD_INSERT_LIBRARIES`. If `credentials-bin` held macOS Keychain ACL access, direct invocation could extract Keychain secrets before user JavaScript ran.
 2. **Broad `/usr/bin/security -w` Keychain custody**: Reading `macos-keychain` **Service-account tokens** through `/usr/bin/security find-generic-password -w` required granting ACL access to `/usr/bin/security`, a general-purpose macOS system tool that any same-UID process can invoke directly.
@@ -47,5 +47,5 @@ The small C17 boundary under `native/` is governed by the same repository gates 
 
 - Direct execution of `credentials-bin` with `BUN_*` or `DYLD_*` variables yields zero Keychain access because `credentials-bin` is never trusted by the Keychain.
 - Local builds use ad-hoc signing (`codesign --sign -`), which changes the binary `cdhash` on each rebuild and requires re-pinning Keychain item ACLs locally. Spec 7 eliminates this friction for public releases by signing with an Apple Developer ID certificate and notarizing via `xcrun notarytool`, preserving stable Team ID and designated-requirement identity across upgrades.
-- Linux deployments are unchanged by this ADR and continue using the `#!/usr/bin/dash` **Launch shim** paired with three-UID **Credential broker** isolation ([ADR 0002](2026-12-09-credential-broker.md)).
-- Every verified defense, closed defect, accepted residual, and owning test is tracked in the canonical [Security Ledger](security-ledger.md).
+- Linux deployments are unchanged by this ADR and continue using the `#!/usr/bin/dash` **Launch shim** paired with three-UID **Credential broker** isolation ([ADR 0002](0002-credential-broker.md)).
+- Every verified defense, closed defect, accepted residual, and owning test is tracked in the canonical [Security Ledger](../security-ledger.md).
