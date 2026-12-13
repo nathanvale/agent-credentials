@@ -56,10 +56,10 @@ This is the canonical **Security ledger** for `agent-credentials`. Each item cit
 
 ## Section D: Sequenced Elimination Roadmap
 
-1. **Spec 6 (complete)**: Compiled C **Native launcher**, FD 3 **Keychain pipe**, `/usr/bin/security -w` removal, strict single-block PKCS#8 + canonical ASN.1 DER parser, [ADR 0003](adr/0003-native-launcher.md), and this **Security ledger** (`0b1d41f`, `ef13d74`, `bb52dfa`).
-2. **Spec 7 (code complete; first release pending)**: Developer ID signed and notarized **Release archives**, the **Host installer**, and the **Keychain provisioner** ([ADR 0004](adr/0004-release-archive.md), `fc4ceca`, `8909af2`, `1dbecdb`, `8e7f815`, `7636207`). The `release` Environment is populated and a `dry_run: false` run passed end to end ([run 48677383070](https://github.com/nathanvale/agent-credentials/actions/runs/48677383070)). Next: push `v0.1.0` ([Release Runbook](release-archive.md)).
-3. **Linux three-user pilot rollout**: Deploy the bare-metal `systemd` **Credential broker** ([Linux Credential Broker Setup Guide](credential-broker.md)) and enable broker-backed `credentials ssh` on `broker-client` hosts.
-4. **Spec 2 laptop wrapper cutover**: Complete the **Cutover window** moving every **Wrapper caller** onto `/usr/local/bin/credentials` (or the 1Password desktop app for **Output callers**) and deleting the retired wrapper scripts.
+1. **Spec 6 (complete)**: Compiled C **Native launcher**, FD 3 **Keychain pipe**, `/usr/bin/security -w` removal, strict PKCS#8 + ASN.1 DER parser, [ADR 0003](adr/0003-native-launcher.md), and this ledger (`0b1d41f`, `ef13d74`, `bb52dfa`).
+2. **Spec 7 (code complete; first release pending)**: Developer ID signed and notarized **Release archives**, **Host installer**, and **Keychain provisioner** ([ADR 0004](adr/0004-release-archive.md), `fc4ceca`, `8909af2`, `1dbecdb`, `8e7f815`, `7636207`). A `dry_run: false` run passed end to end ([run 48677383070](https://github.com/nathanvale/agent-credentials/actions/runs/48677383070)); next push `v0.1.0` ([Release Runbook](release-archive.md)).
+3. **Linux three-user pilot rollout**: Deploy bare-metal `systemd` **Credential broker** ([Linux Credential Broker Setup Guide](credential-broker.md)) and enable broker-backed `credentials ssh` on `broker-client` hosts.
+4. **Spec 2 laptop wrapper cutover**: Complete the **Cutover window** moving **Wrapper callers** onto `/usr/local/bin/credentials` (or the 1Password app for **Output callers**) and deleting retired wrapper scripts.
 
 ## Related Documents
 
@@ -67,6 +67,7 @@ This is the canonical **Security ledger** for `agent-credentials`. Each item cit
 - [ADR 0002: Linux Privilege-Separated Credential Broker](adr/0002-credential-broker.md)
 - [ADR 0003: Compiled C Native Launcher and FD 3 Keychain Pipe](adr/0003-native-launcher.md)
 - [ADR 0004: Developer ID Release Archives and the Host Installer](adr/0004-release-archive.md)
+- [ADR 0005: Web Session Brokering via Disposable Login Worker](adr/0005-web-session-handoff.md)
 - [Release Runbook](release-archive.md)
 - [macOS Trust Anchor Setup and Migration Guide](trust-anchor.md)
 - [SSH Signing Guide](ssh-signing.md)
