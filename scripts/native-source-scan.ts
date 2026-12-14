@@ -169,7 +169,7 @@ function scanCSource(source: string): {
     if (ch === '"' || ch === "'") {
       const skipped = skipQuotedLiteral(source, index, ch);
       output.push(source.slice(index, skipped.nextIndex));
-      withoutStringsSingleSpace.push(" ");
+      withoutStringsSingleSpace.push('""');
       index = skipped.nextIndex;
       line += skipped.lines;
       continue;
@@ -194,163 +194,198 @@ function scanCSource(source: string): {
   };
 }
 
+type BranchState = "definitely-true" | "unknown" | "disabled";
+
 type PreprocessorFrame =
   | { readonly kind: "constant-true" }
-  | { readonly kind: "disabled-before-else"; readonly parentActive: boolean }
+  | { readonly kind: "unknown-branch" }
+  | {
+      readonly kind: "disabled-before-else";
+      readonly parentState: "definitely-true" | "unknown";
+    }
   | { readonly kind: "disabled-permanent" };
 
 function joinCLineSplices(source: string): string {
   return source.replace(/\\[ \t]*\r?\n/g, "");
 }
 
-function isPreprocessorZeroCondition(expression: string): boolean {
-  return /^\s*\(*\s*(?:0|0[xX]0+)[uUlL]*\s*\)*\s*$/.test(expression);
-}
-
-function isPreprocessorOneCondition(expression: string): boolean {
-  return /^\s*\(*\s*(?:1|0[xX]0*1)[uUlL]*\s*\)*\s*$/.test(expression);
-}
-
-function isPreprocessorFrameActive(
-  frame: PreprocessorFrame | undefined,
-): boolean {
-  if (frame === undefined) return true;
-  switch (frame.kind) {
-    case "constant-true":
-      return true;
-    case "disabled-before-else":
-    case "disabled-permanent":
-      return false;
-    default: {
-      const unhandled: never = frame;
-      return unhandled;
+function unwrapBalancedParens(expression: string): string {
+  let current = expression.trim();
+  while (current.startsWith("(") && current.endsWith(")")) {
+    let depth = 0;
+    let enclosed = true;
+    for (let index = 0; index < current.length - 1; index += 1) {
+      if (current[index] === "(") depth += 1;
+      else if (current[index] === ")") depth -= 1;
+      if (depth <= 0) {
+        enclosed = false;
+        break;
+      }
     }
+    if (!enclosed) break;
+    current = current.slice(1, -1).trim();
   }
+  return current;
+}
+
+const integerSuffixPattern = "(?:[uU](?:ll|LL|[lL])?|(?:ll|LL|[lL])[uU]?)?";
+const zeroConditionRegex = new RegExp(
+  `^(?:0+|0[xX]0+)${integerSuffixPattern}$`,
+);
+const oneConditionRegex = new RegExp(
+  `^(?:0*1|0[xX]0*1)${integerSuffixPattern}$`,
+);
+
+function classifyCondition(expression: string): "zero" | "one" | "other" {
+  const bare = unwrapBalancedParens(expression);
+  if (zeroConditionRegex.test(bare)) return "zero";
+  if (oneConditionRegex.test(bare)) return "one";
+  return "other";
+}
+
+const frameBranchMap: Readonly<Record<PreprocessorFrame["kind"], BranchState>> =
+  {
+    "constant-true": "definitely-true",
+    "unknown-branch": "unknown",
+    "disabled-before-else": "disabled",
+    "disabled-permanent": "disabled",
+  };
+
+function frameBranchState(frame: PreprocessorFrame | undefined): BranchState {
+  return frame === undefined ? "definitely-true" : frameBranchMap[frame.kind];
 }
 
 function pushIfFrame(
   stack: PreprocessorFrame[],
-  parentActive: boolean,
+  parentState: BranchState,
   expression: string,
 ): void {
-  if (!parentActive) {
+  if (parentState === "disabled") {
     stack.push({ kind: "disabled-permanent" });
     return;
   }
-  if (isPreprocessorZeroCondition(expression)) {
-    stack.push({ kind: "disabled-before-else", parentActive: true });
-    return;
-  }
-  if (isPreprocessorOneCondition(expression)) {
+  const cond = classifyCondition(expression);
+  if (cond === "zero") {
+    stack.push({ kind: "disabled-before-else", parentState });
+  } else if (cond === "one" && parentState === "definitely-true") {
     stack.push({ kind: "constant-true" });
-    return;
+  } else {
+    stack.push({ kind: "unknown-branch" });
   }
-  stack.push({ kind: "disabled-permanent" });
 }
 
 function transitionElifFrame(
   top: PreprocessorFrame,
   expression: string,
 ): PreprocessorFrame {
-  switch (top.kind) {
-    case "constant-true":
-    case "disabled-permanent":
-      return { kind: "disabled-permanent" };
-    case "disabled-before-else":
-      if (!top.parentActive || isPreprocessorZeroCondition(expression)) {
-        return top;
-      }
-      return isPreprocessorOneCondition(expression)
-        ? { kind: "constant-true" }
-        : { kind: "disabled-permanent" };
-    default: {
-      const unhandled: never = top;
-      return unhandled;
-    }
+  if (top.kind !== "disabled-before-else") {
+    return { kind: "disabled-permanent" };
   }
+  const cond = classifyCondition(expression);
+  if (cond === "zero") return top;
+  return cond === "one" && top.parentState === "definitely-true"
+    ? { kind: "constant-true" }
+    : { kind: "unknown-branch" };
 }
 
 function transitionElseFrame(top: PreprocessorFrame): PreprocessorFrame {
-  switch (top.kind) {
-    case "constant-true":
-    case "disabled-permanent":
-      return { kind: "disabled-permanent" };
-    case "disabled-before-else":
-      return top.parentActive
-        ? { kind: "constant-true" }
-        : { kind: "disabled-permanent" };
-    default: {
-      const unhandled: never = top;
-      return unhandled;
-    }
+  if (top.kind !== "disabled-before-else") {
+    return { kind: "disabled-permanent" };
   }
+  return top.parentState === "definitely-true"
+    ? { kind: "constant-true" }
+    : { kind: "unknown-branch" };
 }
 
 function applyPreprocessorDirective(
   stack: PreprocessorFrame[],
   kind: string,
   expression: string,
-): void {
-  const parentActive = isPreprocessorFrameActive(stack[stack.length - 1]);
+): boolean {
+  const parentState = frameBranchState(stack[stack.length - 1]);
   switch (kind) {
     case "if":
-      pushIfFrame(stack, parentActive, expression);
-      return;
+      pushIfFrame(stack, parentState, expression);
+      return true;
     case "ifdef":
     case "ifndef":
-      stack.push({ kind: "disabled-permanent" });
-      return;
+      stack.push(
+        parentState === "disabled"
+          ? { kind: "disabled-permanent" }
+          : { kind: "unknown-branch" },
+      );
+      return true;
     case "elif": {
       const top = stack.pop();
-      if (top !== undefined) stack.push(transitionElifFrame(top, expression));
-      return;
+      if (top === undefined) return false;
+      stack.push(transitionElifFrame(top, expression));
+      return true;
     }
     case "else": {
       const top = stack.pop();
-      if (top !== undefined) stack.push(transitionElseFrame(top));
-      return;
+      if (top === undefined) return false;
+      stack.push(transitionElseFrame(top));
+      return true;
     }
     case "endif":
-      stack.pop();
-      return;
+      return stack.pop() !== undefined;
     default:
-      return;
+      return false;
   }
 }
 
-function stripDisabledPreprocessorBlocks(code: string): string {
+type PreprocessorScan =
+  | { readonly ok: false }
+  | {
+      readonly ok: true;
+      readonly definitelyActive: string;
+      readonly possiblyActive: string;
+    };
+
+function partitionPreprocessorBlocks(code: string): PreprocessorScan {
   const stack: PreprocessorFrame[] = [];
-  const activeLines: string[] = [];
+  const definitelyActiveLines: string[] = [];
+  const possiblyActiveLines: string[] = [];
   for (const line of code.split("\n")) {
     const directive =
       /^\s*(?:#|%:)\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$/.exec(line);
     if (directive?.[1] !== undefined) {
-      applyPreprocessorDirective(stack, directive[1], directive[2] ?? "");
+      if (!applyPreprocessorDirective(stack, directive[1], directive[2] ?? ""))
+        return { ok: false };
       continue;
     }
-    if (isPreprocessorFrameActive(stack[stack.length - 1])) {
-      activeLines.push(line);
-    }
+    const state = frameBranchState(stack[stack.length - 1]);
+    if (state === "definitely-true") definitelyActiveLines.push(line);
+    if (state !== "disabled") possiblyActiveLines.push(line);
   }
-  return activeLines.join("\n");
+  if (stack.length !== 0) return { ok: false };
+  return {
+    ok: true,
+    definitelyActive: definitelyActiveLines.join("\n"),
+    possiblyActive: possiblyActiveLines.join("\n"),
+  };
 }
 
 export function checkSecretZeroization(source: string): boolean {
   const singleSpace = scanCSource(source).withoutStringsSingleSpace;
-  const activeCode = stripDisabledPreprocessorBlocks(
-    joinCLineSplices(singleSpace),
-  );
+  const scanned = partitionPreprocessorBlocks(joinCLineSplices(singleSpace));
+  if (!scanned.ok) return false;
+  const exactAnnexKPattern =
+    /^[ \t]*(?:#|%:)[ \t]*define[ \t]+__STDC_WANT_LIB_EXT1__[ \t]+1[ \t\r]*$/m;
+  const allAnnexKDefines =
+    scanned.possiblyActive.match(
+      /^[ \t]*(?:#|%:)[ \t]*define[ \t]+__STDC_WANT_LIB_EXT1__\b.*$/gm,
+    ) ?? [];
   const hasAnnexKDefine =
-    /^[ \t]*(?:#|%:)[ \t]*define[ \t]+__STDC_WANT_LIB_EXT1__[ \t]+1[ \t\r]*$/m.test(
-      activeCode,
-    );
+    exactAnnexKPattern.test(scanned.definitelyActive) &&
+    allAnnexKDefines.every((line) => exactAnnexKPattern.test(line));
   const hasAnnexKUndef =
     /^[ \t]*(?:#|%:)[ \t]*undef[ \t]+__STDC_WANT_LIB_EXT1__\b/m.test(
-      activeCode,
+      scanned.possiblyActive,
     );
   const hasSecretBufferWipe =
     /\bmemset_s\s*\(\s*secret_buffer\s*,\s*sizeof\s*\(\s*secret_buffer\s*\)\s*,\s*0\s*,\s*sizeof\s*\(\s*secret_buffer\s*\)\s*\)/.test(
-      activeCode,
+      scanned.definitelyActive,
     );
   return hasAnnexKDefine && !hasAnnexKUndef && hasSecretBufferWipe;
 }

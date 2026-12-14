@@ -269,6 +269,8 @@ export const zeroizationDisabledFaults: readonly (readonly [string, string])[] =
     ],
     ["ifdef-unknown", `#ifdef NEVER_DEFINED\n${secretBufferWipeCall}\n#endif`],
     ["if-zero-plus-zero", `#if 0+0\n${secretBufferWipeCall}\n#endif`],
+    ["if-unbalanced-paren", `#if (1\n${secretBufferWipeCall}\n#endif`],
+    ["if-invalid-suffix", `#if 1UU\n${secretBufferWipeCall}\n#endif`],
     ["size-zero-wipe", "(void)memset_s(secret_buffer, 0, 0, 0);"],
   ];
 
@@ -279,8 +281,23 @@ export const zeroizationAnnexKFaults: readonly (readonly [string, string])[] = [
     "annex-k-comment-sum",
     "#define __STDC_WANT_LIB_EXT1__ 1 /* Platform:\n*/ +1",
   ],
+  ["annex-k-trailing-string", '#define __STDC_WANT_LIB_EXT1__ 1 "extra"'],
   ["annex-k-zero", "#define __STDC_WANT_LIB_EXT1__ 0"],
   ["annex-k-trailing", "#define __STDC_WANT_LIB_EXT1__ 1 2"],
+  [
+    "annex-k-redefined-zero",
+    "#define __STDC_WANT_LIB_EXT1__ 1\n#define __STDC_WANT_LIB_EXT1__ 0",
+  ],
+  [
+    "annex-k-redefined-zero-nested",
+    "#define __STDC_WANT_LIB_EXT1__ 1\n#ifdef NEVER\n#define __STDC_WANT_LIB_EXT1__ 0\n#endif",
+  ],
+  [
+    "annex-k-ifdef-undef",
+    "#define __STDC_WANT_LIB_EXT1__ 1\n#ifdef __STDC_WANT_LIB_EXT1__\n#undef __STDC_WANT_LIB_EXT1__\n#endif",
+  ],
+  ["annex-k-unterminated-if", "#define __STDC_WANT_LIB_EXT1__ 1\n#if 1\n"],
+  ["annex-k-stray-endif", "#define __STDC_WANT_LIB_EXT1__ 1\n#endif\n"],
 ];
 
 export function stripAsanSymbolizerWarnings(stderr: string): string {

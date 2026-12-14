@@ -150,11 +150,26 @@ describe("keychain provisioner static gates and helpers (cross-platform)", () =>
       ).toBe(false);
     }
 
-    expect(
-      checkSecretZeroization(
-        `${withoutSecretBufferWipe}\n#if 0\nint unused = 0;\n#else\n${secretBufferWipeCall}\n#endif\n`,
-      ),
-    ).toBe(true);
+    for (const [label, snippet] of [
+      [
+        "else-after-if0",
+        `#if 0\nint unused = 0;\n#else\n${secretBufferWipeCall}\n#endif`,
+      ],
+      ["balanced-paren-if1", `#if (1)\n${secretBufferWipeCall}\n#endif`],
+      [
+        "if0-undef-ignored",
+        `#if 0\n#undef __STDC_WANT_LIB_EXT1__\n#endif\n${secretBufferWipeCall}`,
+      ],
+      [
+        "repeated-identical-define",
+        `#define __STDC_WANT_LIB_EXT1__ 1\n${secretBufferWipeCall}`,
+      ],
+    ] as const) {
+      expect(
+        checkSecretZeroization(`${withoutSecretBufferWipe}\n${snippet}\n`),
+        label,
+      ).toBe(true);
+    }
     expect(
       checkSecretZeroization(
         realSource.replaceAll(
