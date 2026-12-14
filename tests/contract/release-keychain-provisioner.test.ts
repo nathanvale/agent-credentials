@@ -7,7 +7,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { extractProvisionerSetupGenerator } from "../support/keychain-provisioner-fixtures.ts";
+import {
+  extractProvisionerSetupGenerator,
+  verifyReleaseProvisionerScript,
+} from "../support/keychain-provisioner-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
 
 const repoRoot = join(import.meta.dir, "../..");
@@ -283,4 +286,62 @@ describe("release keychain provisioner proof names each failed check", () => {
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("verifyReleaseProvisionerScript rejects masked or commented denial assertions", () => {
+    const scriptText = readFileSync(proofScriptPath, "utf8");
+    expect(verifyReleaseProvisionerScript(scriptText)).toEqual([]);
+
+    const maskCases: readonly (readonly [string, string, string, string])[] = [
+      [
+        "bin-a-out-or-true",
+        "verify-acl-denial",
+        '[ "$bin_a_out" = "$expected_denied" ] || refuse "bin-reader read of item-a did not return $expected_denied." "$acl_repair"',
+        '[ "$bin_a_out" = "$expected_denied" ] || refuse "bin-reader read of item-a did not return $expected_denied." "$acl_repair" || true',
+      ],
+      [
+        "prov-a-out-or-colon",
+        "verify-acl-denial",
+        '[ "$prov_a_out" = "$expected_denied" ] || refuse "prov-reader read of item-a did not return $expected_denied." "$acl_repair"',
+        '[ "$prov_a_out" = "$expected_denied" ] || refuse "prov-reader read of item-a did not return $expected_denied." "$acl_repair" || :',
+      ],
+      [
+        "bin-a-rc-commented",
+        "verify-acl-denial",
+        '    [ "$bin_a_rc" -eq 1 ] || refuse',
+        '    # [ "$bin_a_rc" -eq 1 ] || refuse',
+      ],
+      [
+        "prov-a-rc-true-prefix",
+        "verify-acl-denial",
+        '    [ "$prov_a_rc" -eq 1 ] || refuse',
+        '    true || [ "$prov_a_rc" -eq 1 ] || refuse',
+      ],
+      [
+        "bin-a-out-line-continuation-true",
+        "verify-acl-denial",
+        '    [ "$bin_a_out" = "$expected_denied" ] || refuse',
+        '    true || \\\n    [ "$bin_a_out" = "$expected_denied" ] || refuse',
+      ],
+      [
+        "prov-b-out-or-true",
+        "verify-item-b-secret",
+        '[ "$prov_b_out" = "$expected_denied" ] || refuse "prov-reader read of item-b did not return $expected_denied." "check that item-b\'s ACL trusts only sibling-bin-reader, then rerun verify."',
+        '[ "$prov_b_out" = "$expected_denied" ] || refuse "prov-reader read of item-b did not return $expected_denied." "check that item-b\'s ACL trusts only sibling-bin-reader, then rerun verify." || true',
+      ],
+      [
+        "bin-b-out-semicolon-true",
+        "verify-item-b-secret",
+        '[ "$bin_b_out" = "ITEM_B_BIN_SECRET" ] || refuse "sibling-bin-reader read of item-b did not return the provisioned value." "check that credentials-provisioner bound item-b to sibling-bin-reader, then rerun verify."',
+        '[ "$bin_b_out" = "ITEM_B_BIN_SECRET" ] || refuse "sibling-bin-reader read of item-b did not return the provisioned value." "check that credentials-provisioner bound item-b to sibling-bin-reader, then rerun verify."; true',
+      ],
+    ];
+    for (const [label, expectedRule, target, replacement] of maskCases) {
+      const mutated = scriptText.replace(target, replacement);
+      expect(mutated, label).not.toBe(scriptText);
+      expect(
+        verifyReleaseProvisionerScript(mutated).map((item) => item.rule),
+        label,
+      ).toContain(expectedRule);
+    }
+  });
 });

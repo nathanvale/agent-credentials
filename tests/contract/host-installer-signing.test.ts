@@ -184,7 +184,10 @@ describe("host-installer signing, entitlements, Team ID, and cutover controls", 
       expect(upgraded.exitCode).toBe(0);
       expect(upgraded.stdout).toContain("Cutover notice:");
       expect(upgraded.stdout).toContain("credentials-provisioner");
-      expect(upgraded.stdout).toContain("credentials check --json");
+      expect(upgraded.stdout).toContain(
+        "credentials check --label <label> --json",
+      );
+      expect(upgraded.stdout).not.toContain("credentials check --json");
     });
   });
 

@@ -124,7 +124,7 @@ rbk() {
 adh() { codesign -dv "$1" 2>&1 | grep -Fq Signature=adhoc; }
 pdir() {
   pr="pass --out-dir \"\$(mktemp -d)\"."; [ -L "$OO" ] || (umask 077; mkdir -p "$OO") || :
-  okc "$OO" d "$U0" || fail "Out-dir not a private, unlinked folder you own: $OO." "$pr"
+  okc "$OO" d "$U0" || fail "Out-dir must be a caller-owned directory, not a symlink, and not group- or world-writable: $OO." "$pr"
   OO="$(cd "$OO" && pwd -P)"; p="$OO"
   while [ -n "$p" ]; do p="${p%/*}"; fx "${p:-/}" \( -user 0 -o -user "$U0" \) \( -perm -1000 -o ! -perm -020 ! -perm -002 \) || fail "Out-dir parent writable by others: ${p:-/}." "$pr"; done
 }
@@ -161,7 +161,7 @@ cinst() {
   for d do if [ ! -e "$d" ] && [ ! -L "$d" ]; then mkdir -p "$d"; chmod 0755 "$d"; chr "$d"; fi; cst "$d" d "$OU"; done
   for p in $M; do x="$rp/${p#*:}"; [ ! -L "$x" ] || fail "Symlink: $x."; [ ! -e "$x" ] || [ -f "$x" ] || fail "Not a regular file: $x."; prep "$x" "${x%/*}" "$ex/${p%%:*}"; done
   tb="$rp/bin/$CR"; if adh "$tb" && ! adh "$ex/$CR"; then
-    printf 'Cutover notice: re-provision with %s/%s/credentials-provisioner and verify %s/bin/credentials check --json.\n' "$UL" "$LD" "$UL"
+    printf 'Cutover notice: re-provision every Keychain item with %s/%s/credentials-provisioner and verify each re-provisioned label with %s/bin/credentials check --label <label> --json.\n' "$UL" "$LD" "$UL"
   fi
   SW=1; ok=1; while IFS= read -r d && IFS= read -r _ && IFS= read -r s; do
     [ "$d" = "$tb" ] && { nb="$s"; continue; }; mv -f "$s" "$d" || { ok=0; break; }

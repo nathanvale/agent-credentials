@@ -253,6 +253,53 @@ export function destroyDarwinProvisionerWorkspace(
   if (failures.length > 0) throw new Error(failures.join("\n"));
 }
 
+export const secretBufferWipeCall =
+  "(void)memset_s(secret_buffer, sizeof(secret_buffer), 0, sizeof(secret_buffer));";
+
+export const zeroizationDisabledFaults: readonly (readonly [string, string])[] =
+  [
+    ["if-zero-only", `#if 0\n${secretBufferWipeCall}\n#endif`],
+    [
+      "if-multiline-comment-zero",
+      `#if /* Platform:\n*/ 0\n${secretBufferWipeCall}\n#endif`,
+    ],
+    [
+      "nested-if-zero",
+      `#if 0\n#if 1\nint a = 0;\n#else\n${secretBufferWipeCall}\n#endif\n#endif`,
+    ],
+    ["ifdef-unknown", `#ifdef NEVER_DEFINED\n${secretBufferWipeCall}\n#endif`],
+    ["if-zero-plus-zero", `#if 0+0\n${secretBufferWipeCall}\n#endif`],
+    ["if-unbalanced-paren", `#if (1\n${secretBufferWipeCall}\n#endif`],
+    ["if-invalid-suffix", `#if 1UU\n${secretBufferWipeCall}\n#endif`],
+    ["size-zero-wipe", "(void)memset_s(secret_buffer, 0, 0, 0);"],
+  ];
+
+export const zeroizationAnnexKFaults: readonly (readonly [string, string])[] = [
+  ["annex-k-sum", "#define __STDC_WANT_LIB_EXT1__ 1+1"],
+  ["annex-k-spliced-sum", "#define __STDC_WANT_LIB_EXT1__ 1\\\n+1"],
+  [
+    "annex-k-comment-sum",
+    "#define __STDC_WANT_LIB_EXT1__ 1 /* Platform:\n*/ +1",
+  ],
+  ["annex-k-trailing-string", '#define __STDC_WANT_LIB_EXT1__ 1 "extra"'],
+  ["annex-k-zero", "#define __STDC_WANT_LIB_EXT1__ 0"],
+  ["annex-k-trailing", "#define __STDC_WANT_LIB_EXT1__ 1 2"],
+  [
+    "annex-k-redefined-zero",
+    "#define __STDC_WANT_LIB_EXT1__ 1\n#define __STDC_WANT_LIB_EXT1__ 0",
+  ],
+  [
+    "annex-k-redefined-zero-nested",
+    "#define __STDC_WANT_LIB_EXT1__ 1\n#ifdef NEVER\n#define __STDC_WANT_LIB_EXT1__ 0\n#endif",
+  ],
+  [
+    "annex-k-ifdef-undef",
+    "#define __STDC_WANT_LIB_EXT1__ 1\n#ifdef __STDC_WANT_LIB_EXT1__\n#undef __STDC_WANT_LIB_EXT1__\n#endif",
+  ],
+  ["annex-k-unterminated-if", "#define __STDC_WANT_LIB_EXT1__ 1\n#if 1\n"],
+  ["annex-k-stray-endif", "#define __STDC_WANT_LIB_EXT1__ 1\n#endif\n"],
+];
+
 export function stripAsanSymbolizerWarnings(stderr: string): string {
   return stderr
     .split(/\r?\n/)
@@ -282,6 +329,23 @@ export function extractProvisionerSetupGenerator(
 ): string | undefined {
   const match = scriptText.match(/bun - <<'EOF'\r?\n([\s\S]*?)\r?\nEOF/);
   return match?.[1];
+}
+
+const shellQuotedArg = `(?:"(?:[^"\\\\]|\\\\.)*"|'[^']*')`;
+
+function escapeRegExpLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasUnmaskedRefuseAssertion(
+  scriptText: string,
+  condition: string,
+): boolean {
+  const joined = scriptText.replace(/\\\r?\n/g, "");
+  const pattern = new RegExp(
+    `^[ \\t]*${escapeRegExpLiteral(condition)}[ \\t]+\\|\\|[ \\t]+refuse[ \\t]+${shellQuotedArg}[ \\t]+${shellQuotedArg}(?:[ \\t]+\\d+)?[ \\t]*$`,
+  );
+  return joined.split(/\r?\n/).some((line) => pattern.test(line));
 }
 
 export function verifyReleaseProvisionerScript(
@@ -315,10 +379,16 @@ export function verifyReleaseProvisionerScript(
       "verify-acl-denial",
       scriptText.includes("verify)") &&
         scriptText.includes("-25293") &&
-        scriptText.includes(
-          '[ "$bin_a_out" = "$expected_denied" ] || refuse',
+        hasUnmaskedRefuseAssertion(scriptText, '[ "$bin_a_rc" -eq 1 ]') &&
+        hasUnmaskedRefuseAssertion(
+          scriptText,
+          '[ "$bin_a_out" = "$expected_denied" ]',
         ) &&
-        scriptText.includes('[ "$prov_a_out" = "$expected_denied" ] || refuse'),
+        hasUnmaskedRefuseAssertion(scriptText, '[ "$prov_a_rc" -eq 1 ]') &&
+        hasUnmaskedRefuseAssertion(
+          scriptText,
+          '[ "$prov_a_out" = "$expected_denied" ]',
+        ),
     ],
     [
       "provision-exec",
@@ -333,10 +403,16 @@ export function verifyReleaseProvisionerScript(
     [
       "verify-item-b-secret",
       scriptText.includes("ITEM_B_BIN_SECRET") &&
-        scriptText.includes(
-          '[ "$bin_b_out" = "ITEM_B_BIN_SECRET" ] || refuse',
+        hasUnmaskedRefuseAssertion(scriptText, '[ "$bin_b_rc" -eq 0 ]') &&
+        hasUnmaskedRefuseAssertion(
+          scriptText,
+          '[ "$bin_b_out" = "ITEM_B_BIN_SECRET" ]',
         ) &&
-        scriptText.includes('[ "$prov_b_out" = "$expected_denied" ] || refuse'),
+        hasUnmaskedRefuseAssertion(scriptText, '[ "$prov_b_rc" -eq 1 ]') &&
+        hasUnmaskedRefuseAssertion(
+          scriptText,
+          '[ "$prov_b_out" = "$expected_denied" ]',
+        ),
     ],
   ];
   return checks
