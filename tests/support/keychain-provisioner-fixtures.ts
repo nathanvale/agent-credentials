@@ -253,6 +253,36 @@ export function destroyDarwinProvisionerWorkspace(
   if (failures.length > 0) throw new Error(failures.join("\n"));
 }
 
+export const secretBufferWipeCall =
+  "(void)memset_s(secret_buffer, sizeof(secret_buffer), 0, sizeof(secret_buffer));";
+
+export const zeroizationDisabledFaults: readonly (readonly [string, string])[] =
+  [
+    ["if-zero-only", `#if 0\n${secretBufferWipeCall}\n#endif`],
+    [
+      "if-multiline-comment-zero",
+      `#if /* Platform:\n*/ 0\n${secretBufferWipeCall}\n#endif`,
+    ],
+    [
+      "nested-if-zero",
+      `#if 0\n#if 1\nint a = 0;\n#else\n${secretBufferWipeCall}\n#endif\n#endif`,
+    ],
+    ["ifdef-unknown", `#ifdef NEVER_DEFINED\n${secretBufferWipeCall}\n#endif`],
+    ["if-zero-plus-zero", `#if 0+0\n${secretBufferWipeCall}\n#endif`],
+    ["size-zero-wipe", "(void)memset_s(secret_buffer, 0, 0, 0);"],
+  ];
+
+export const zeroizationAnnexKFaults: readonly (readonly [string, string])[] = [
+  ["annex-k-sum", "#define __STDC_WANT_LIB_EXT1__ 1+1"],
+  ["annex-k-spliced-sum", "#define __STDC_WANT_LIB_EXT1__ 1\\\n+1"],
+  [
+    "annex-k-comment-sum",
+    "#define __STDC_WANT_LIB_EXT1__ 1 /* Platform:\n*/ +1",
+  ],
+  ["annex-k-zero", "#define __STDC_WANT_LIB_EXT1__ 0"],
+  ["annex-k-trailing", "#define __STDC_WANT_LIB_EXT1__ 1 2"],
+];
+
 export function stripAsanSymbolizerWarnings(stderr: string): string {
   return stderr
     .split(/\r?\n/)
@@ -294,10 +324,11 @@ function hasUnmaskedRefuseAssertion(
   scriptText: string,
   condition: string,
 ): boolean {
+  const joined = scriptText.replace(/\\\r?\n/g, "");
   const pattern = new RegExp(
     `^[ \\t]*${escapeRegExpLiteral(condition)}[ \\t]+\\|\\|[ \\t]+refuse[ \\t]+${shellQuotedArg}[ \\t]+${shellQuotedArg}(?:[ \\t]+\\d+)?[ \\t]*$`,
   );
-  return scriptText.split(/\r?\n/).some((line) => pattern.test(line));
+  return joined.split(/\r?\n/).some((line) => pattern.test(line));
 }
 
 export function verifyReleaseProvisionerScript(

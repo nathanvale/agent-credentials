@@ -317,6 +317,12 @@ describe("release keychain provisioner proof names each failed check", () => {
         '    true || [ "$prov_a_rc" -eq 1 ] || refuse',
       ],
       [
+        "bin-a-out-line-continuation-true",
+        "verify-acl-denial",
+        '    [ "$bin_a_out" = "$expected_denied" ] || refuse',
+        '    true || \\\n    [ "$bin_a_out" = "$expected_denied" ] || refuse',
+      ],
+      [
         "prov-b-out-or-true",
         "verify-item-b-secret",
         '[ "$prov_b_out" = "$expected_denied" ] || refuse "prov-reader read of item-b did not return $expected_denied." "check that item-b\'s ACL trusts only sibling-bin-reader, then rerun verify."',

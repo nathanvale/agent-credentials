@@ -15,7 +15,10 @@ import {
   type DarwinProvisionerWorkspace,
   destroyDarwinProvisionerWorkspace,
   runProvisionerCommand,
+  secretBufferWipeCall,
   stripAsanSymbolizerWarnings,
+  zeroizationAnnexKFaults,
+  zeroizationDisabledFaults,
 } from "../support/keychain-provisioner-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
 
@@ -85,33 +88,29 @@ describe("keychain provisioner static gates and helpers (cross-platform)", () =>
     expect(withoutAnnexK).not.toBe(realSource);
     expect(checkSecretZeroization(withoutAnnexK)).toBe(false);
 
-    const decoyVariants: readonly {
-      readonly label: string;
-      readonly source: string;
-    }[] = [
-      {
-        label: "line-comment-decoy",
-        source: `${withoutMemset}\n// Platform: memset_s(buf, 1, 0, 1);\n`,
-      },
-      {
-        label: "block-comment-decoy",
-        source: `${withoutMemset}\n/* Platform: memset_s(buf, 1, 0, 1); */\n`,
-      },
-      {
-        label: "string-literal-decoy",
-        source: `${withoutMemset}\nconst char *d = "memset_s(buf, 1, 0, 1)";\n`,
-      },
-      {
-        label: "define-in-string-decoy",
-        source: `${withoutAnnexK}\nconst char *d = "#define __STDC_WANT_LIB_EXT1__ 1";\n`,
-      },
-      {
-        label: "define-in-comment-decoy",
-        source: `${withoutAnnexK}\n/* Platform: #define __STDC_WANT_LIB_EXT1__ 1 */\n`,
-      },
-    ];
-    for (const variant of decoyVariants) {
-      expect(checkSecretZeroization(variant.source), variant.label).toBe(false);
+    for (const [label, source] of [
+      [
+        "line-comment-decoy",
+        `${withoutMemset}\n// Platform: memset_s(buf, 1, 0, 1);\n`,
+      ],
+      [
+        "block-comment-decoy",
+        `${withoutMemset}\n/* Platform: memset_s(buf, 1, 0, 1); */\n`,
+      ],
+      [
+        "string-literal-decoy",
+        `${withoutMemset}\nconst char *d = "memset_s(buf, 1, 0, 1)";\n`,
+      ],
+      [
+        "define-in-string-decoy",
+        `${withoutAnnexK}\nconst char *d = "#define __STDC_WANT_LIB_EXT1__ 1";\n`,
+      ],
+      [
+        "define-in-comment-decoy",
+        `${withoutAnnexK}\n/* Platform: #define __STDC_WANT_LIB_EXT1__ 1 */\n`,
+      ],
+    ] as const) {
+      expect(checkSecretZeroization(source), label).toBe(false);
     }
 
     const fixtureRoot = testFolder("ac-74-memset-gate-");
@@ -144,27 +143,28 @@ describe("keychain provisioner static gates and helpers (cross-platform)", () =>
     expect(withoutSecretBufferWipe).toContain("memset_s(&extra,");
     expect(checkSecretZeroization(withoutSecretBufferWipe)).toBe(false);
 
-    const ifZeroOnly = `${withoutSecretBufferWipe}\n#if 0\n(void)memset_s(secret_buffer, sizeof(secret_buffer), 0, sizeof(secret_buffer));\n#endif\n`;
-    expect(checkSecretZeroization(ifZeroOnly)).toBe(false);
+    for (const [label, snippet] of zeroizationDisabledFaults) {
+      expect(
+        checkSecretZeroization(`${withoutSecretBufferWipe}\n${snippet}\n`),
+        label,
+      ).toBe(false);
+    }
 
-    const ifZeroElseActive = `${withoutSecretBufferWipe}\n#if 0\nint unused = 0;\n#else\n(void)memset_s(secret_buffer, sizeof(secret_buffer), 0, sizeof(secret_buffer));\n#endif\n`;
-    expect(checkSecretZeroization(ifZeroElseActive)).toBe(true);
+    expect(
+      checkSecretZeroization(
+        `${withoutSecretBufferWipe}\n#if 0\nint unused = 0;\n#else\n${secretBufferWipeCall}\n#endif\n`,
+      ),
+    ).toBe(true);
+    expect(
+      checkSecretZeroization(
+        realSource.replaceAll(
+          "memset_s(secret_buffer,",
+          "memset\\\n_s(secret_buffer,",
+        ),
+      ),
+    ).toBe(true);
 
-    const nestedIfZero = `${withoutSecretBufferWipe}\n#if 0\n#if 1\nint a = 0;\n#else\n(void)memset_s(secret_buffer, sizeof(secret_buffer), 0, sizeof(secret_buffer));\n#endif\n#endif\n`;
-    expect(checkSecretZeroization(nestedIfZero)).toBe(false);
-
-    const splicedValid = realSource.replaceAll(
-      "memset_s(secret_buffer,",
-      "memset\\\n_s(secret_buffer,",
-    );
-    expect(checkSecretZeroization(splicedValid)).toBe(true);
-
-    for (const [label, macroLine] of [
-      ["annex-k-sum", "#define __STDC_WANT_LIB_EXT1__ 1+1"],
-      ["annex-k-spliced-sum", "#define __STDC_WANT_LIB_EXT1__ 1\\\n+1"],
-      ["annex-k-zero", "#define __STDC_WANT_LIB_EXT1__ 0"],
-      ["annex-k-trailing", "#define __STDC_WANT_LIB_EXT1__ 1 2"],
-    ] as const) {
+    for (const [label, macroLine] of zeroizationAnnexKFaults) {
       const badMacro = realSource.replace(
         "#define __STDC_WANT_LIB_EXT1__ 1",
         macroLine,

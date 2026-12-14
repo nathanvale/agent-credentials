@@ -147,25 +147,21 @@ function scanCommentAtSlash(
   return undefined;
 }
 
-function blankLines(lines: number): string {
-  return lines > 0 ? "\n".repeat(lines) : " ";
-}
-
 function scanCSource(source: string): {
   readonly comments: NativeComment[];
   readonly stripped: string;
-  readonly withoutStrings: string;
+  readonly withoutStringsSingleSpace: string;
 } {
   const comments: NativeComment[] = [];
   const output: string[] = [];
-  const withoutStrings: string[] = [];
+  const withoutStringsSingleSpace: string[] = [];
   let index = 0;
   let line = 1;
   while (index < source.length) {
     const ch = source[index];
     if (ch === "\n") {
       output.push("\n");
-      withoutStrings.push("\n");
+      withoutStringsSingleSpace.push("\n");
       line += 1;
       index += 1;
       continue;
@@ -173,7 +169,7 @@ function scanCSource(source: string): {
     if (ch === '"' || ch === "'") {
       const skipped = skipQuotedLiteral(source, index, ch);
       output.push(source.slice(index, skipped.nextIndex));
-      withoutStrings.push(blankLines(skipped.lines));
+      withoutStringsSingleSpace.push(" ");
       index = skipped.nextIndex;
       line += skipped.lines;
       continue;
@@ -182,30 +178,29 @@ function scanCSource(source: string): {
     if (comment !== undefined) {
       comments.push({ line, body: comment.body });
       output.push("\n".repeat(comment.lines));
-      withoutStrings.push(blankLines(comment.lines));
+      withoutStringsSingleSpace.push(" ");
       index = comment.nextIndex;
       line += comment.lines;
       continue;
     }
     output.push(ch ?? "");
-    withoutStrings.push(ch ?? "");
+    withoutStringsSingleSpace.push(ch ?? "");
     index += 1;
   }
   return {
     comments,
     stripped: output.join(""),
-    withoutStrings: withoutStrings.join(""),
+    withoutStringsSingleSpace: withoutStringsSingleSpace.join(""),
   };
 }
 
 type PreprocessorFrame =
   | { readonly kind: "constant-true" }
-  | { readonly kind: "unknown-branch" }
   | { readonly kind: "disabled-before-else"; readonly parentActive: boolean }
   | { readonly kind: "disabled-permanent" };
 
 function joinCLineSplices(source: string): string {
-  return source.replace(/\\\r?\n/g, "");
+  return source.replace(/\\[ \t]*\r?\n/g, "");
 }
 
 function isPreprocessorZeroCondition(expression: string): boolean {
@@ -222,7 +217,6 @@ function isPreprocessorFrameActive(
   if (frame === undefined) return true;
   switch (frame.kind) {
     case "constant-true":
-    case "unknown-branch":
       return true;
     case "disabled-before-else":
     case "disabled-permanent":
@@ -251,7 +245,7 @@ function pushIfFrame(
     stack.push({ kind: "constant-true" });
     return;
   }
-  stack.push({ kind: "unknown-branch" });
+  stack.push({ kind: "disabled-permanent" });
 }
 
 function transitionElifFrame(
@@ -262,17 +256,13 @@ function transitionElifFrame(
     case "constant-true":
     case "disabled-permanent":
       return { kind: "disabled-permanent" };
-    case "unknown-branch":
-      return isPreprocessorZeroCondition(expression)
-        ? { kind: "disabled-before-else", parentActive: true }
-        : { kind: "unknown-branch" };
     case "disabled-before-else":
       if (!top.parentActive || isPreprocessorZeroCondition(expression)) {
         return top;
       }
       return isPreprocessorOneCondition(expression)
         ? { kind: "constant-true" }
-        : { kind: "unknown-branch" };
+        : { kind: "disabled-permanent" };
     default: {
       const unhandled: never = top;
       return unhandled;
@@ -285,8 +275,6 @@ function transitionElseFrame(top: PreprocessorFrame): PreprocessorFrame {
     case "constant-true":
     case "disabled-permanent":
       return { kind: "disabled-permanent" };
-    case "unknown-branch":
-      return { kind: "unknown-branch" };
     case "disabled-before-else":
       return top.parentActive
         ? { kind: "constant-true" }
@@ -310,11 +298,7 @@ function applyPreprocessorDirective(
       return;
     case "ifdef":
     case "ifndef":
-      stack.push(
-        parentActive
-          ? { kind: "unknown-branch" }
-          : { kind: "disabled-permanent" },
-      );
+      stack.push({ kind: "disabled-permanent" });
       return;
     case "elif": {
       const top = stack.pop();
@@ -338,9 +322,8 @@ function stripDisabledPreprocessorBlocks(code: string): string {
   const stack: PreprocessorFrame[] = [];
   const activeLines: string[] = [];
   for (const line of code.split("\n")) {
-    const directive = /^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$/.exec(
-      line,
-    );
+    const directive =
+      /^\s*(?:#|%:)\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$/.exec(line);
     if (directive?.[1] !== undefined) {
       applyPreprocessorDirective(stack, directive[1], directive[2] ?? "");
       continue;
@@ -353,18 +336,23 @@ function stripDisabledPreprocessorBlocks(code: string): string {
 }
 
 export function checkSecretZeroization(source: string): boolean {
-  const withoutStrings = scanCSource(source).withoutStrings;
+  const singleSpace = scanCSource(source).withoutStringsSingleSpace;
   const activeCode = stripDisabledPreprocessorBlocks(
-    joinCLineSplices(withoutStrings),
+    joinCLineSplices(singleSpace),
   );
   const hasAnnexKDefine =
-    /^[ \t]*#[ \t]*define[ \t]+__STDC_WANT_LIB_EXT1__[ \t]+1[ \t\r]*$/m.test(
+    /^[ \t]*(?:#|%:)[ \t]*define[ \t]+__STDC_WANT_LIB_EXT1__[ \t]+1[ \t\r]*$/m.test(
       activeCode,
     );
-  const hasSecretBufferWipe = /\bmemset_s\s*\(\s*(?:&\s*)?secret_buffer\b/.test(
-    activeCode,
-  );
-  return hasAnnexKDefine && hasSecretBufferWipe;
+  const hasAnnexKUndef =
+    /^[ \t]*(?:#|%:)[ \t]*undef[ \t]+__STDC_WANT_LIB_EXT1__\b/m.test(
+      activeCode,
+    );
+  const hasSecretBufferWipe =
+    /\bmemset_s\s*\(\s*secret_buffer\s*,\s*sizeof\s*\(\s*secret_buffer\s*\)\s*,\s*0\s*,\s*sizeof\s*\(\s*secret_buffer\s*\)\s*\)/.test(
+      activeCode,
+    );
+  return hasAnnexKDefine && !hasAnnexKUndef && hasSecretBufferWipe;
 }
 
 export function extractCComments(source: string): NativeComment[] {
