@@ -229,18 +229,30 @@ describe("spec 5 check 1: SSH access rule policy, check --label, and --json scan
     expect(goneFolder.readCount()).toBe(0);
   });
 
-  test("checkSshCommand is true only when the first token that is not an option, before --, is ssh", () => {
+  test("checkSshCommand is true only when the routed subcommand after valid kernel global switches before -- is ssh", () => {
     expect(checkSshCommand(sshAfterSeparator)).toBe(true);
     expect(checkSshCommand(sshBeforeSeparator)).toBe(true);
     expect(checkSshCommand(["--json", "ssh", "--label", "mini-ssh"])).toBe(
       true,
     );
+    expect(
+      checkSshCommand(["--deadline-ms", "10000", "ssh", "--label", "mini-ssh"]),
+    ).toBe(true);
+    expect(
+      checkSshCommand(["--deadline-ms=10000", "ssh", "--label", "mini-ssh"]),
+    ).toBe(true);
     expect(checkSshCommand(["ssh"])).toBe(true);
     expect(checkSshCommand([])).toBe(false);
     expect(checkSshCommand(["check", "--label", "ssh"])).toBe(false);
     expect(checkSshCommand(["exec", "ssh"])).toBe(false);
     expect(checkSshCommand(["--", "ssh"])).toBe(false);
     expect(checkSshCommand(["--json", "--", "ssh"])).toBe(false);
+    expect(checkSshCommand(["--deadline-ms", "10000", "--", "ssh"])).toBe(
+      false,
+    );
+    expect(checkSshCommand(["--deadline-ms", "ssh"])).toBe(false);
+    expect(checkSshCommand(["--unknown", "ssh"])).toBe(false);
+    expect(checkSshCommand(["--label", "ssh", "exec"])).toBe(false);
     expect(checkSshCommand(["sshd"])).toBe(false);
   });
 

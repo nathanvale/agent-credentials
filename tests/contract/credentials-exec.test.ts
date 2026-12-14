@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { testBuild } from "../../src/builds/test.ts";
@@ -418,6 +418,78 @@ describe("credentials exec contract", () => {
         exitCode: 3,
         envelope: { result: { causeCode: "DOMAIN_CREDENTIALS_MISSING" } },
       });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("diagnosticsAddon resolves userHome under empty environment and preserves XDG_STATE_HOME override", async () => {
+    const root = testFolder("ac-diag-env-");
+    try {
+      const userHome = join(root, "home");
+      const customStateHome = join(root, "custom-xdg-state");
+      const poisonedHome = join(root, "poisoned-home");
+      const stateRoot = join(root, "state");
+      const policyPath = join(root, "policy.json");
+      mkdirSync(userHome, { recursive: true, mode: 0o700 });
+      mkdirSync(customStateHome, { recursive: true, mode: 0o700 });
+      mkdirSync(poisonedHome, { recursive: true, mode: 0o700 });
+      const cases = [
+        ["empty", {}, join(userHome, ".local", "state")],
+        ["undef-home", { HOME: undefined }, join(userHome, ".local", "state")],
+        [
+          "poison-home",
+          { HOME: poisonedHome },
+          join(userHome, ".local", "state"),
+        ],
+        ["xdg-override", { XDG_STATE_HOME: customStateHome }, customStateHome],
+      ] as const;
+      for (const [label, environment, expectedPrefix] of cases) {
+        const built = testBuild({
+          policyPath,
+          stateRoot,
+          opPath: join("/", "bin", "false"),
+          opSha256: "0".repeat(64),
+          userHome,
+          environment,
+        });
+        const attached = built.setup.addons?.diagnostics?.attach({
+          runId: `diag-env-${label}`,
+          commandIdentity: "credentials.exec",
+          summary: "diagnostics empty-env check",
+          signal: new AbortController().signal,
+          now: () => performance.now(),
+        });
+        expect(attached?.freeze).toBeDefined();
+        if (attached === undefined || attached.freeze === undefined) return;
+        attached.capability.record("credentials.probe", { label }, "info");
+        const frozen: unknown = await attached.freeze(5_000);
+        expect(frozen).toMatchObject({
+          status: "available",
+          closed: true,
+          sinkFailure: null,
+          droppedRecords: 0,
+        });
+        if (
+          typeof frozen !== "object" ||
+          frozen === null ||
+          Array.isArray(frozen)
+        ) {
+          throw new Error(`Expected diagnostics object for ${label}`);
+        }
+        const file = new Map<string, unknown>(Object.entries(frozen)).get(
+          "file",
+        );
+        expect(typeof file).toBe("string");
+        if (typeof file !== "string") return;
+        expect(file.startsWith(expectedPrefix)).toBe(true);
+        const lines = readFileSync(file, "utf8").trim().split("\n");
+        expect(lines).toHaveLength(1);
+        expect(JSON.parse(lines[0] ?? "")).toMatchObject({
+          event: "credentials.probe",
+          facts: { label },
+        });
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
