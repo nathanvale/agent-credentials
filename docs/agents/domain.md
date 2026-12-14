@@ -4,7 +4,7 @@ How the engineering skills should consume this repo's domain documentation when 
 
 ## Before exploring, read these
 
-- **`GLOSSARY-MAP.md`** at the repo root. It maps the core `GLOSSARY.md` and the context glossaries (`src/ssh/GLOSSARY.md`, `src/broker/GLOSSARY.md`, `src/web/GLOSSARY.md`). Read the root glossary plus each context glossary relevant to your work.
+- **`GLOSSARY-MAP.md`** at the repo root. It maps the core `GLOSSARY.md` and the context glossaries (`src/ssh/GLOSSARY.md`, `src/broker/GLOSSARY.md`). Read the root glossary plus each context glossary relevant to your work.
 - **`docs/adr/`**: sequentially numbered decision records such as `docs/adr/0003-native-launcher.md` (ADR 0003). Read the ones that touch the area you're about to work in.
 
 If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill creates them lazily when terms or decisions actually get resolved.
@@ -25,8 +25,7 @@ Multi-context glossary map with repo-wide ADRs:
 │   └── 0005-web-session-handoff.md
 └── src/
     ├── broker/GLOSSARY.md
-    ├── ssh/GLOSSARY.md
-    └── web/GLOSSARY.md
+    └── ssh/GLOSSARY.md
 ```
 
 ## Use the glossary's vocabulary

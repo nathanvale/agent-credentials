@@ -9,7 +9,7 @@ Inside a spec or document that has used a qualified term once, its short form (r
 ### Policy and access
 
 **Credential policy**:
-The host-owned file declaring allowed **Secret scopes**, **Access rules**, optional **SSH access rules**, and optional **Web access rules** (with **Secret labels** unique across all three) for one machine; see also **Trust anchor**, **Root chain**, and **Policy digest**.
+The host-owned file declaring allowed **Secret scopes**, **Access rules**, and optional **SSH access rules** (with **Secret labels** unique across both) for one machine; see also **Trust anchor**, **Root chain**, and **Policy digest**.
 Here host-owned means kept on one machine outside git, distinct from root-owned (`uid 0`) and user-owned (`host.uid`).
 _Avoid_: policy (unqualified, outside the policy file); allowlist; config (for the credential policy)
 
@@ -38,7 +38,7 @@ The address of one secret in its **Credential adapter**'s own form (1Password: `
 _Avoid_: reference (unqualified, for a secret reference); ref (in prose); secret URI, locator
 
 **Secret label**:
-The plain name a caller passes and an **Access rule**, **SSH access rule**, or **Web access rule** carries (unique across all three); the **Credential policy** maps it to one or more **Secret references** and its readable name, so a new store never changes a caller.
+The plain name a caller passes and an **Access rule** or **SSH access rule** carries (unique across both); the **Credential policy** maps it to one or more **Secret references** and its readable name, so a new store never changes a caller.
 _Avoid_: ref (in prose); alias; key (for the label)
 
 **Tool secret map**:
