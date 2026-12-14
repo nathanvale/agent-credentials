@@ -241,6 +241,10 @@ describe("spec 5 check 1: SSH access rule policy, check --label, and --json scan
     expect(
       checkSshCommand(["--deadline-ms=10000", "ssh", "--label", "mini-ssh"]),
     ).toBe(true);
+    expect(checkSshCommand(["--json=true", "ssh", "--label", "mini-ssh"])).toBe(
+      true,
+    );
+    expect(checkSshCommand(["--json=true", "--", "ssh"])).toBe(false);
     expect(checkSshCommand(["ssh"])).toBe(true);
     expect(checkSshCommand([])).toBe(false);
     expect(checkSshCommand(["check", "--label", "ssh"])).toBe(false);
