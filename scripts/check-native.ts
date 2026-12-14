@@ -87,7 +87,7 @@ function secretZeroizationProblems(
     const source = readFileSync(file, "utf8");
     if (!checkSecretZeroization(source)) {
       problems.push(
-        `${displayPath} is missing #define __STDC_WANT_LIB_EXT1__ 1 or a memset_s(...) call in active code. Repair: define __STDC_WANT_LIB_EXT1__ 1 before <string.h> and wipe secret buffers with memset_s, then rerun bun run check:native.`,
+        `${displayPath} is missing #define __STDC_WANT_LIB_EXT1__ 1 or an active memset_s(secret_buffer, ...) call. Repair: define __STDC_WANT_LIB_EXT1__ 1 before <string.h> and wipe secret_buffer with memset_s in active code, then rerun bun run check:native.`,
       );
     }
   }

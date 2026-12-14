@@ -134,6 +134,44 @@ describe("keychain provisioner static gates and helpers (cross-platform)", () =>
       rmSync(fixtureRoot, { recursive: true, force: true });
     }
   });
+
+  test("planted faults: #if 0, spliced memset_s, non-1 Annex K value, and missing secret_buffer wipe", () => {
+    const realSource = readFileSync(provisionerSourcePath, "utf8");
+    const withoutSecretBufferWipe = realSource.replaceAll(
+      "memset_s(secret_buffer,",
+      "memset(secret_buffer,",
+    );
+    expect(withoutSecretBufferWipe).toContain("memset_s(&extra,");
+    expect(checkSecretZeroization(withoutSecretBufferWipe)).toBe(false);
+
+    const ifZeroOnly = `${withoutSecretBufferWipe}\n#if 0\n(void)memset_s(secret_buffer, sizeof(secret_buffer), 0, sizeof(secret_buffer));\n#endif\n`;
+    expect(checkSecretZeroization(ifZeroOnly)).toBe(false);
+
+    const ifZeroElseActive = `${withoutSecretBufferWipe}\n#if 0\nint unused = 0;\n#else\n(void)memset_s(secret_buffer, sizeof(secret_buffer), 0, sizeof(secret_buffer));\n#endif\n`;
+    expect(checkSecretZeroization(ifZeroElseActive)).toBe(true);
+
+    const nestedIfZero = `${withoutSecretBufferWipe}\n#if 0\n#if 1\nint a = 0;\n#else\n(void)memset_s(secret_buffer, sizeof(secret_buffer), 0, sizeof(secret_buffer));\n#endif\n#endif\n`;
+    expect(checkSecretZeroization(nestedIfZero)).toBe(false);
+
+    const splicedValid = realSource.replaceAll(
+      "memset_s(secret_buffer,",
+      "memset\\\n_s(secret_buffer,",
+    );
+    expect(checkSecretZeroization(splicedValid)).toBe(true);
+
+    for (const [label, macroLine] of [
+      ["annex-k-sum", "#define __STDC_WANT_LIB_EXT1__ 1+1"],
+      ["annex-k-spliced-sum", "#define __STDC_WANT_LIB_EXT1__ 1\\\n+1"],
+      ["annex-k-zero", "#define __STDC_WANT_LIB_EXT1__ 0"],
+      ["annex-k-trailing", "#define __STDC_WANT_LIB_EXT1__ 1 2"],
+    ] as const) {
+      const badMacro = realSource.replace(
+        "#define __STDC_WANT_LIB_EXT1__ 1",
+        macroLine,
+      );
+      expect(checkSecretZeroization(badMacro), label).toBe(false);
+    }
+  });
 });
 
 describe.if(process.platform === "darwin")(

@@ -284,6 +284,22 @@ export function extractProvisionerSetupGenerator(
   return match?.[1];
 }
 
+const shellQuotedArg = `(?:"(?:[^"\\\\]|\\\\.)*"|'[^']*')`;
+
+function escapeRegExpLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasUnmaskedRefuseAssertion(
+  scriptText: string,
+  condition: string,
+): boolean {
+  const pattern = new RegExp(
+    `^[ \\t]*${escapeRegExpLiteral(condition)}[ \\t]+\\|\\|[ \\t]+refuse[ \\t]+${shellQuotedArg}[ \\t]+${shellQuotedArg}(?:[ \\t]+\\d+)?[ \\t]*$`,
+  );
+  return scriptText.split(/\r?\n/).some((line) => pattern.test(line));
+}
+
 export function verifyReleaseProvisionerScript(
   scriptText: string,
 ): readonly ProvisionerScriptFinding[] {
@@ -315,10 +331,16 @@ export function verifyReleaseProvisionerScript(
       "verify-acl-denial",
       scriptText.includes("verify)") &&
         scriptText.includes("-25293") &&
-        scriptText.includes(
-          '[ "$bin_a_out" = "$expected_denied" ] || refuse',
+        hasUnmaskedRefuseAssertion(scriptText, '[ "$bin_a_rc" -eq 1 ]') &&
+        hasUnmaskedRefuseAssertion(
+          scriptText,
+          '[ "$bin_a_out" = "$expected_denied" ]',
         ) &&
-        scriptText.includes('[ "$prov_a_out" = "$expected_denied" ] || refuse'),
+        hasUnmaskedRefuseAssertion(scriptText, '[ "$prov_a_rc" -eq 1 ]') &&
+        hasUnmaskedRefuseAssertion(
+          scriptText,
+          '[ "$prov_a_out" = "$expected_denied" ]',
+        ),
     ],
     [
       "provision-exec",
@@ -333,10 +355,16 @@ export function verifyReleaseProvisionerScript(
     [
       "verify-item-b-secret",
       scriptText.includes("ITEM_B_BIN_SECRET") &&
-        scriptText.includes(
-          '[ "$bin_b_out" = "ITEM_B_BIN_SECRET" ] || refuse',
+        hasUnmaskedRefuseAssertion(scriptText, '[ "$bin_b_rc" -eq 0 ]') &&
+        hasUnmaskedRefuseAssertion(
+          scriptText,
+          '[ "$bin_b_out" = "ITEM_B_BIN_SECRET" ]',
         ) &&
-        scriptText.includes('[ "$prov_b_out" = "$expected_denied" ] || refuse'),
+        hasUnmaskedRefuseAssertion(scriptText, '[ "$prov_b_rc" -eq 1 ]') &&
+        hasUnmaskedRefuseAssertion(
+          scriptText,
+          '[ "$prov_b_out" = "$expected_denied" ]',
+        ),
     ],
   ];
   return checks

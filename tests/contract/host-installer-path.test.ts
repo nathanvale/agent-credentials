@@ -57,6 +57,9 @@ function privateFolder(path: string, mode = 0o700): string {
   return path;
 }
 
+const outDirRefusalFor = (outDir: string): string =>
+  `Out-dir must be a caller-owned directory, not a symlink, and not group- or world-writable: ${outDir}.`;
+
 const outDirCases: readonly OutDirCase[] = [
   {
     label: "group-writable",
@@ -64,7 +67,7 @@ const outDirCases: readonly OutDirCase[] = [
       const outDir = privateFolder(join(root, "out"), 0o770);
       return {
         outDir,
-        refusal: `Out-dir not a private, unlinked folder you own: ${outDir}.`,
+        refusal: outDirRefusalFor(outDir),
       };
     },
   },
@@ -74,7 +77,7 @@ const outDirCases: readonly OutDirCase[] = [
       const outDir = privateFolder(join(root, "out"), 0o707);
       return {
         outDir,
-        refusal: `Out-dir not a private, unlinked folder you own: ${outDir}.`,
+        refusal: outDirRefusalFor(outDir),
       };
     },
   },
@@ -85,7 +88,7 @@ const outDirCases: readonly OutDirCase[] = [
       symlinkSync(privateFolder(join(root, "target")), outDir);
       return {
         outDir,
-        refusal: `Out-dir not a private, unlinked folder you own: ${outDir}.`,
+        refusal: outDirRefusalFor(outDir),
       };
     },
   },
@@ -96,7 +99,7 @@ const outDirCases: readonly OutDirCase[] = [
       return {
         outDir,
         otherUid: true,
-        refusal: `Out-dir not a private, unlinked folder you own: ${outDir}.`,
+        refusal: outDirRefusalFor(outDir),
       };
     },
   },
