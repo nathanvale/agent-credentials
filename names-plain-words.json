@@ -6,6 +6,11 @@
       "approved": "Nathan 8 Dec 21:36 AEDT (#4)"
     },
     {
+      "word": "adr",
+      "reason": "Standard directory name for Architecture Decision Records (docs/adr/).",
+      "approved": "Nathan 14 Dec 08:48 AEDT (docs/adr cleanup)"
+    },
+    {
       "word": "changelog",
       "reason": "Standard release notes file CHANGELOG.md that Changesets writes on each version bump.",
       "approved": "Nathan 11 Dec 18:58 AEDT (v0.1.0 release)"
@@ -14,11 +19,6 @@
       "word": "contract",
       "reason": "Standard test folder name under tests/contract/.",
       "approved": "Nathan 8 Dec 21:36 AEDT (#4)"
-    },
-    {
-      "word": "domain",
-      "reason": "Fixed filename convention for agent skill domain doc rules (docs/agents/domain.md)",
-      "approved": "setup-matt-pocock-skills: fixed docs/agents/ filename required by installed engineering skills"
     },
     {
       "word": "milliseconds",

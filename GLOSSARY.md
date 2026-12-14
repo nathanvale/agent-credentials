@@ -9,7 +9,7 @@ Inside a spec or document that has used a qualified term once, its short form (r
 ### Policy and access
 
 **Credential policy**:
-The host-owned file declaring allowed **Secret scopes**, **Access rules**, and optional **SSH access rules** (with **Secret labels** unique across both) for one machine; see also **Trust anchor**, **Root chain**, and **Policy digest**.
+The host-owned file declaring allowed **Secret scopes**, **Access rules**, optional **SSH access rules**, and optional **Web access rules** (with **Secret labels** unique across all three) for one machine; see also **Trust anchor**, **Root chain**, and **Policy digest**.
 Here host-owned means kept on one machine outside git, distinct from root-owned (`uid 0`) and user-owned (`host.uid`).
 _Avoid_: policy (unqualified, outside the policy file); allowlist; config (for the credential policy)
 
@@ -38,7 +38,7 @@ The address of one secret in its **Credential adapter**'s own form (1Password: `
 _Avoid_: reference (unqualified, for a secret reference); ref (in prose); secret URI, locator
 
 **Secret label**:
-The plain name a caller passes and an **Access rule** or **SSH access rule** carries (unique across both); the **Credential policy** maps it to one **Secret reference** and its readable name, so a new store never changes a caller.
+The plain name a caller passes and an **Access rule**, **SSH access rule**, or **Web access rule** carries (unique across all three); the **Credential policy** maps it to one or more **Secret references** and its readable name, so a new store never changes a caller.
 _Avoid_: ref (in prose); alias; key (for the label)
 
 **Tool secret map**:
@@ -48,22 +48,6 @@ A host-owned file outside `credentials` that maps plain **Secret labels** to **S
 One approved binding that is part of a **Credential policy**, uniquely identified by one **Secret label** (1:1 rule-to-label uniqueness) and pairing a **Secret reference** with an exact program, exact arguments, a **Working folder**, a **Secret delivery**, and a timeout.
 Approval here means an exact match in the **Credential policy**, not a single-use **Grant** from the kernel's **Approval add-on**.
 _Avoid_: rule (unqualified); grant (owned by the kernel's approval add-on); allowance, entry
-
-**SSH access rule**:
-Approved binding in a **Credential policy** pairing a **Secret label** and **Secret reference** for an SSH key with a pinned host, port, user, host key, **Working folder**, and timeout; see also **Access rule** and **Signing socket**.
-_Avoid_: ssh rule (unqualified), ssh entry, host rule
-
-**Signing socket**:
-Ephemeral, read-only, in-process OpenSSH agent socket holding a **Read-once secret** key in memory, verifying **Host key binding**, and serving at most one signature; see also **SSH access rule** and **Host key binding**.
-_Avoid_: ssh agent (for our socket), auth socket, signing daemon
-
-**Host key binding**:
-Cryptographic check in a **Signing socket** that a connection's SSH session identity was signed by the pinned server host key and is not forwarded; see also **Signing socket**.
-_Avoid_: destination binding (unqualified), host pinning
-
-**Stale socket sweep**:
-The removal, when a **Signing socket** starts, of socket folders that earlier runs of the same user left behind and that are older than a safe age; see also **Signing socket**.
-_Avoid_: socket cleanup, folder purge, garbage collection
 
 **Secret delivery**:
 The channel by which an approved program receives a secret from an **Access rule**, either standard input or one named environment variable; see also **Read-once secret**.
@@ -199,14 +183,6 @@ Running one approved program via the **Exec command** with a secret from an **Ac
 **Exec command**:
 The `credentials exec` changing command that executes an approved program with a secret from the **Credential policy**.
 
-**SSH command**:
-Streaming command authenticating SSH through a **Signing socket** without exposing private key bytes or wrapping standard output in an envelope; see also **Exec command** and **Signing socket**.
-_Avoid_: ssh exec, ssh proxy
-
-**SSH invocation**:
-The parsed form of the arguments a caller passes after `--` on an **SSH command**: raw remote arguments, a git probe that reads no secret, or one approved git command for the pinned host; see also **SSH command** and **SSH access rule**.
-_Avoid_: ssh request, ssh call, git mode (for the parsed arguments)
-
 **Pending case**:
 A held or unresolved **Credential execution** case reported by `credentials pending`.
 
@@ -236,32 +212,6 @@ A branded environment variable name (`SafeEnvVarName`) approved for **Secret del
 
 **Credential causes**:
 The domain cause rows declared for `credentials` stations.
-
-### Linux credential broker
-
-**Broker user**:
-Dedicated unprivileged Linux service user, disjoint from agents, **Runner user**, and `root`, running the **Credential broker** and owning its **Service-account token** and state folder; see also **Credential broker** and **Runner user**.
-_Avoid_: service user, broker account
-
-**Credential broker**:
-Privilege-separated Linux server running as **Broker user** that authenticates callers by **Peer credential**, validates **Root-owned** **Credential policy** and **Broker manifest**, executes approved programs as **Runner user**, and returns station JSON over the **Broker socket**; see also **Broker user**, **Broker manifest**, and **Broker socket**.
-_Avoid_: daemon, broker daemon, agent broker, secret server, proxy
-
-**Broker manifest**:
-**Root-owned**, host-owned file read only by the **Credential broker** declaring policy, state, socket, allowed callers, **Runner user**, and `op` verification settings; see also **Credential broker** and **Root chain**.
-_Avoid_: broker config, server config, daemon config
-
-**Broker socket**:
-Local Unix socket connecting a **Release build** in broker-client mode to one **Credential broker**; see also **Credential broker**, **Peer credential**, and **Trust anchor**.
-_Avoid_: unix socket (unqualified), ipc socket, control socket
-
-**Peer credential**:
-Linux kernel-verified caller identity (`pid`, `uid`, `gid`) from an accepted **Broker socket**; see also **Broker socket**.
-_Avoid_: peer uid, caller uid, ucred (in prose)
-
-**Runner user**:
-Unprivileged Linux user, disjoint from agents, **Broker user**, and `root`, running approved children with zero capabilities and empty supplementary groups; see also **Broker user** and **Credential broker**.
-_Avoid_: child user, exec user, worker user
 
 ### Wrapper cutover
 

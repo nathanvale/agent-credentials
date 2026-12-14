@@ -233,7 +233,7 @@ The harness proves:
 ### Residual Risks
 
 - **Client `LD_PRELOAD` / `LD_LIBRARY_PATH`:** dynamic linker vars affect only the unprivileged caller-UID client; **Broker user** UID separation, root-owned **Trust anchor**, and `SO_PEERCRED` are the security seam (see [Security Ledger](security-ledger.md)).
-- **`CAP_SETUID` residual:** permits `setuid(0)` unless bounded by Linux SafeSetID LSM (`cred-broker -> cred-runner` only) or a setuid helper; see [ADR 0002](2026-12-09-credential-broker.md).
+- **`CAP_SETUID` residual:** permits `setuid(0)` unless bounded by Linux SafeSetID LSM (`cred-broker -> cred-runner` only) or a setuid helper; see [ADR 0002](adr/0002-credential-broker.md).
 - **`agent` preconditions:** never grant `sudo`, `docker` group membership, or `CAP_SYS_PTRACE`.
 - **`op` TOCTOU:** verified before `exec`, mitigated by **Root chain** custody on `opPath`.
 

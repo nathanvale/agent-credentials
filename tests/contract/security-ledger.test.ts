@@ -318,17 +318,27 @@ describe("security ledger verification gate", () => {
   });
 
   test.each([
-    "2026-12-10-native-launcher.md",
-    "2026-12-10-release-archive.md",
-    "release-archive.md",
-  ])("docs/%s exists and links cleanly inside repoRoot", (doc) => {
-    const docPath = join(repoRoot, "docs", doc);
-    expect(existsSync(docPath)).toBe(true);
-    const markdown = readFileSync(docPath, "utf8");
-    const checked = validateRelativeMarkdownLinks(markdown, docPath, repoRoot);
-    expect(checked.links.length).toBeGreaterThanOrEqual(2);
-    expect(checked.errors).toEqual([]);
-  });
+    ["adr/0001-root-trust-anchor.md", 1],
+    ["adr/0002-credential-broker.md", 0],
+    ["adr/0003-native-launcher.md", 2],
+    ["adr/0004-release-archive.md", 2],
+    ["adr/0005-web-session-handoff.md", 2],
+    ["release-archive.md", 2],
+  ] as const)(
+    "docs/%s exists and links cleanly inside repoRoot",
+    (doc, minLinks) => {
+      const docPath = join(repoRoot, "docs", doc);
+      expect(existsSync(docPath)).toBe(true);
+      const markdown = readFileSync(docPath, "utf8");
+      const checked = validateRelativeMarkdownLinks(
+        markdown,
+        docPath,
+        repoRoot,
+      );
+      expect(checked.links.length).toBeGreaterThanOrEqual(minLinks);
+      expect(checked.errors).toEqual([]);
+    },
+  );
 
   test.each(["trust-anchor.md", "ssh-signing.md", "release-archive.md"])(
     "docs/%s provisions Keychain items with op read -n into credentials-provisioner and verifies each label",

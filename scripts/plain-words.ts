@@ -31,6 +31,8 @@ export type NameWords = {
 
 const patchPrefix = "tests/planted-faults/patches/";
 const faultRecordPrefix = "tests/planted-faults/fault-records/";
+const adrMarkdownPath = /^docs\/adr\/[^/]+\.md$/;
+const leadingAdrNumberPrefix = /^\d{4}-(?=[^.])/;
 const leadingDatePrefix = /^(\d{4})-(\d{2})-(\d{2})-(?=[^.])/;
 const glossaryNote = /\([^()]*\)/g;
 
@@ -63,7 +65,13 @@ function stripFilePrefix(path: string, segment: string): string {
     const withoutCommit = segment.replace(/^[0-9a-f]{7,40}-/, "");
     if (withoutCommit !== segment) return withoutCommit;
   }
-  return stripDatePrefix(segment);
+  const withoutDate = stripDatePrefix(segment);
+  if (withoutDate !== segment) return withoutDate;
+  if (adrMarkdownPath.test(path)) {
+    const withoutNumber = segment.replace(leadingAdrNumberPrefix, "");
+    if (withoutNumber !== segment) return withoutNumber;
+  }
+  return segment;
 }
 
 export function segmentWords(path: string, isFile: boolean): string[] {
