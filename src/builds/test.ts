@@ -1,5 +1,5 @@
 import { appendFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { buildDesktopAppAdapter } from "../adapters/desktop-app-adapter.ts";
 import { buildInMemoryTestAdapter } from "../adapters/in-memory-test-adapter.ts";
 import { buildKeychainAdapter } from "../adapters/keychain-adapter.ts";
@@ -106,15 +106,28 @@ function readNodePlatform(raw: unknown): NodeJS.Platform | undefined {
   }
 }
 
-function buildTestHost(settings: TestBuildHostOptions): HostSeam {
+function buildTestHost(
+  settings: TestBuildHostOptions,
+  defaultDiagnosticsStateHome?: string,
+): HostSeam {
   const baseHost = buildHostSeam();
+  const needsDefaultDiagnostics =
+    settings.userHome === undefined &&
+    defaultDiagnosticsStateHome !== undefined &&
+    settings.environment?.XDG_STATE_HOME === undefined;
+  const environment = needsDefaultDiagnostics
+    ? {
+        ...settings.environment,
+        XDG_STATE_HOME: defaultDiagnosticsStateHome,
+      }
+    : (settings.environment ?? {});
   return {
     userHome:
       settings.userHome === undefined
         ? baseHost.userHome
         : requireAbsolutePath(settings.userHome, "userHome"),
     callerFolder: settings.callerFolder ?? baseHost.callerFolder,
-    environment: settings.environment ?? {},
+    environment,
     uid: settings.uid ?? baseHost.uid,
     ownerUidForPath: settings.ownerUidForPath ?? baseHost.ownerUidForPath,
     chainTop:
@@ -216,7 +229,10 @@ function buildTestPolicyOverrides(
 }
 
 export function testBuild(settings: TestBuildSettings): CredentialsCli {
-  const host = buildTestHost(settings);
+  const host = buildTestHost(
+    settings,
+    join(dirname(settings.stateRoot), ".test-diagnostics"),
+  );
   const adapters = buildTestAdapters(settings, host);
   return credentialsCli(
     {

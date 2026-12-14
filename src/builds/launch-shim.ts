@@ -83,10 +83,34 @@ export function checkJsonOption(argv: readonly string[]): boolean {
   return false;
 }
 
+const deadlineSwitchPrefix = "--deadline-ms=";
+const unexpectedBooleanSwitchPrefixes = [
+  "--json=",
+  "--help=",
+  "-h=",
+  "--version=",
+  "--discover=",
+  "--discover-all=",
+] as const;
+
 export function checkSshCommand(argv: readonly string[]): boolean {
-  for (const token of argv) {
-    if (token === "--") return false;
-    if (!token.startsWith("-")) return token === "ssh";
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === undefined || token === "--") return false;
+    if (
+      token === "--json" ||
+      token.startsWith(deadlineSwitchPrefix) ||
+      unexpectedBooleanSwitchPrefixes.some((prefix) => token.startsWith(prefix))
+    ) {
+      continue;
+    }
+    if (token === "--deadline-ms") {
+      const operand = argv[index + 1];
+      if (operand === undefined || operand === "--") return false;
+      index += 1;
+      continue;
+    }
+    return token === "ssh";
   }
   return false;
 }

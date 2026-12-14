@@ -125,6 +125,16 @@ function wrapProgramsAddonForShutdown(
   };
 }
 
+function buildDiagnosticsEnvironment(
+  host: BuildSettings["host"],
+): Readonly<Record<string, string | undefined>> {
+  const xdgStateHome = host.environment.XDG_STATE_HOME;
+  return {
+    ...(xdgStateHome === undefined ? {} : { XDG_STATE_HOME: xdgStateHome }),
+    HOME: host.userHome.value,
+  };
+}
+
 export function credentialsCli(
   settings: BuildSettings,
   policyOverrides?: {
@@ -187,7 +197,7 @@ export function credentialsCli(
       programs,
       diagnostics: diagnosticsAddon({
         cli: credentialsCliName,
-        environment: settings.host.environment,
+        environment: buildDiagnosticsEnvironment(settings.host),
       }),
     },
     emergencyRecord: state.emergencyRecord,

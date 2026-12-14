@@ -113,6 +113,34 @@ static bool is_discovery_switch(const char *token) {
          strncmp(token, "--discover-command=", 19U) == 0;
 }
 
+static bool is_unexpected_boolean_switch(const char *token) {
+  return strncmp(token, "--json=", 7U) == 0 ||
+         strncmp(token, "--help=", 7U) == 0 ||
+         strncmp(token, "-h=", 3U) == 0 ||
+         strncmp(token, "--version=", 10U) == 0 ||
+         strncmp(token, "--discover=", 11U) == 0 ||
+         strncmp(token, "--discover-all=", 15U) == 0;
+}
+
+static bool is_safe_positive_deadline(const char *value) {
+  if (value == NULL || value[0] < '1' || value[0] > '9') {
+    return false;
+  }
+  uint64_t parsed = 0U;
+  for (size_t index = 0U; value[index] != '\0'; index += 1U) {
+    char ch = value[index];
+    if (ch < '0' || ch > '9') {
+      return false;
+    }
+    uint64_t digit = (uint64_t)(ch - '0');
+    if (parsed > (9007199254740991ULL - digit) / 10ULL) {
+      return false;
+    }
+    parsed = parsed * 10ULL + digit;
+  }
+  return parsed > 0ULL;
+}
+
 uint32_t keychain_pipe_command_limit(
     int argument_count,
     const char *const *arguments) {
@@ -120,6 +148,7 @@ uint32_t keychain_pipe_command_limit(
     return 0U;
   }
   const char *subcommand = NULL;
+  bool deadline_seen = false;
   for (int index = 1; index < argument_count; index += 1) {
     const char *token = arguments[index];
     if (token == NULL) {
@@ -128,10 +157,34 @@ uint32_t keychain_pipe_command_limit(
     if (strcmp(token, "--") == 0) {
       break;
     }
-    if (is_discovery_switch(token)) {
+    if (is_discovery_switch(token) || is_unexpected_boolean_switch(token)) {
       return 0U;
     }
-    if (subcommand == NULL && token[0] != '-') {
+    if (strcmp(token, "--json") == 0) {
+      continue;
+    }
+    if (strcmp(token, "--deadline-ms") == 0) {
+      if (deadline_seen || index + 1 >= argument_count) {
+        return 0U;
+      }
+      index += 1;
+      if (!is_safe_positive_deadline(arguments[index])) {
+        return 0U;
+      }
+      deadline_seen = true;
+      continue;
+    }
+    if (strncmp(token, "--deadline-ms=", 14U) == 0) {
+      if (deadline_seen || !is_safe_positive_deadline(token + 14U)) {
+        return 0U;
+      }
+      deadline_seen = true;
+      continue;
+    }
+    if (subcommand == NULL) {
+      if (token[0] == '-') {
+        return 0U;
+      }
       subcommand = token;
     }
   }

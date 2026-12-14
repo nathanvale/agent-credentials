@@ -51,6 +51,8 @@ static void test_command_limit(void) {
   assert(keychain_pipe_command_limit(2, help_cmd) == 0U);
   const char *exec_help[] = {"credentials", "exec", "--help"};
   assert(keychain_pipe_command_limit(3, exec_help) == 0U);
+  const char *check_help[] = {"credentials", "check", "--help"};
+  assert(keychain_pipe_command_limit(3, check_help) == 0U);
   const char *pending_cmd[] = {"credentials", "pending"};
   assert(keychain_pipe_command_limit(2, pending_cmd) == 0U);
   const char *exec_cmd[] = {"credentials", "exec", "--label", "demo"};
@@ -59,6 +61,38 @@ static void test_command_limit(void) {
   assert(keychain_pipe_command_limit(4, ssh_cmd) == KEYCHAIN_PIPE_EXEC_LIMIT);
   const char *check_cmd[] = {"credentials", "check", "--json"};
   assert(keychain_pipe_command_limit(3, check_cmd) == KEYCHAIN_PIPE_READINESS_LIMIT);
+  const char *json_exec[] = {"credentials", "--json", "exec", "--label", "demo"};
+  assert(keychain_pipe_command_limit(5, json_exec) == KEYCHAIN_PIPE_EXEC_LIMIT);
+  const char *deadline_exec[] = {"credentials", "--deadline-ms", "10000", "exec", "--label", "demo"};
+  assert(keychain_pipe_command_limit(6, deadline_exec) == KEYCHAIN_PIPE_EXEC_LIMIT);
+  const char *deadline_eq_ssh[] = {"credentials", "--deadline-ms=10000", "ssh", "--label", "demo"};
+  assert(keychain_pipe_command_limit(5, deadline_eq_ssh) == KEYCHAIN_PIPE_EXEC_LIMIT);
+  const char *deadline_check[] = {"credentials", "--deadline-ms", "10000", "check", "--json"};
+  assert(keychain_pipe_command_limit(5, deadline_check) == KEYCHAIN_PIPE_READINESS_LIMIT);
+  const char *unknown_check[] = {"credentials", "--unknown", "check"};
+  assert(keychain_pipe_command_limit(3, unknown_check) == 0U);
+  const char *label_ssh_exec[] = {"credentials", "--label", "ssh", "exec"};
+  assert(keychain_pipe_command_limit(4, label_ssh_exec) == 0U);
+  const char *sep_exec[] = {"credentials", "--", "exec"};
+  assert(keychain_pipe_command_limit(3, sep_exec) == 0U);
+  const char *deadline_zero[] = {"credentials", "--deadline-ms", "0", "exec"};
+  assert(keychain_pipe_command_limit(4, deadline_zero) == 0U);
+  const char *deadline_alpha[] = {"credentials", "--deadline-ms", "abc", "exec"};
+  assert(keychain_pipe_command_limit(4, deadline_alpha) == 0U);
+  const char *deadline_overflow[] = {"credentials", "--deadline-ms", "9007199254740992", "exec"};
+  assert(keychain_pipe_command_limit(4, deadline_overflow) == 0U);
+  const char *deadline_max_safe[] = {"credentials", "--deadline-ms", "9007199254740991", "exec"};
+  assert(keychain_pipe_command_limit(4, deadline_max_safe) == KEYCHAIN_PIPE_EXEC_LIMIT);
+  const char *deadline_dup[] = {"credentials", "--deadline-ms=1000", "--deadline-ms=2000", "exec"};
+  assert(keychain_pipe_command_limit(4, deadline_dup) == 0U);
+  const char *deadline_missing[] = {"credentials", "--deadline-ms"};
+  assert(keychain_pipe_command_limit(2, deadline_missing) == 0U);
+  const char *json_value[] = {"credentials", "--json=true", "exec"};
+  assert(keychain_pipe_command_limit(3, json_value) == 0U);
+  const char *exec_literal_help[] = {"credentials", "exec", "--", "--help"};
+  assert(keychain_pipe_command_limit(4, exec_literal_help) == KEYCHAIN_PIPE_EXEC_LIMIT);
+  const char *exec_label_check[] = {"credentials", "exec", "--label", "check"};
+  assert(keychain_pipe_command_limit(4, exec_label_check) == KEYCHAIN_PIPE_EXEC_LIMIT);
 }
 
 static void test_limit_codec(void) {
