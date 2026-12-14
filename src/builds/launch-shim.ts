@@ -105,6 +105,8 @@ export function checkSshCommand(argv: readonly string[]): boolean {
       continue;
     }
     if (token === "--deadline-ms") {
+      const operand = argv[index + 1];
+      if (operand === undefined || operand === "--") return false;
       index += 1;
       continue;
     }

@@ -429,28 +429,29 @@ describe("credentials exec contract", () => {
       const userHome = join(root, "home");
       const customStateHome = join(root, "custom-xdg-state");
       const poisonedHome = join(root, "poisoned-home");
-      const stateRoot = join(root, "state");
-      const policyPath = join(root, "policy.json");
-      mkdirSync(userHome, { recursive: true, mode: 0o700 });
-      mkdirSync(customStateHome, { recursive: true, mode: 0o700 });
-      mkdirSync(poisonedHome, { recursive: true, mode: 0o700 });
+      const defaultState = join(userHome, ".local", "state");
+      for (const dir of [userHome, customStateHome, poisonedHome]) {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+      }
       const cases = [
-        ["empty", {}, join(userHome, ".local", "state")],
-        ["undef-home", { HOME: undefined }, join(userHome, ".local", "state")],
+        ["empty", userHome, {}, defaultState],
+        ["undef-home", userHome, { HOME: undefined }, defaultState],
+        ["poison-home", userHome, { HOME: poisonedHome }, defaultState],
         [
-          "poison-home",
-          { HOME: poisonedHome },
-          join(userHome, ".local", "state"),
+          "xdg-override",
+          userHome,
+          { XDG_STATE_HOME: customStateHome },
+          customStateHome,
         ],
-        ["xdg-override", { XDG_STATE_HOME: customStateHome }, customStateHome],
+        ["default-isolated", undefined, {}, join(root, ".test-diagnostics")],
       ] as const;
-      for (const [label, environment, expectedPrefix] of cases) {
+      for (const [label, caseHome, environment, expectedPrefix] of cases) {
         const built = testBuild({
-          policyPath,
-          stateRoot,
+          policyPath: join(root, "policy.json"),
+          stateRoot: join(root, "state"),
           opPath: join("/", "bin", "false"),
           opSha256: "0".repeat(64),
-          userHome,
+          ...(caseHome === undefined ? {} : { userHome: caseHome }),
           environment,
         });
         const attached = built.setup.addons?.diagnostics?.attach({
@@ -461,7 +462,7 @@ describe("credentials exec contract", () => {
           now: () => performance.now(),
         });
         expect(attached?.freeze).toBeDefined();
-        if (attached === undefined || attached.freeze === undefined) return;
+        if (attached?.freeze === undefined) return;
         attached.capability.record("credentials.probe", { label }, "info");
         const frozen: unknown = await attached.freeze(5_000);
         expect(frozen).toMatchObject({
@@ -470,16 +471,12 @@ describe("credentials exec contract", () => {
           sinkFailure: null,
           droppedRecords: 0,
         });
-        if (
-          typeof frozen !== "object" ||
-          frozen === null ||
-          Array.isArray(frozen)
-        ) {
-          throw new Error(`Expected diagnostics object for ${label}`);
-        }
-        const file = new Map<string, unknown>(Object.entries(frozen)).get(
-          "file",
-        );
+        const file =
+          typeof frozen === "object" &&
+          frozen !== null &&
+          !Array.isArray(frozen)
+            ? new Map<string, unknown>(Object.entries(frozen)).get("file")
+            : undefined;
         expect(typeof file).toBe("string");
         if (typeof file !== "string") return;
         expect(file.startsWith(expectedPrefix)).toBe(true);

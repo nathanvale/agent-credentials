@@ -111,12 +111,16 @@ function buildTestHost(
   defaultDiagnosticsStateHome?: string,
 ): HostSeam {
   const baseHost = buildHostSeam();
-  const environment =
-    settings.environment ??
-    (settings.userHome === undefined &&
-    defaultDiagnosticsStateHome !== undefined
-      ? { XDG_STATE_HOME: defaultDiagnosticsStateHome }
-      : {});
+  const needsDefaultDiagnostics =
+    settings.userHome === undefined &&
+    defaultDiagnosticsStateHome !== undefined &&
+    settings.environment?.XDG_STATE_HOME === undefined;
+  const environment = needsDefaultDiagnostics
+    ? {
+        ...settings.environment,
+        XDG_STATE_HOME: defaultDiagnosticsStateHome,
+      }
+    : (settings.environment ?? {});
   return {
     userHome:
       settings.userHome === undefined

@@ -254,6 +254,7 @@ describe("spec 5 check 1: SSH access rule policy, check --label, and --json scan
     expect(checkSshCommand(["--deadline-ms", "10000", "--", "ssh"])).toBe(
       false,
     );
+    expect(checkSshCommand(["--deadline-ms", "--", "ssh"])).toBe(false);
     expect(checkSshCommand(["--deadline-ms", "ssh"])).toBe(false);
     expect(checkSshCommand(["--unknown", "ssh"])).toBe(false);
     expect(checkSshCommand(["--label", "ssh", "exec"])).toBe(false);
