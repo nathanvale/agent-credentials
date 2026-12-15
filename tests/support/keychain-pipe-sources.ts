@@ -112,6 +112,7 @@ if (isPipeRead) {
     tag = header.readUInt8(0);
     const len = header.readUInt32BE(1);
     body = len > 0 ? readExact(3, len)?.toString("utf8") ?? null : "";
+    if (tag !== 0 || body === null) break;
     readsSucceeded += 1;
   }
   let ninthClosed = false;

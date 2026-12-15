@@ -180,6 +180,17 @@ async function readSingleBinding(input: {
       },
     };
   }
+  if (budgetMs !== undefined && now() - startMs >= budgetMs) {
+    return {
+      ok: false,
+      failure: {
+        kind: "unavailable",
+        position: binding.position,
+        delivery: binding.delivery,
+        reason: "budget-exceeded",
+      },
+    };
+  }
   const secretRead = await resolved.adapter.readSecret(
     binding.reference,
     resolved.scopeSettings,
@@ -241,23 +252,28 @@ export async function readSecretBindings(input: {
   const holder = createSecretDiscarder();
   const verifiedAdapters = new Map<CredentialAdapterName, OpVerifierCheck>();
 
-  for (const binding of ordered) {
-    const single = await readSingleBinding({
-      binding,
-      policy: input.policy,
-      adapters: input.adapters,
-      programs: input.programs,
-      usedAdapters: holder.usedAdapters,
-      verifiedAdapters,
-      budgetMs,
-      startMs,
-      now,
-    });
-    if (!single.ok) {
-      holder.discard();
-      return single.failure;
+  try {
+    for (const binding of ordered) {
+      const single = await readSingleBinding({
+        binding,
+        policy: input.policy,
+        adapters: input.adapters,
+        programs: input.programs,
+        usedAdapters: holder.usedAdapters,
+        verifiedAdapters,
+        budgetMs,
+        startMs,
+        now,
+      });
+      if (!single.ok) {
+        holder.discard();
+        return single.failure;
+      }
+      holder.collected.push({ binding, secret: single.secret });
     }
-    holder.collected.push({ binding, secret: single.secret });
+  } catch (error) {
+    holder.discard();
+    throw error;
   }
 
   const [first, ...rest] = holder.collected;

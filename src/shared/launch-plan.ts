@@ -156,12 +156,27 @@ function deliveryRefusal(
     bodies.push([field.delivery, utf8(delivery.variable.value)]);
   }
   let secretBytes = 0;
+  const zeroSecretBodies = (current?: Uint8Array): void => {
+    if (current !== undefined) current.fill(0);
+    for (const [tag, entry] of bodies) {
+      if (tag === field.secret) entry.fill(0);
+    }
+  };
   for (const delivery of deliveries) {
     const body = utf8(delivery.value);
-    if (body.length === 0) return "secret-empty";
-    if (body.includes(0)) return "text-holds-nul";
+    if (body.length === 0) {
+      zeroSecretBodies(body);
+      return "secret-empty";
+    }
+    if (body.includes(0)) {
+      zeroSecretBodies(body);
+      return "text-holds-nul";
+    }
     secretBytes += body.length;
-    if (secretBytes > secretLimitBytes) return "secret-over-limit";
+    if (secretBytes > secretLimitBytes) {
+      zeroSecretBodies(body);
+      return "secret-over-limit";
+    }
     bodies.push([field.secret, body]);
   }
   return undefined;
@@ -219,6 +234,7 @@ function writeFrames(bodies: readonly FieldBody[]): LaunchPlanFrames {
     view.setUint32(offset + 1, body.length + 1, false);
     view.setUint8(offset + frameHeaderLength, fieldTag);
     frames.set(body, offset + frameHeaderLength + 1);
+    if (fieldTag === field.secret) body.fill(0);
     offset += frameHeaderLength + 1 + body.length;
   }
   return { [launchPlanFramesBrand]: "LaunchPlanFrames", bytes: frames };

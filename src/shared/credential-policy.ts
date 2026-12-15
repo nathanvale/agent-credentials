@@ -351,7 +351,7 @@ export async function checkRuleAdapters(
       return {
         ok: false,
         causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-        message: `The ${ruleKind}'s credential adapter is not registered.`,
+        message: `The ${ruleKind}'s credential adapter is not registered. Repair: register an adapter for the scope or correct the scope in the ${ruleKind}'s secret binding, then rerun.`,
       };
     }
     if (!seenScopes.has(binding.scope.value)) {

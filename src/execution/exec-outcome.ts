@@ -179,13 +179,15 @@ export function mapExecRunOutcome(
       return {
         kind: "unchanged",
         causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message: "The approved program could not be launched.",
+        message:
+          "The approved program could not be launched. Repair: verify the approved executable and working folder are readable and executable, then rerun.",
       };
     case "not-started":
       return {
         kind: "unchanged",
         causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message: "The credential adapter could not read the secret.",
+        message:
+          "The credential adapter could not read the secret. Repair: verify the credential adapter, its token source, and the state folder, then rerun.",
       };
     default: {
       const unhandled: never = runState;
