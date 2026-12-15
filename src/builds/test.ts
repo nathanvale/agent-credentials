@@ -15,7 +15,12 @@ import type {
   ReadKeychainSecret,
 } from "../shared/credential-adapter.ts";
 import type { CredentialPolicySeam } from "../shared/credential-policy.ts";
-import { buildHostSeam, type HostSeam } from "../shared/host-seam.ts";
+import {
+  buildHostSeam,
+  type HostSeam,
+  type ServiceFolders,
+} from "../shared/host-seam.ts";
+import type { ServiceFrontSeam } from "../shared/launch-plan.ts";
 import {
   type Milliseconds,
   type PolicyDigest,
@@ -79,6 +84,8 @@ type TestBuildSettings = TestBuildHostOptions &
     readonly stateRoot: string;
     readonly opPath: string;
     readonly expectedPolicyDigest?: PolicyDigest;
+    readonly serviceFront?: ServiceFrontSeam;
+    readonly serviceFolders?: ServiceFolders;
   };
 
 type TestTrustAnchorBuildSettings = TestBuildHostOptions &
@@ -243,6 +250,12 @@ export function testBuild(settings: TestBuildSettings): CredentialsCli {
       ...(settings.expectedPolicyDigest === undefined
         ? {}
         : { expectedPolicyDigest: settings.expectedPolicyDigest }),
+      ...(settings.serviceFront === undefined
+        ? {}
+        : { serviceFront: settings.serviceFront }),
+      ...(settings.serviceFolders === undefined
+        ? {}
+        : { serviceFolders: settings.serviceFolders }),
     },
     buildTestPolicyOverrides(settings),
   );
