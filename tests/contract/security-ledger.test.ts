@@ -323,6 +323,7 @@ describe("security ledger verification gate", () => {
     ["adr/0003-native-launcher.md", 2],
     ["adr/0004-release-archive.md", 2],
     ["adr/0005-web-session-handoff.md", 2],
+    ["adr/0006-service-front.md", 2],
     ["release-archive.md", 2],
   ] as const)(
     "docs/%s exists and links cleanly inside repoRoot",
