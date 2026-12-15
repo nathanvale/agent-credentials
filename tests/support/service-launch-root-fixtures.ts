@@ -219,7 +219,6 @@ async function buildReleaseLaunchdBinaries(
 ): Promise<{
   readonly frontBin: string;
   readonly releaseBin: string;
-  readonly provisionerBin: string;
 }> {
   const releaseBin = join(binFolder, "credentials-bin");
   const frontBin = join(binFolder, "credentials");
@@ -242,40 +241,27 @@ async function buildReleaseLaunchdBinaries(
     chownSync(binaryPath, 0, 0);
     chmodSync(binaryPath, 0o755);
   }
-  return { frontBin, releaseBin, provisionerBin };
+  return { frontBin, releaseBin };
 }
 
 function provisionSystemKeychain(options: {
-  readonly provisionerBin: string;
   readonly frontBin: string;
   readonly secretValue: string;
 }): void {
-  const provisioned = Bun.spawnSync(
-    [
-      options.provisionerBin,
-      "--service",
-      keychainService,
-      "--account",
-      keychainAccount,
-      "--launcher",
-      options.frontBin,
-      "--keychain",
-      systemKeychainPath,
-    ],
-    {
-      cwd: base,
-      stdin: Buffer.from(options.secretValue, "utf8"),
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: 30_000,
-    },
-  );
+  const command = `add-generic-password -U -s ${keychainService} -a ${keychainAccount} -w ${options.secretValue} -T ${options.frontBin} ${systemKeychainPath}\n`;
+  const provisioned = Bun.spawnSync([securityTool, "-i"], {
+    cwd: base,
+    stdin: Buffer.from(command, "utf8"),
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 30_000,
+  });
   if (provisioned.exitedDueToTimeout || provisioned.exitCode !== 0) {
     const detail = provisioned.exitedDueToTimeout
       ? "timed out"
       : `exit ${String(provisioned.exitCode)}`;
     throw new Error(
-      `credentials-provisioner failed (${detail}): ${provisioned.stderr.toString()}`,
+      `security add-generic-password failed (${detail}): ${provisioned.stderr.toString()}`,
     );
   }
 }
@@ -368,7 +354,6 @@ export async function setupLaunchdWorkspace(
   const binaries = await buildReleaseLaunchdBinaries(repoRoot, binFolder);
   const secretValue = generateCanary();
   provisionSystemKeychain({
-    provisionerBin: binaries.provisionerBin,
     frontBin: binaries.frontBin,
     secretValue,
   });
