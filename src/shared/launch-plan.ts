@@ -50,7 +50,10 @@ export type LaunchRefusal =
     }
   | {
       readonly kind: "temporary";
-      readonly cause: "secret-unavailable" | "state-unavailable";
+      readonly cause:
+        | "secret-unavailable"
+        | "state-unavailable"
+        | "service-user-unavailable";
     };
 
 export type LaunchAcknowledgement =

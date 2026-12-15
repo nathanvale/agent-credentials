@@ -81,7 +81,10 @@ function opFixture(): {
 }
 
 describe("a Service launch's 30-second read budget reaches each credential adapter", () => {
-  test("each of 3 reads is told the time left when it starts: 30, 21 and 12 seconds when each read takes 9", async () => {
+  async function launchWithSlowReads(readMilliseconds: number): Promise<{
+    readonly causeCode: unknown;
+    readonly limits: unknown[];
+  }> {
     const workspace = setupServiceLaunchWorkspace();
     try {
       let clock = 1_000_000;
@@ -121,7 +124,7 @@ describe("a Service launch's 30-second read budget reaches each credential adapt
           verify: () => Promise.resolve({ ok: true }),
           readSecret: (_reference, _scopeSettings, _programs, limit) => {
             limits.push(limit);
-            clock += 9_000;
+            clock += readMilliseconds;
             return Promise.resolve({
               kind: "secret",
               secret: new ReadOnceSecret("limit-fixture-value"),
@@ -133,18 +136,31 @@ describe("a Service launch's 30-second read budget reaches each credential adapt
         built.contract,
         built.setup,
       )(["service", "launch", "--label", fixtureServiceLabel]);
-      expect(ran).toMatchObject({
-        kind: "envelope",
-        envelope: { result: { causeCode: "SUCCESS_COMPLETED" } },
-      });
-      expect(limits).toEqual([
-        { remainingMilliseconds: serviceBudgetMilliseconds },
-        { remainingMilliseconds: 21_000 },
-        { remainingMilliseconds: 12_000 },
-      ]);
+      if (ran.kind !== "envelope") {
+        throw new Error(`Expected an envelope, got ${ran.kind}.`);
+      }
+      return { causeCode: ran.envelope.result.causeCode, limits };
     } finally {
       rmSync(workspace.root, { recursive: true, force: true });
     }
+  }
+
+  test("each of 3 reads is told the time left when it starts: 30, 21 and 12 seconds when each read takes 9", async () => {
+    expect(await launchWithSlowReads(9_000)).toEqual({
+      causeCode: "SUCCESS_COMPLETED",
+      limits: [
+        { remainingMilliseconds: serviceBudgetMilliseconds },
+        { remainingMilliseconds: 21_000 },
+        { remainingMilliseconds: 12_000 },
+      ],
+    });
+  });
+
+  test("a read is not started with less than 1 millisecond left: after a first read of 29,999.5 ms the second is never asked", async () => {
+    expect(await launchWithSlowReads(29_999.5)).toEqual({
+      causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+      limits: [{ remainingMilliseconds: serviceBudgetMilliseconds }],
+    });
   });
 });
 

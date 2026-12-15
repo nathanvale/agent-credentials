@@ -91,22 +91,22 @@ const transactionRefusals = {
   "held-lock": {
     causeCode: "DOMAIN_CREDENTIALS_HELD",
     message:
-      "Another launch holds the lock for this Service rule. Repair: wait for it to finish, or run credentials pending to inspect it.",
+      "Another launch holds the lock for this Service rule. Repair: wait for it to finish; launchd or systemd starts the Service rule again.",
   },
   busy: {
     causeCode: "DOMAIN_CREDENTIALS_HELD",
     message:
-      "The state admission lock is busy for this Service rule. Repair: let launchd or systemd start it again, or run credentials pending to inspect it.",
+      "The state admission lock is busy for this Service rule. Repair: let launchd or systemd start it again.",
   },
   "unresolved-case": {
     causeCode: "DOMAIN_CREDENTIALS_UNRESOLVED",
     message:
-      "An unresolved case blocks this Service rule. Repair: run credentials pending to inspect the unresolved case before the next start.",
+      "An unresolved launch blocks this Service rule. Repair: as root, check that no earlier launch of it is still running and that the Service state folder's journal is intact, then let launchd or systemd start it again.",
   },
   unavailable: {
     causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
     message:
-      "The state journal could not be opened. Repair: verify the state folder permissions and integrity, then start the Service rule again.",
+      "The Service state folder's journal could not be opened. Repair: as root, verify the Service state folder's permissions and integrity, then start the Service rule again.",
   },
   denied: {
     causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
@@ -280,7 +280,7 @@ export async function runServiceLaunch(
       secretsReadCount =
         secretsRead.kind === "all-read"
           ? secretsRead.secrets.entries.length
-          : secretsRead.position.value;
+          : secretsRead.secretsRead;
       switch (secretsRead.kind) {
         case "missing":
           await refuse(

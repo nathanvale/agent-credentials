@@ -192,6 +192,7 @@ export async function runServiceLaunchCommand(options: {
   readonly argv?: readonly string[];
   readonly epochSeconds?: () => number;
   readonly ownerUidForPath?: (path: string, statUid: number) => number;
+  readonly serviceUid?: number;
 }): Promise<ServiceLaunchRun> {
   const { workspace } = options;
   const host = serviceLaunchHost(
@@ -212,6 +213,12 @@ export async function runServiceLaunchCommand(options: {
     ...(options.epochSeconds === undefined
       ? {}
       : { epochSeconds: options.epochSeconds }),
+    ...(options.serviceUid === undefined
+      ? {}
+      : {
+          readServiceUser: () =>
+            Promise.resolve({ kind: "found", uid: options.serviceUid ?? -1 }),
+        }),
     ...(options.uid === undefined ? {} : { uid: options.uid }),
     inMemorySecrets:
       options.secrets ??

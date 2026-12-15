@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { HostSeam, ServiceFolders } from "../shared/host-seam.ts";
 import {
@@ -86,6 +86,9 @@ export function readServiceState(input: {
     });
     if (!checked.ok) {
       return { ok: false, detail: formatOwnerChainFailure(checked) };
+    }
+    if (!lstatSync(folder.value).isDirectory()) {
+      return { ok: false, detail: `${folder.value} (leaf: not-folder)` };
     }
   }
   return { ok: true };

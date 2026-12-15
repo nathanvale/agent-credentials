@@ -311,9 +311,9 @@ describe.if(process.platform === "darwin" && !runsAsRoot)(
       expect(readMarker(ws, ledgerLabel.unavailable)).toBeUndefined();
     }, 60_000);
 
-    test("failed Service custody is a permanent refusal: the front writes a custody-failed marker and no secret is read", async () => {
+    test("failed Service custody is a permanent refusal even before any Service state exists: the front writes a custody-failed marker and no secret is read", async () => {
       const ws = requireWorkspace();
-      plantLedgerRows(ws, ledgerLabel.custody, []);
+      rmSync(ws.serviceState, { recursive: true, force: true });
       const readsBefore = ws.secretReads();
       const ended = await runFront(ledgerLabel.custody);
       expect(ended.exitCode).toBe(3);

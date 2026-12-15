@@ -80,9 +80,14 @@ async function launchAt(
 
 async function launchWithKeychainReads(
   workspace: ServiceLaunchWorkspace,
-  options: { readonly atSeconds: number; readonly unavailableFrom: number },
+  options: {
+    readonly atSeconds: number;
+    readonly unavailableFrom: number;
+    readonly readMilliseconds?: number;
+  },
 ): Promise<{ readonly causeCode: unknown; readonly reads: number }> {
   let reads = 0;
+  let clock = 0;
   const policyPath = workspace.writePolicy({ serviceRules: [] });
   writeFileSync(
     policyPath,
@@ -109,6 +114,7 @@ async function launchWithKeychainReads(
     ...serviceLaunchHost(workspace, rootUid),
     uid: rootUid,
     epochSeconds: () => options.atSeconds,
+    now: () => clock,
     serviceFront: buildServiceFrontDouble([{ kind: "ready" }]).seam,
     serviceFolders: serviceFoldersOf(workspace),
     overrideKeychainAdapter: (base) => ({
@@ -116,6 +122,7 @@ async function launchWithKeychainReads(
       verify: () => Promise.resolve({ ok: true }),
       readSecret: () => {
         reads += 1;
+        clock += options.readMilliseconds ?? 0;
         return Promise.resolve(
           reads > options.unavailableFrom
             ? { kind: "unavailable", reason: "keychain-unavailable" }
@@ -336,6 +343,49 @@ describe("the launch ledger", () => {
         "launch",
         "unavailable",
       ]);
+    });
+  });
+
+  test("a launch whose first secret came back after the 30-second budget did read it, so it stays counted", async () => {
+    await withWorkspace(async (workspace) => {
+      const ran = await launchWithKeychainReads(workspace, {
+        atSeconds: fixtureEpochSeconds,
+        unavailableFrom: 2,
+        readMilliseconds: 30_001,
+      });
+      expect(ran).toEqual({
+        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+        reads: 1,
+      });
+      expect(readLedgerRows(workspace).map((row) => row.kind)).toEqual([
+        "launch",
+        "unavailable",
+      ]);
+    });
+  });
+
+  test("a ledger shelf that is a file, not a folder, stops the launch naming it before any secret is read", async () => {
+    await withWorkspace(async (workspace) => {
+      mkdirSync(workspace.serviceState, { mode: 0o700 });
+      writeFileSync(join(workspace.serviceState, "ledger"), "", {
+        mode: 0o600,
+      });
+      const ran = await runServiceLaunchCommand({
+        workspace,
+        policyPath: workspace.writePolicy({
+          serviceRules: [workspace.serviceRule],
+        }),
+        uid: rootUid,
+        serviceFront: buildServiceFrontDouble([
+          { kind: "failed", cause: "state-unavailable" },
+        ]).seam,
+      });
+      expect(ran.result).toMatchObject({
+        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+        outcome: "refused",
+      });
+      expect(ran.message).toContain("ledger (leaf: not-folder)");
+      expect(ran.secretReads).toBe(0);
     });
   });
 

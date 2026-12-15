@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, openSync, readSync, type Stats, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type {
   AdapterRegistry,
@@ -18,7 +18,11 @@ import type { AbsolutePath } from "../shared/secret-references.ts";
 
 type ServiceCustodyCheck =
   | { readonly ok: true }
-  | { readonly ok: false; readonly message: string };
+  | {
+      readonly ok: false;
+      readonly refusal: "permanent" | "temporary";
+      readonly message: string;
+    };
 
 type CustodyHost = Pick<HostSeam, "ownerUidForPath" | "chainTop">;
 
@@ -26,8 +30,19 @@ const startAgain = "then let launchd or systemd start the Service rule again.";
 const tokenFileMode = 0o400;
 const anyExecuteBits = 0o111;
 
-function refuse(message: string): ServiceCustodyCheck {
-  return { ok: false, message };
+function refuse(
+  message: string,
+  refusal: "permanent" | "temporary" = "permanent",
+): ServiceCustodyCheck {
+  return { ok: false, refusal, message };
+}
+
+function readStats(path: string): Stats | undefined {
+  try {
+    return statSync(path, { throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
 }
 
 function opensAsScript(path: string): boolean {
@@ -79,9 +94,7 @@ function checkFirstArgument(rule: ServiceRule): ServiceCustodyCheck {
   const named = isAbsolute(first)
     ? first
     : join(rule.workingFolder.value, first);
-  if (statSync(named, { throwIfNoEntry: false })?.isFile() !== true) {
-    return { ok: true };
-  }
+  if (readStats(named)?.isFile() !== true) return { ok: true };
   return refuse(
     `The Service rule's first argument names an existing file (${named}), which is how an interpreter running a script looks. Repair: make the executable the compiled server itself and remove the script argument from the Service rule, ${startAgain}`,
   );
@@ -99,15 +112,20 @@ function checkWorkingFolder(
   });
   const repair = `Repair: make the Working folder a folder owned by root or ${rule.serviceUser.value} that world cannot write, under root-owned folders, ${startAgain}`;
   if (!chain.ok) {
-    return refuse(
-      `The Service rule's Working folder failed its custody check at ${formatOwnerChainFailure(chain)}. ${repair}`,
-    );
+    const ownerUnknown =
+      chain.role === "leaf" &&
+      chain.condition === "owner" &&
+      serviceUser.kind === "absent";
+    return ownerUnknown
+      ? refuse(
+          `The Service rule's Working folder is not owned by root, and the Service user ${rule.serviceUser.value} could not be found to compare it with (${chain.component}). Repair: create the Service user, or make the Working folder root-owned, ${startAgain}`,
+          "temporary",
+        )
+      : refuse(
+          `The Service rule's Working folder failed its custody check at ${formatOwnerChainFailure(chain)}. ${repair}`,
+        );
   }
-  if (
-    statSync(rule.workingFolder.value, {
-      throwIfNoEntry: false,
-    })?.isDirectory() !== true
-  ) {
+  if (readStats(rule.workingFolder.value)?.isDirectory() !== true) {
     return refuse(
       `The Service rule's Working folder is not a folder. ${repair}`,
     );
@@ -146,7 +164,7 @@ function checkTokenFile(
       `The token file a Service rule's secret scope uses failed its custody check at ${formatOwnerChainFailure(chain)}. ${repair}`,
     );
   }
-  const stat = statSync(tokenFile.value, { throwIfNoEntry: false });
+  const stat = readStats(tokenFile.value);
   if (stat?.isFile() !== true || (stat.mode & 0o777) !== tokenFileMode) {
     return refuse(
       `The token file a Service rule's secret scope uses is not a mode 0400 file. ${repair}`,

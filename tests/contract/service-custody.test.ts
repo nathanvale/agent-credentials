@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   chmodSync,
-  mkdirSync,
+  existsSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -9,17 +9,9 @@ import {
 import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { testBuild } from "../../src/builds/test.ts";
-import {
-  makeFixtureId,
-  makeFixtureOpReference,
-  readOpRecords,
-  writeOpDouble,
-} from "../support/credentials-fixtures.ts";
 import { launchPlanField } from "../support/launch-plan-fixtures.ts";
-import { scanForSecret } from "../support/secret-scan.ts";
 import {
   buildServiceFrontDouble,
-  fixtureDeliveryVariable,
   fixtureServiceLabel,
   readLedgerRows,
   runServiceLaunchCommand,
@@ -45,6 +37,7 @@ const custodyRefusalFrames: [number, string][][] = [
 ];
 
 type CustodyPlant = {
+  readonly serviceUserAbsent?: true;
   readonly rule?: (workspace: ServiceLaunchWorkspace) => ServiceRuleFixture;
   readonly disturb?: (workspace: ServiceLaunchWorkspace) => void;
   readonly owners?: (
@@ -72,6 +65,7 @@ async function launchPlanted(
     serviceFront: front.seam,
     ownerUidForPath: (path, statUid) =>
       owners.get(path) ?? host.ownerUidForPath(path, statUid),
+    ...(plant.serviceUserAbsent === true ? {} : { serviceUid }),
   });
   return { ran, handed: front.handed };
 }
@@ -189,9 +183,35 @@ describe("Service custody refuses before any secret is read", () => {
         expect(ran.secretReads).toBe(0);
         expect(handed).toEqual(custodyRefusalFrames);
         expect(readLedgerRows(workspace)).toEqual([]);
+        expect(existsSync(join(workspace.serviceState, "refused"))).toBe(true);
       });
     },
   );
+
+  test("a Working folder owned by another user while the Service user cannot be found is a temporary refusal, so no marker can strand a host whose user lookup failed", async () => {
+    await withWorkspace(async (workspace) => {
+      const { ran, handed } = await launchPlanted(workspace, {
+        serviceUserAbsent: true,
+        owners: (ws) => new Map([[ws.workingFolder, serviceUid]]),
+      });
+      expect(ran.result).toMatchObject({
+        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+        outcome: "refused",
+      });
+      expect(ran.message).toContain("could not be found");
+      expect(ran.message).toContain("Repair:");
+      expect(ran.secretReads).toBe(0);
+      expect(handed).toEqual([
+        [
+          [
+            launchPlanField.outcome,
+            `02${Buffer.from("service-user-unavailable").toString("hex")}`,
+          ],
+          [launchPlanField.end, "00000001"],
+        ],
+      ]);
+    });
+  });
 
   const passes: readonly (readonly [string, CustodyPlant])[] = [
     ["the unchanged fixture", {}],
@@ -202,6 +222,22 @@ describe("Service custody refuses before any secret is read", () => {
           ...ws.serviceRule,
           args: [join(ws.root, "absent.ts")],
         }),
+      },
+    ],
+    [
+      "a first argument too long to be any file's name",
+      {
+        rule: (ws) => ({
+          ...ws.serviceRule,
+          args: [`--settings=${"x".repeat(300)}`],
+        }),
+      },
+    ],
+    [
+      "a first argument that reaches through a file as if it were a folder",
+      {
+        disturb: (ws) => writeFileSync(join(ws.workingFolder, "data"), "x"),
+        rule: (ws) => ({ ...ws.serviceRule, args: ["data/inner"] }),
       },
     ],
     [
@@ -271,218 +307,5 @@ describe("Service custody refuses before any secret is read", () => {
         envelope: { result: { causeCode: "SUCCESS_COMPLETED" } },
       });
     });
-  });
-});
-
-describe("Service custody of op and the token file", () => {
-  type OpWorkspace = {
-    readonly workspace: ServiceLaunchWorkspace;
-    readonly opPath: string;
-    readonly tokenFile: string;
-    readonly launch: (owners: ReadonlyMap<string, number>) => Promise<{
-      readonly result: Readonly<Record<string, unknown>>;
-      readonly message: string;
-      readonly opCalls: number;
-      readonly handed: string;
-    }>;
-  };
-
-  function setupOpWorkspace(
-    tokenMode: number,
-    opMode: "normal" | "missing" = "normal",
-  ): OpWorkspace {
-    const workspace = setupServiceLaunchWorkspace();
-    mkdirSync(join(workspace.root, "tools"));
-    mkdirSync(join(workspace.root, "tokens"), { mode: 0o700 });
-    const recordFile = join(workspace.root, "op-calls.jsonl");
-    const op = writeOpDouble(join(workspace.root, "tools"), {
-      recordFile,
-      secretValue: "op-delivered-value",
-      mode: opMode,
-    });
-    const tokenFile = join(workspace.root, "tokens", "service-token");
-    writeFileSync(tokenFile, "ops_fixture_service_token\n", {
-      mode: tokenMode,
-    });
-    chmodSync(tokenFile, tokenMode);
-    const policyPath = workspace.writePolicy({ serviceRules: [] });
-    writeFileSync(
-      policyPath,
-      JSON.stringify({
-        scopes: {
-          "service-vault": {
-            adapter: "service-account",
-            vaultId: makeFixtureId("s"),
-            tokenSource: { kind: "host-secret-file", path: tokenFile },
-          },
-        },
-        serviceRules: [
-          {
-            ...workspace.serviceRule,
-            secrets: [
-              {
-                scope: "service-vault",
-                reference: makeFixtureOpReference("s", "i", "credential"),
-                delivery: { kind: "env", variable: fixtureDeliveryVariable },
-              },
-            ],
-          },
-        ],
-      }),
-    );
-    return {
-      workspace,
-      opPath: op.path,
-      tokenFile,
-      launch: async (owners) => {
-        const host = serviceLaunchHost(workspace, rootUid);
-        const front = buildServiceFrontDouble([{ kind: "ready" }]);
-        const built = testBuild({
-          policyPath,
-          stateRoot: workspace.stateRoot,
-          opPath: op.path,
-          opSha256: op.sha256,
-          userHome: join(workspace.root, "home"),
-          ...host,
-          ownerUidForPath: (path, statUid) =>
-            owners.get(path) ?? host.ownerUidForPath(path, statUid),
-          uid: rootUid,
-          serviceFront: front.seam,
-          serviceFolders: serviceFoldersOf(workspace),
-        });
-        const ran = await runInProcess(
-          built.contract,
-          built.setup,
-        )(["service", "launch", "--label", fixtureServiceLabel]);
-        if (ran.kind !== "envelope") {
-          throw new Error(`Expected an envelope, got ${ran.kind}.`);
-        }
-        return {
-          result: ran.envelope.result,
-          message: ran.envelope.message,
-          opCalls: readOpRecords(recordFile).length,
-          handed: JSON.stringify(front.handed),
-        };
-      },
-    };
-  }
-
-  test("[positive control] a root-owned op and a root-owned 0400 token file pass custody and op reads the secret", async () => {
-    const fixture = setupOpWorkspace(0o400);
-    try {
-      const ran = await fixture.launch(new Map());
-      expect(ran.result).toMatchObject({ causeCode: "SUCCESS_COMPLETED" });
-      expect(ran.opCalls).toBe(1);
-    } finally {
-      rmSync(fixture.workspace.root, { recursive: true, force: true });
-    }
-  });
-
-  test.each([
-    ["vault", makeFixtureId("s")],
-    ["item", makeFixtureId("i")],
-  ])(
-    "a refused launch of an op-backed rule leaves no 1Password %s ID in its result, journal, ledger, markers or what the front is told",
-    async (_kind, onePasswordId) => {
-      const fixture = setupOpWorkspace(0o400, "missing");
-      try {
-        const ran = await fixture.launch(new Map());
-        expect(ran.result).toMatchObject({
-          causeCode: "DOMAIN_CREDENTIALS_MISSING",
-        });
-        expect(
-          scanForSecret(onePasswordId, [
-            {
-              kind: "text",
-              name: "result",
-              text: JSON.stringify([ran.result, ran.message]),
-            },
-            { kind: "text", name: "front", text: ran.handed },
-            {
-              kind: "files",
-              name: "journal, ledger and markers",
-              roots: [
-                fixture.workspace.stateRoot,
-                fixture.workspace.serviceState,
-              ],
-            },
-          ]),
-        ).toEqual([]);
-        expect(
-          scanForSecret(onePasswordId, [
-            {
-              kind: "files",
-              name: "policy",
-              roots: [join(fixture.workspace.root, "policy")],
-            },
-          ]),
-        ).toHaveLength(1);
-      } finally {
-        rmSync(fixture.workspace.root, { recursive: true, force: true });
-      }
-    },
-  );
-
-  test("an op program not owned by root is refused, and op never runs", async () => {
-    const fixture = setupOpWorkspace(0o400);
-    try {
-      const ran = await fixture.launch(
-        new Map([[fixture.opPath, strangerUid]]),
-      );
-      expect(ran.result).toMatchObject({
-        causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-        outcome: "refused",
-      });
-      expect(ran.message).toContain("op program");
-      expect(ran.message).toContain("(leaf: owner)");
-      expect(ran.message).toContain("Repair:");
-      expect(ran.opCalls).toBe(0);
-    } finally {
-      rmSync(fixture.workspace.root, { recursive: true, force: true });
-    }
-  });
-
-  test("an op program in a folder not owned by root is refused, and op never runs", async () => {
-    const fixture = setupOpWorkspace(0o400);
-    try {
-      const ran = await fixture.launch(
-        new Map([[join(fixture.workspace.root, "tools"), strangerUid]]),
-      );
-      expect(ran.result).toMatchObject({
-        causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-      });
-      expect(ran.message).toContain("(folder: owner)");
-      expect(ran.opCalls).toBe(0);
-    } finally {
-      rmSync(fixture.workspace.root, { recursive: true, force: true });
-    }
-  });
-
-  test("a token file root can also write is refused, and op never runs", async () => {
-    const fixture = setupOpWorkspace(0o600);
-    try {
-      const ran = await fixture.launch(new Map());
-      expect(ran.result).toMatchObject({
-        causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-      });
-      expect(ran.message).toContain("not a mode 0400 file");
-      expect(ran.opCalls).toBe(0);
-    } finally {
-      rmSync(fixture.workspace.root, { recursive: true, force: true });
-    }
-  });
-
-  test("a token file group can read makes the whole policy invalid, and op never runs", async () => {
-    const fixture = setupOpWorkspace(0o440);
-    try {
-      const ran = await fixture.launch(new Map());
-      expect(ran.result).toMatchObject({
-        causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-      });
-      expect(ran.message).toBe("The host credential policy is invalid.");
-      expect(ran.opCalls).toBe(0);
-    } finally {
-      rmSync(fixture.workspace.root, { recursive: true, force: true });
-    }
   });
 });

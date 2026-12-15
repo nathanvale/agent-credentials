@@ -51,7 +51,7 @@ type SecretBindingsFailure =
 
 type SecretBindingsRead =
   | { readonly kind: "all-read"; readonly secrets: DeliveredSecrets }
-  | SecretBindingsFailure;
+  | (SecretBindingsFailure & { readonly secretsRead: number });
 
 export function formatSecretBindingFailure(
   failure: SecretBindingsFailure,
@@ -134,6 +134,7 @@ async function readSingleBinding(input: {
   readonly budgetMs: number | undefined;
   readonly startMs: number;
   readonly now: () => number;
+  readonly onSecretRead: () => void;
 }): Promise<SingleBindingOutcome> {
   const { binding, budgetMs, startMs, now } = input;
   if (budgetMs !== undefined && now() - startMs >= budgetMs) {
@@ -180,7 +181,11 @@ async function readSingleBinding(input: {
       },
     };
   }
-  if (budgetMs !== undefined && now() - startMs >= budgetMs) {
+  const remainingMilliseconds =
+    budgetMs === undefined
+      ? undefined
+      : Math.floor(budgetMs - (now() - startMs));
+  if (remainingMilliseconds !== undefined && remainingMilliseconds < 1) {
     return {
       ok: false,
       failure: {
@@ -195,15 +200,9 @@ async function readSingleBinding(input: {
     binding.reference,
     resolved.scopeSettings,
     input.programs,
-    budgetMs === undefined
-      ? undefined
-      : {
-          remainingMilliseconds: Math.max(
-            0,
-            Math.floor(budgetMs - (now() - startMs)),
-          ),
-        },
+    remainingMilliseconds === undefined ? undefined : { remainingMilliseconds },
   );
+  if (secretRead.kind === "secret") input.onSecretRead();
   if (budgetMs !== undefined && now() - startMs > budgetMs) {
     if (secretRead.kind === "secret") secretRead.secret.discard();
     return {
@@ -259,6 +258,7 @@ export async function readSecretBindings(input: {
   const budgetMs = input.budgetMilliseconds?.value;
   const holder = createSecretDiscarder();
   const verifiedAdapters = new Map<CredentialAdapterName, OpVerifierCheck>();
+  let secretsRead = 0;
 
   try {
     for (const binding of ordered) {
@@ -272,10 +272,13 @@ export async function readSecretBindings(input: {
         budgetMs,
         startMs,
         now,
+        onSecretRead: () => {
+          secretsRead += 1;
+        },
       });
       if (!single.ok) {
         holder.discard();
-        return single.failure;
+        return { ...single.failure, secretsRead };
       }
       holder.collected.push({ binding, secret: single.secret });
     }
@@ -293,6 +296,7 @@ export async function readSecretBindings(input: {
       position: firstBinding.position,
       delivery: firstBinding.delivery,
       reason: "read-unavailable",
+      secretsRead,
     };
   }
 

@@ -9,7 +9,6 @@ import type { stateAddon } from "agent-cli-kernel/addons/state";
 import {
   type CredentialCommand,
   credentialStation,
-  pendingCommandName,
   serviceLaunchCommandName,
 } from "../shared/credential-causes.ts";
 import type { CredentialPolicySeam } from "../shared/credential-policy.ts";
@@ -25,16 +24,15 @@ type StateAddonInstance = ReturnType<typeof stateAddon>;
 const startAgainRepair =
   "then let launchd or systemd start the Service rule again.";
 
-const pendingHandoff = (reason: string) =>
+const stateHandoff = (reason: string) =>
   ({
     handoff: {
       owner: "operator" as const,
       reason,
       inspect: [
         {
-          kind: "command" as const,
-          command: pendingCommandName,
-          args: [] as const,
+          kind: "instruction" as const,
+          text: "As root, read the Service front's standard error and this label's launch ledger and Refused marker in the Service state folder; credentials pending never lists a Service launch.",
         },
       ] as const,
     },
@@ -46,8 +44,7 @@ export function buildServiceLaunchCommand(
   state: StateAddonInstance,
 ): CredentialCommand<
   typeof serviceLaunchCommandName,
-  "external" | "repository-local",
-  typeof pendingCommandName
+  "external" | "repository-local"
 > {
   return changing({
     identity: serviceLaunchCommandName,
@@ -193,7 +190,7 @@ export function buildServiceLaunchCommand(
         causeCode: "DOMAIN_CREDENTIALS_SERVICE_HANDOFF_FAILED",
         trigger:
           "The Service front did not answer the launch plan, so the hand-off is unresolved until the next launch supersedes it.",
-        guidance: pendingHandoff(
+        guidance: stateHandoff(
           "The Service front did not answer the launch plan.",
         ),
         repairAction: `repair-custody: read the Service front's standard error, ${startAgainRepair}`,
@@ -205,7 +202,7 @@ export function buildServiceLaunchCommand(
         causeCode: "DOMAIN_CREDENTIALS_HELD",
         trigger:
           "Another live launch holds the coordination lock for this Service rule.",
-        guidance: pendingHandoff(
+        guidance: stateHandoff(
           "Another launch currently holds the lock for this Service rule.",
         ),
         repairAction:
@@ -218,11 +215,9 @@ export function buildServiceLaunchCommand(
         causeCode: "DOMAIN_CREDENTIALS_UNRESOLVED",
         trigger:
           "A prior unresolved case for this Service rule cannot be superseded.",
-        guidance: pendingHandoff(
-          "An unresolved case blocks this Service rule.",
-        ),
+        guidance: stateHandoff("An unresolved case blocks this Service rule."),
         repairAction:
-          "repair-custody: run credentials pending to inspect the unresolved case.",
+          "repair-custody: as root, check the Service state folder's journal is intact and that no earlier launch of this Service rule is still running; launchd or systemd starts the Service rule again.",
         independentObservable: `${serviceLaunchCommandName}:unresolved`,
       }),
     ],
