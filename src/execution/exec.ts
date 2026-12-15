@@ -216,7 +216,7 @@ export function buildExecCommand(
           "The approved program exited with a non-zero exit code or was terminated by a signal.",
         ),
         repairAction:
-          "inspect-child: run credentials pending to inspect the failed run, fix the approved program or its inputs, then rerun.",
+          "inspect-child: inspect the approved program exit status and output, fix the program or its inputs, then rerun.",
         independentObservable: `${execCommandName}:child-failed`,
       }),
       credentialStation({
