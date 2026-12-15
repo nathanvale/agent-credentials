@@ -41,11 +41,24 @@ typedef struct {
 } KeychainPipeLimits;
 
 typedef struct {
+  KeychainPipeLimits limits;
+  uint32_t read_count;
+  uint32_t token_count;
+  uint32_t readiness_count;
+} KeychainPipeRecord;
+
+typedef struct {
   const uint8_t *service;
   size_t service_limit;
   const uint8_t *account;
   size_t account_limit;
 } KeychainPipeReference;
+
+KeychainPipeRecord keychain_pipe_record(KeychainPipeLimits limits);
+
+bool keychain_pipe_record_safe(const KeychainPipeRecord *record, bool has_plan);
+
+bool keychain_pipe_record_read(KeychainPipeRecord *record, uint8_t operation);
 
 bool keychain_pipe_safe_name(const uint8_t *source, size_t source_limit);
 

@@ -195,19 +195,42 @@ describe("secret binding policy parsing and tagged structural failures", () => {
     }
   });
 
-  test("negative controls: rejects duplicate env var, retired reference/delivery, 9 bindings, 29-char service label, and cross-section duplicate labels with tagged failures", () => {
-    const root = testFolder("ac101-policy-neg-");
+  function envSecret(refName: string, variable: string) {
+    return {
+      scope: "mem-scope",
+      reference: `memory://mem-scope/${refName}`,
+      delivery: { kind: "env", variable },
+    };
+  }
+
+  function runNegativePolicyCase(
+    prefix: string,
+    folderName: string,
+    buildBody: (childPath: string, workingFolder: string) => unknown,
+  ) {
+    const root = testFolder(prefix);
     try {
       const dirs = createWorkspaceDirs(root);
       const childPath = writeNoopChild(root);
       const adapters = new Map([
         ["in-memory-test" as const, buildInMemoryTestAdapter(new Map())],
       ]);
+      return readPolicyFixture(
+        root,
+        folderName,
+        buildBody(childPath, dirs.workingFolder),
+        adapters,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
 
-      const readPolicy = (folderName: string, body: unknown) =>
-        readPolicyFixture(root, folderName, body, adapters);
-
-      const dupEnv = readPolicy("dup-env", {
+  test("negative control: rejects duplicate env variable names inside one rule with a tagged rule failure", () => {
+    const dupEnv = runNegativePolicyCase(
+      "ac101-dup-env-",
+      "dup-env",
+      (childPath, workingFolder) => ({
         scopes: { "mem-scope": { adapter: "in-memory-test" } },
         rules: [
           {
@@ -215,33 +238,28 @@ describe("secret binding policy parsing and tagged structural failures", () => {
             name: "Duplicate env",
             program: childPath,
             args: [],
-            cwd: dirs.workingFolder,
-            secrets: [
-              {
-                scope: "mem-scope",
-                reference: "memory://mem-scope/k1",
-                delivery: { kind: "env", variable: "SAME_VAR" },
-              },
-              {
-                scope: "mem-scope",
-                reference: "memory://mem-scope/k2",
-                delivery: { kind: "env", variable: "SAME_VAR" },
-              },
-            ],
+            cwd: workingFolder,
+            secrets: [envSecret("k1", "SAME_VAR"), envSecret("k2", "SAME_VAR")],
           },
         ],
+      }),
+    );
+    expect(dupEnv.ok).toBe(false);
+    if (!dupEnv.ok) {
+      expect(dupEnv.failure).toMatchObject({
+        kind: "rule",
+        section: "rules",
+        label: "dup-env-rule",
+        field: "secrets",
       });
-      expect(dupEnv.ok).toBe(false);
-      if (!dupEnv.ok) {
-        expect(dupEnv.failure).toMatchObject({
-          kind: "rule",
-          section: "rules",
-          label: "dup-env-rule",
-          field: "secrets",
-        });
-      }
+    }
+  });
 
-      const retired = readPolicy("retired", {
+  test("negative control: rejects retired single reference and delivery fields with a tagged rule failure", () => {
+    const retired = runNegativePolicyCase(
+      "ac101-retired-",
+      "retired",
+      (childPath, workingFolder) => ({
         scopes: { "mem-scope": { adapter: "in-memory-test" } },
         rules: [
           {
@@ -251,21 +269,27 @@ describe("secret binding policy parsing and tagged structural failures", () => {
             reference: "memory://mem-scope/k1",
             program: childPath,
             args: [],
-            cwd: dirs.workingFolder,
+            cwd: workingFolder,
             delivery: { kind: "env", variable: "RETIRED_KEY" },
           },
         ],
+      }),
+    );
+    expect(retired.ok).toBe(false);
+    if (!retired.ok) {
+      expect(retired.failure).toMatchObject({
+        kind: "rule",
+        section: "rules",
+        label: "retired-rule",
       });
-      expect(retired.ok).toBe(false);
-      if (!retired.ok) {
-        expect(retired.failure).toMatchObject({
-          kind: "rule",
-          section: "rules",
-          label: "retired-rule",
-        });
-      }
+    }
+  });
 
-      const nineBindings = readPolicy("nine-bindings", {
+  test("negative control: rejects 9 secret bindings on one rule with a tagged rule failure", () => {
+    const nineBindings = runNegativePolicyCase(
+      "ac101-nine-bind-",
+      "nine-bindings",
+      (childPath, workingFolder) => ({
         scopes: { "mem-scope": { adapter: "in-memory-test" } },
         rules: [
           {
@@ -273,26 +297,30 @@ describe("secret binding policy parsing and tagged structural failures", () => {
             name: "Nine bindings",
             program: childPath,
             args: [],
-            cwd: dirs.workingFolder,
-            secrets: Array.from({ length: 9 }, (_, index) => ({
-              scope: "mem-scope",
-              reference: `memory://mem-scope/k${String(index + 1)}`,
-              delivery: { kind: "env", variable: `KEY_${String(index + 1)}` },
-            })),
+            cwd: workingFolder,
+            secrets: Array.from({ length: 9 }, (_, index) =>
+              envSecret(`k${String(index + 1)}`, `KEY_${String(index + 1)}`),
+            ),
           },
         ],
+      }),
+    );
+    expect(nineBindings.ok).toBe(false);
+    if (!nineBindings.ok) {
+      expect(nineBindings.failure).toMatchObject({
+        kind: "rule",
+        section: "rules",
+        label: "nine-rule",
+        field: "secrets",
       });
-      expect(nineBindings.ok).toBe(false);
-      if (!nineBindings.ok) {
-        expect(nineBindings.failure).toMatchObject({
-          kind: "rule",
-          section: "rules",
-          label: "nine-rule",
-          field: "secrets",
-        });
-      }
+    }
+  });
 
-      const longServiceLabel = readPolicy("long-service-label", {
+  test("negative control: rejects a 29-character Service label with a tagged rule failure", () => {
+    const longServiceLabel = runNegativePolicyCase(
+      "ac101-long-svc-",
+      "long-service-label",
+      (childPath, workingFolder) => ({
         scopes: { "mem-scope": { adapter: "in-memory-test" } },
         serviceRules: [
           {
@@ -300,28 +328,28 @@ describe("secret binding policy parsing and tagged structural failures", () => {
             name: "Too long service label",
             executable: childPath,
             args: [],
-            cwd: dirs.workingFolder,
-            secrets: [
-              {
-                scope: "mem-scope",
-                reference: "memory://mem-scope/k1",
-                delivery: { kind: "env", variable: "SVC_KEY" },
-              },
-            ],
+            cwd: workingFolder,
+            secrets: [envSecret("k1", "SVC_KEY")],
           },
         ],
+      }),
+    );
+    expect(longServiceLabel.ok).toBe(false);
+    if (!longServiceLabel.ok) {
+      expect(longServiceLabel.failure).toMatchObject({
+        kind: "rule",
+        section: "serviceRules",
+        label: "a".repeat(29),
+        field: "label",
       });
-      expect(longServiceLabel.ok).toBe(false);
-      if (!longServiceLabel.ok) {
-        expect(longServiceLabel.failure).toMatchObject({
-          kind: "rule",
-          section: "serviceRules",
-          label: "a".repeat(29),
-          field: "label",
-        });
-      }
+    }
+  });
 
-      const crossSectionDup = readPolicy("cross-section-dup", {
+  test("negative control: rejects a label reused across rules and serviceRules with a tagged rule failure", () => {
+    const crossSectionDup = runNegativePolicyCase(
+      "ac101-cross-dup-",
+      "cross-section-dup",
+      (childPath, workingFolder) => ({
         scopes: { "mem-scope": { adapter: "in-memory-test" } },
         rules: [
           {
@@ -329,14 +357,8 @@ describe("secret binding policy parsing and tagged structural failures", () => {
             name: "Access rule",
             program: childPath,
             args: [],
-            cwd: dirs.workingFolder,
-            secrets: [
-              {
-                scope: "mem-scope",
-                reference: "memory://mem-scope/k1",
-                delivery: { kind: "env", variable: "KEY_ONE" },
-              },
-            ],
+            cwd: workingFolder,
+            secrets: [envSecret("k1", "KEY_ONE")],
           },
         ],
         serviceRules: [
@@ -345,40 +367,38 @@ describe("secret binding policy parsing and tagged structural failures", () => {
             name: "Service rule",
             executable: childPath,
             args: [],
-            cwd: dirs.workingFolder,
-            secrets: [
-              {
-                scope: "mem-scope",
-                reference: "memory://mem-scope/k2",
-                delivery: { kind: "env", variable: "KEY_TWO" },
-              },
-            ],
+            cwd: workingFolder,
+            secrets: [envSecret("k2", "KEY_TWO")],
           },
         ],
+      }),
+    );
+    expect(crossSectionDup.ok).toBe(false);
+    if (!crossSectionDup.ok) {
+      expect(crossSectionDup.failure).toMatchObject({
+        kind: "rule",
+        section: "serviceRules",
+        label: "shared-label",
+        field: "label",
       });
-      expect(crossSectionDup.ok).toBe(false);
-      if (!crossSectionDup.ok) {
-        expect(crossSectionDup.failure).toMatchObject({
-          kind: "rule",
-          section: "serviceRules",
-          label: "shared-label",
-          field: "label",
-        });
-      }
+    }
+  });
 
-      const badSection = readPolicy("bad-section", {
+  test("negative control: rejects a non-array rules section with a tagged section failure", () => {
+    const badSection = runNegativePolicyCase(
+      "ac101-bad-sec-",
+      "bad-section",
+      () => ({
         scopes: { "mem-scope": { adapter: "in-memory-test" } },
         rules: "not-an-array",
+      }),
+    );
+    expect(badSection.ok).toBe(false);
+    if (!badSection.ok) {
+      expect(badSection.failure).toMatchObject({
+        kind: "section",
+        section: "rules",
       });
-      expect(badSection.ok).toBe(false);
-      if (!badSection.ok) {
-        expect(badSection.failure).toMatchObject({
-          kind: "section",
-          section: "rules",
-        });
-      }
-    } finally {
-      rmSync(root, { recursive: true, force: true });
     }
   });
 

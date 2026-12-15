@@ -267,6 +267,54 @@ bool keychain_pipe_service_launch(
          KEYCHAIN_PIPE_COMMAND_SERVICE_LAUNCH;
 }
 
+KeychainPipeRecord keychain_pipe_record(KeychainPipeLimits limits) {
+  KeychainPipeRecord record = {
+    .limits = limits,
+    .read_count = 0U,
+    .token_count = 0U,
+    .readiness_count = 0U,
+  };
+  return record;
+}
+
+bool keychain_pipe_record_safe(const KeychainPipeRecord *record, bool has_plan) {
+  if (record == NULL || record->limits.command == KEYCHAIN_PIPE_COMMAND_NONE) {
+    return false;
+  }
+  return record->read_count < record->limits.read_limit ||
+         record->token_count < record->limits.token_limit ||
+         record->readiness_count < record->limits.readiness_limit ||
+         (record->limits.allow_launch_plan && has_plan);
+}
+
+bool keychain_pipe_record_read(KeychainPipeRecord *record, uint8_t operation) {
+  if (record == NULL || record->limits.command == KEYCHAIN_PIPE_COMMAND_NONE) {
+    return false;
+  }
+  if (operation == KEYCHAIN_PIPE_OP_READ) {
+    if (record->read_count >= record->limits.read_limit) {
+      return false;
+    }
+    record->read_count += 1U;
+    return true;
+  }
+  if (operation == KEYCHAIN_PIPE_OP_TOKEN) {
+    if (record->token_count >= record->limits.token_limit) {
+      return false;
+    }
+    record->token_count += 1U;
+    return true;
+  }
+  if (operation == KEYCHAIN_PIPE_OP_READINESS) {
+    if (record->readiness_count >= record->limits.readiness_limit) {
+      return false;
+    }
+    record->readiness_count += 1U;
+    return true;
+  }
+  return false;
+}
+
 uint32_t keychain_pipe_read_limit(const uint8_t source[4]) {
   return ((uint32_t)source[0] << 24U) | ((uint32_t)source[1] << 16U) |
          ((uint32_t)source[2] << 8U) | (uint32_t)source[3];

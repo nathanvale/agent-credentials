@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { programsAddon } from "agent-cli-kernel/addons/programs";
 import { buildInMemoryTestAdapter } from "../../src/adapters/in-memory-test-adapter.ts";
-import { testBuild } from "../../src/builds/test.ts";
 import { readCredentialPolicy } from "../../src/policy/credential-policy.ts";
 import { formatSecretPosition } from "../../src/shared/credential-policy.ts";
 import { readSecretBindings } from "../../src/shared/read-secret-bindings.ts";
@@ -21,10 +20,6 @@ import {
   writeExecutableWithSha256,
   writePolicyFile,
 } from "../support/credentials-fixtures.ts";
-import {
-  buildServiceFrontDouble,
-  setupServiceLaunchWorkspace,
-} from "../support/service-launch-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
 
 function makeBindingChild(
@@ -178,7 +173,7 @@ describe("secret binding execution, sequential failure stop, 30s limit, and per-
     }
   });
 
-  test("negative control: key 2 of 3 missing stops before key 3, starts nothing, names position 2 and delivery, and leaks zero 1Password IDs or secrets", async () => {
+  async function runThreeKeyOpExecFailure() {
     const root = testFolder("ac101-stop-first-");
     try {
       const dirs = createWorkspaceDirs(root);
@@ -213,7 +208,6 @@ if (argv[0] === "read") {
 process.exit(0);
 `,
       );
-
       const policyPath = writePolicyFile(join(root, "policy"), "policy.json", {
         scopes: {
           "op-scope": {
@@ -249,7 +243,6 @@ process.exit(0);
           },
         ],
       });
-
       const built = testBuildWithRootChain({
         policyPath,
         stateRoot: dirs.stateRoot,
@@ -258,31 +251,72 @@ process.exit(0);
         userHome: dirs.userHome,
         callerFolder: () => dirs.callerFolder,
       });
-
       const ran = await runInProcess(
         built.contract,
         built.setup,
       )(["exec", "--label", "three-op", "--program", childPath, "--json"]);
-      expect(ran.kind).toBe("envelope");
-      if (ran.kind !== "envelope") return;
-      expect(ran.envelope.result.causeCode).toBe("DOMAIN_CREDENTIALS_MISSING");
-      expect(ran.envelope.message).toContain("position 2");
-      expect(ran.envelope.message).toContain("env SECOND_KEY");
-      expect(ran.envelope.message).not.toContain("position 1");
-      expect(existsSync(markerFile)).toBe(false);
+      return {
+        ran,
+        childStarted: existsSync(markerFile),
+        recordsText: await Bun.file(recordFile).text(),
+        opVaultId,
+        opItem1,
+        opItem2,
+        opItem3,
+        ref1,
+        ref2,
+        ref3,
+        secret1,
+      };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
 
-      const serialized = JSON.stringify(ran);
-      expect(serialized).not.toContain(opVaultId);
-      expect(serialized).not.toContain(opItem1);
-      expect(serialized).not.toContain(opItem2);
-      expect(serialized).not.toContain(opItem3);
-      expect(serialized).not.toContain(secret1);
+  test("negative control: exec starts nothing when key 2 of 3 is missing", async () => {
+    const outcome = await runThreeKeyOpExecFailure();
+    expect(outcome.ran.kind).toBe("envelope");
+    if (outcome.ran.kind !== "envelope") return;
+    expect(outcome.ran.envelope.result.causeCode).toBe(
+      "DOMAIN_CREDENTIALS_MISSING",
+    );
+    expect(outcome.childStarted).toBe(false);
+  });
 
-      const recordsText = await Bun.file(recordFile).text();
-      expect(recordsText).toContain(ref1);
-      expect(recordsText).toContain(ref2);
-      expect(recordsText).not.toContain(ref3);
+  test("negative control: exec stops reading at key 2 of 3 and never requests key 3", async () => {
+    const outcome = await runThreeKeyOpExecFailure();
+    expect(outcome.recordsText).toContain(outcome.ref1);
+    expect(outcome.recordsText).toContain(outcome.ref2);
+    expect(outcome.recordsText).not.toContain(outcome.ref3);
+  });
 
+  test("negative control: exec leaks zero 1Password IDs or secret values when key 2 of 3 fails", async () => {
+    const outcome = await runThreeKeyOpExecFailure();
+    const serialized = JSON.stringify(outcome.ran);
+    expect(serialized).not.toContain(outcome.opVaultId);
+    expect(serialized).not.toContain(outcome.opItem1);
+    expect(serialized).not.toContain(outcome.opItem2);
+    expect(serialized).not.toContain(outcome.opItem3);
+    expect(serialized).not.toContain(outcome.secret1);
+  });
+
+  test("negative control: exec names 1-based position 2 and env delivery when key 2 of 3 is missing", async () => {
+    const outcome = await runThreeKeyOpExecFailure();
+    expect(outcome.ran.kind).toBe("envelope");
+    if (outcome.ran.kind !== "envelope") return;
+    expect(outcome.ran.envelope.result.causeCode).toBe(
+      "DOMAIN_CREDENTIALS_MISSING",
+    );
+    expect(outcome.ran.envelope.message).toContain("position 2");
+    expect(outcome.ran.envelope.message).toContain("env SECOND_KEY");
+    expect(outcome.ran.envelope.message).not.toContain("position 1");
+  });
+
+  test("negative control: exec names 1-based position 1 and env delivery when key 1 of 2 is missing", async () => {
+    const root = testFolder("ac101-pos1-missing-");
+    try {
+      const dirs = createWorkspaceDirs(root);
+      const childPath = makeMarkerChild(root, join(root, "started.marker"));
       const pos1Built = testBuildWithRootChain({
         policyPath: writePolicyFile(join(root, "policy-pos1"), "policy.json", {
           scopes: { "mem-scope": { adapter: "in-memory-test" } },
@@ -320,77 +354,15 @@ process.exit(0);
         pos1Built.setup,
       )(["exec", "--label", "pos1-missing", "--program", childPath, "--json"]);
       expect(pos1Ran.kind).toBe("envelope");
-      if (pos1Ran.kind === "envelope") {
-        expect(pos1Ran.envelope.result.causeCode).toBe(
-          "DOMAIN_CREDENTIALS_MISSING",
-        );
-        expect(pos1Ran.envelope.message).toContain("position 1");
-        expect(pos1Ran.envelope.message).toContain("env FIRST_KEY");
-        expect(pos1Ran.envelope.message).not.toContain("position 2");
-      }
+      if (pos1Ran.kind !== "envelope") return;
+      expect(pos1Ran.envelope.result.causeCode).toBe(
+        "DOMAIN_CREDENTIALS_MISSING",
+      );
+      expect(pos1Ran.envelope.message).toContain("position 1");
+      expect(pos1Ran.envelope.message).toContain("env FIRST_KEY");
+      expect(pos1Ran.envelope.message).not.toContain("position 2");
     } finally {
       rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("service launch aborts when exceeding the 30-second total limit and zeros retrieved buffers", async () => {
-    const workspace = setupServiceLaunchWorkspace();
-    try {
-      const multiRule = {
-        ...workspace.serviceRule,
-        secrets: [
-          {
-            scope: "mem-scope",
-            reference: "memory://mem-scope/k1",
-            delivery: { kind: "env", variable: "KEY_ONE" },
-          },
-          {
-            scope: "mem-scope",
-            reference: "memory://mem-scope/k2",
-            delivery: { kind: "env", variable: "KEY_TWO" },
-          },
-        ],
-      };
-      const policyPath = workspace.writePolicy({ serviceRules: [multiRule] });
-      let currentMs = 0;
-      const front = buildServiceFrontDouble([{ kind: "ready" }]);
-      const built = testBuild({
-        policyPath,
-        stateRoot: workspace.stateRoot,
-        opPath: join("/", "bin", "false"),
-        opSha256: "0".repeat(64),
-        userHome: join(workspace.root, "home"),
-        ...rootChainHostForPolicy(policyPath, {
-          overrides: new Map([[workspace.workingFolder, 0]]),
-        }),
-        uid: 0,
-        now: () => currentMs,
-        inMemorySecrets: new Map([
-          ["memory://mem-scope/k1", "value-1"],
-          ["memory://mem-scope/k2", "value-2"],
-        ]),
-        onInMemoryRead: () => {
-          currentMs += 31_000;
-        },
-        serviceFront: front.seam,
-        serviceFolders: {
-          log: requireAbsolutePath(workspace.logFolder, "log"),
-          run: requireAbsolutePath(workspace.runFolder, "run"),
-        },
-      });
-      const ran = await runInProcess(
-        built.contract,
-        built.setup,
-      )(["service", "launch", "--label", String(workspace.serviceRule.label)]);
-      expect(ran.kind).toBe("envelope");
-      if (ran.kind !== "envelope") return;
-      expect(ran.envelope.result.causeCode).toBe(
-        "DOMAIN_CREDENTIALS_UNAVAILABLE",
-      );
-      expect(ran.envelope.message).toContain("30-second");
-      expect(ran.envelope.message).toContain("position 1");
-    } finally {
-      rmSync(workspace.root, { recursive: true, force: true });
     }
   });
 

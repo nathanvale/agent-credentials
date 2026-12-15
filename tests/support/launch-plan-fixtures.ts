@@ -24,7 +24,7 @@ export const launchPlanLimit = {
   argumentCount: 64,
   argumentText: 16_384,
   delivery: 64,
-  secretCount: 1,
+  secretCount: 8,
   secret: 49_152,
 } as const;
 

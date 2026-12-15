@@ -179,7 +179,6 @@ export function serviceRuleOf(
       ...frontServerArguments,
     ],
     cwd: placement.workingFolder,
-    ...change,
     secrets: [
       {
         scope: "actest-scope",
@@ -187,6 +186,7 @@ export function serviceRuleOf(
         delivery: { kind: "env", variable: frontDeliveryVariable },
       },
     ],
+    ...change,
   };
 }
 
@@ -263,8 +263,13 @@ export function setupServiceFrontWorkspace(
       serviceRuleOf(placement, frontLabel.twiceLinkedLog),
       serviceRuleOf(placement, frontLabel.pipeLog),
       serviceRuleOf(placement, frontLabel.missingSecret, {
-        scope: "actest-memory",
-        reference: "memory://actest-memory/absent-key",
+        secrets: [
+          {
+            scope: "actest-memory",
+            reference: "memory://actest-memory/absent-key",
+            delivery: { kind: "env", variable: frontDeliveryVariable },
+          },
+        ],
       }),
     ]),
   );

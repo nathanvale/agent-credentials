@@ -282,6 +282,45 @@ int main(void) {
   assert(pending_l.token_limit == 0U);
   assert(pending_l.readiness_limit == 0U);
   assert(!pending_l.allow_launch_plan);
+
+  KeychainPipeRecord exec_rec = keychain_pipe_record(exec_l);
+  assert(keychain_pipe_record_safe(&exec_rec, false));
+  for (uint32_t index = 0U; index < KEYCHAIN_PIPE_EXEC_LIMIT; index += 1U) {
+    assert(keychain_pipe_record_read(&exec_rec, KEYCHAIN_PIPE_OP_READ));
+  }
+  assert(!keychain_pipe_record_read(&exec_rec, KEYCHAIN_PIPE_OP_READ));
+  assert(!keychain_pipe_record_read(&exec_rec, KEYCHAIN_PIPE_OP_READINESS));
+  for (uint32_t index = 0U; index < KEYCHAIN_PIPE_TOKEN_LIMIT; index += 1U) {
+    assert(keychain_pipe_record_read(&exec_rec, KEYCHAIN_PIPE_OP_TOKEN));
+  }
+  assert(!keychain_pipe_record_read(&exec_rec, KEYCHAIN_PIPE_OP_TOKEN));
+  assert(!keychain_pipe_record_safe(&exec_rec, false));
+
+  KeychainPipeRecord launch_rec = keychain_pipe_record(launch_l);
+  assert(keychain_pipe_record_safe(&launch_rec, true));
+  for (uint32_t index = 0U; index < KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT; index += 1U) {
+    assert(keychain_pipe_record_read(&launch_rec, KEYCHAIN_PIPE_OP_READ));
+  }
+  assert(!keychain_pipe_record_read(&launch_rec, KEYCHAIN_PIPE_OP_READ));
+  assert(!keychain_pipe_record_read(&launch_rec, KEYCHAIN_PIPE_OP_READINESS));
+  assert(keychain_pipe_record_safe(&launch_rec, true));
+
+  KeychainPipeRecord ssh_rec = keychain_pipe_record(ssh_l);
+  assert(keychain_pipe_record_read(&ssh_rec, KEYCHAIN_PIPE_OP_READ));
+  assert(!keychain_pipe_record_read(&ssh_rec, KEYCHAIN_PIPE_OP_READ));
+
+  KeychainPipeLimits readiness_routes[4] = { check_l, plan_l, status_l, install_l };
+  for (size_t index = 0U; index < 4U; index += 1U) {
+    KeychainPipeRecord ready_rec = keychain_pipe_record(readiness_routes[index]);
+    assert(keychain_pipe_record_safe(&ready_rec, false));
+    assert(keychain_pipe_record_read(&ready_rec, KEYCHAIN_PIPE_OP_TOKEN));
+    assert(keychain_pipe_record_read(&ready_rec, KEYCHAIN_PIPE_OP_READINESS));
+    assert(!keychain_pipe_record_read(&ready_rec, KEYCHAIN_PIPE_OP_READ));
+  }
+
+  KeychainPipeRecord none_rec = keychain_pipe_record(pending_l);
+  assert(!keychain_pipe_record_safe(&none_rec, false));
+  assert(!keychain_pipe_record_read(&none_rec, KEYCHAIN_PIPE_OP_READ));
   return 0;
 }
 `;

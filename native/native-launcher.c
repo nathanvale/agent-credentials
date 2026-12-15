@@ -270,11 +270,8 @@ static void serve_keychain_pipe(int parent_fd, KeychainPipeLimits limits, Launch
   KeychainApi api;
   bool api_ready = load_keychain_api(&api);
 
-  uint32_t reads_served = 0U;
-  uint32_t tokens_served = 0U;
-  uint32_t readiness_served = 0U;
-  while (reads_served < limits.read_limit || tokens_served < limits.token_limit ||
-         readiness_served < limits.readiness_limit || (limits.allow_launch_plan && plan != NULL)) {
+  KeychainPipeRecord record = keychain_pipe_record(limits);
+  while (keychain_pipe_record_safe(&record, plan != NULL)) {
     uint8_t header[5];
     if (!read_exact_timeout(parent_fd, header, 1U, -1)) break;
     int64_t deadline_ms = monotonic_milliseconds() + CRED_LOOKUP_TIMEOUT_MS;
@@ -295,16 +292,7 @@ static void serve_keychain_pipe(int parent_fd, KeychainPipeLimits limits, Launch
     if (payload_length == 0U || payload_length > KEYCHAIN_PIPE_CALLER_LIMIT) {
       break;
     }
-    if (op == KEYCHAIN_PIPE_OP_READ) {
-      if (reads_served >= limits.read_limit) break;
-      reads_served += 1U;
-    } else if (op == KEYCHAIN_PIPE_OP_TOKEN) {
-      if (tokens_served >= limits.token_limit) break;
-      tokens_served += 1U;
-    } else if (op == KEYCHAIN_PIPE_OP_READINESS) {
-      if (readiness_served >= limits.readiness_limit) break;
-      readiness_served += 1U;
-    } else {
+    if (!keychain_pipe_record_read(&record, op)) {
       break;
     }
     if (!read_exact_timeout(parent_fd, request_payload, payload_length, deadline_ms)) break;
