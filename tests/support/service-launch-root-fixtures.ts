@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   chownSync,
@@ -47,7 +46,7 @@ const serviceRunFolder = join(
 const directoryTool = join("/", "usr", "bin", "dscl");
 const launchTool = join("/", "bin", "launchctl");
 const securityTool = join("/", "usr", "bin", "security");
-const keychainPath = join(base, "keychain", "actest.keychain-db");
+const systemKeychainPath = join("/", "Library", "Keychains", "System.keychain");
 const keychainService = "actest.service";
 const keychainAccount = "server-key";
 const serviceUserName = `_ac-${launchdLabel.starts}`;
@@ -90,23 +89,6 @@ function runQuietly(command: readonly string[]): string {
   return `${ran.stdout.toString()}${ran.stderr.toString()}`;
 }
 
-function listSystemKeychains(): string[] {
-  const listed = Bun.spawnSync(
-    [securityTool, "list-keychains", "-d", "system"],
-    {
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: 30_000,
-    },
-  );
-  if (listed.exitCode !== 0) return [];
-  return listed.stdout
-    .toString()
-    .split("\n")
-    .map((line) => line.trim().replace(/^"/, "").replace(/"$/, ""))
-    .filter((entry) => entry.length > 0);
-}
-
 function removeTestTrustAnchor(): void {
   const anchorPath = releaseTrustAnchorPath().value;
   if (!existsSync(anchorPath)) return;
@@ -125,14 +107,15 @@ function removeTestTrustAnchor(): void {
 }
 
 function removeTestKeychains(): void {
-  const current = listSystemKeychains();
-  const kept = current.filter((entry) => !entry.startsWith(`${base}/`));
-  if (kept.length !== current.length && kept.length > 0) {
-    runQuietly([securityTool, "list-keychains", "-d", "system", "-s", ...kept]);
-  }
-  if (existsSync(keychainPath)) {
-    runQuietly([securityTool, "delete-keychain", keychainPath]);
-  }
+  runQuietly([
+    securityTool,
+    "delete-generic-password",
+    "-s",
+    keychainService,
+    "-a",
+    keychainAccount,
+    systemKeychainPath,
+  ]);
 }
 
 function takenIdentities(kind: "Users" | "Groups"): Set<number> {
@@ -262,39 +245,11 @@ async function buildReleaseLaunchdBinaries(
   return { frontBin, releaseBin, provisionerBin };
 }
 
-function provisionIsolatedKeychain(options: {
+function provisionSystemKeychain(options: {
   readonly provisionerBin: string;
   readonly frontBin: string;
   readonly secretValue: string;
 }): void {
-  const password = randomBytes(24).toString("base64");
-  mustRun(
-    [securityTool, "create-keychain", "-p", password, keychainPath],
-    base,
-  );
-  mustRun(
-    [securityTool, "set-keychain-settings", "-lut", "3600", keychainPath],
-    base,
-  );
-  mustRun(
-    [securityTool, "unlock-keychain", "-p", password, keychainPath],
-    base,
-  );
-  const existing = listSystemKeychains().filter(
-    (entry) => !entry.startsWith(`${base}/`),
-  );
-  mustRun(
-    [
-      securityTool,
-      "list-keychains",
-      "-d",
-      "system",
-      "-s",
-      keychainPath,
-      ...existing,
-    ],
-    base,
-  );
   const provisioned = Bun.spawnSync(
     [
       options.provisionerBin,
@@ -305,7 +260,7 @@ function provisionIsolatedKeychain(options: {
       "--launcher",
       options.frontBin,
       "--keychain",
-      keychainPath,
+      systemKeychainPath,
     ],
     {
       cwd: base,
@@ -376,7 +331,6 @@ export async function setupLaunchdWorkspace(
   const launchdLogsFolder = join(base, "launchd-logs");
   makeFolder(binFolder, 0o755);
   makeFolder(join(base, "server"), 0o755);
-  makeFolder(join(base, "keychain"), 0o755);
   makeFolder(launchdLogsFolder, 0o755);
   makeFolder(folders.logFolder, 0o755);
   makeFolder(folders.runFolder, 0o700);
@@ -413,7 +367,7 @@ export async function setupLaunchdWorkspace(
 
   const binaries = await buildReleaseLaunchdBinaries(repoRoot, binFolder);
   const secretValue = generateCanary();
-  provisionIsolatedKeychain({
+  provisionSystemKeychain({
     provisionerBin: binaries.provisionerBin,
     frontBin: binaries.frontBin,
     secretValue,
