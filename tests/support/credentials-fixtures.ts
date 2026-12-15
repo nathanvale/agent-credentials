@@ -403,30 +403,45 @@ function parseOpCallRecord(line: string): OpCallRecord {
 export function independentRuleDigestOracle(fields: {
   readonly args: readonly string[];
   readonly cwd: string;
-  readonly delivery:
-    | { readonly kind: "stdin" }
-    | { readonly kind: "env"; readonly variable: string };
   readonly label: string;
   readonly name: string;
   readonly program: string;
-  readonly reference: string;
-  readonly scope: string;
+  readonly secrets: readonly {
+    readonly scope: string;
+    readonly reference: string;
+    readonly delivery?:
+      | { readonly kind: "stdin" }
+      | { readonly kind: "env"; readonly variable: string };
+  }[];
   readonly timeoutMs: number;
 }): string {
-  const deliveryJson =
-    fields.delivery.kind === "stdin"
-      ? '{"kind":"stdin"}'
-      : `{"kind":"env","variable":${JSON.stringify(fields.delivery.variable)}}`;
+  const secretsJson = fields.secrets
+    .map((entry, index) => {
+      const delivery = entry.delivery ?? { kind: "stdin" as const };
+      const deliveryJson =
+        delivery.kind === "stdin"
+          ? '{"kind":"stdin"}'
+          : `{"kind":"env","variable":${JSON.stringify(delivery.variable)}}`;
+      return (
+        "{" +
+        `"delivery":${deliveryJson},` +
+        `"position":${String(index)},` +
+        `"reference":${JSON.stringify(entry.reference)},` +
+        `"scope":${JSON.stringify(entry.scope)}` +
+        "}"
+      );
+    })
+    .join(",");
   const canonical =
     "{" +
     `"args":${JSON.stringify(fields.args)},` +
     `"cwd":${JSON.stringify(fields.cwd)},` +
-    `"delivery":${deliveryJson},` +
+    `"formatVersion":2,` +
+    `"kind":"access",` +
     `"label":${JSON.stringify(fields.label)},` +
     `"name":${JSON.stringify(fields.name)},` +
     `"program":${JSON.stringify(fields.program)},` +
-    `"reference":${JSON.stringify(fields.reference)},` +
-    `"scope":${JSON.stringify(fields.scope)},` +
+    `"secrets":[${secretsJson}],` +
     `"timeoutMs":${String(fields.timeoutMs)}` +
     "}";
   return createHash("sha256")

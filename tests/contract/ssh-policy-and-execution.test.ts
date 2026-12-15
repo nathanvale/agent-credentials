@@ -269,11 +269,12 @@ describe("credentials ssh policy, broker refusal, and launch failure vs timeout"
         {
           label: "mini-ssh",
           name: "Duplicate bearer rule",
-          scope: "test-vault",
-          reference: "memory://test-vault/token",
           program: sshPath,
           args: ["-V"],
           cwd: workDir,
+          secrets: [
+            { scope: "test-vault", reference: "memory://test-vault/token" },
+          ],
         },
       ],
       sshRules: [baseSshRule],

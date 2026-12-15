@@ -216,17 +216,21 @@ export function createCheck5Workspace(
       {
         label: "check5-rule",
         name: "Check 5 rule",
-        scope: "fixture-scope",
-        reference: makeReleaseSecretReference(adapter, {
-          vaultChar: "a",
-          itemChar: "b",
-          field: "credential",
-          service: keychainService,
-          keychainAccount,
-        }),
         program: childPath,
         args: [],
         cwd: workingFolder,
+        secrets: [
+          {
+            scope: "fixture-scope",
+            reference: makeReleaseSecretReference(adapter, {
+              vaultChar: "a",
+              itemChar: "b",
+              field: "credential",
+              service: keychainService,
+              keychainAccount,
+            }),
+          },
+        ],
       },
     ],
   });

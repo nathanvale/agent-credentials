@@ -59,11 +59,12 @@ describe("credentials pending, journal, discovery, and design contract", () => {
             {
               label: "audited-rule",
               name: "Audited rule",
-              scope: "mem-scope",
-              reference: "memory://mem-scope/audit",
               program: childPath,
               args: [],
               cwd: workingFolder,
+              secrets: [
+                { scope: "mem-scope", reference: "memory://mem-scope/audit" },
+              ],
             },
           ],
         },
@@ -108,13 +109,17 @@ describe("credentials pending, journal, discovery, and design contract", () => {
       const expectedDigest = independentRuleDigestOracle({
         label: "audited-rule",
         name: "Audited rule",
-        scope: "mem-scope",
-        reference: "memory://mem-scope/audit",
         program: childPath,
         args: [],
         cwd: workingFolder,
-        delivery: { kind: "stdin" },
         timeoutMs: 60_000,
+        secrets: [
+          {
+            scope: "mem-scope",
+            reference: "memory://mem-scope/audit",
+            delivery: { kind: "stdin" },
+          },
+        ],
       });
 
       const freshReader = stateAddon({
@@ -321,11 +326,15 @@ describe("credentials pending, journal, discovery, and design contract", () => {
             {
               label: "verified-only",
               name: "Requires verified op",
-              scope: "fixture-scope",
-              reference: makeFixtureOpReference("e", "f", "credential"),
               program: childPath,
               args: ["--one", "two"],
               cwd: workingFolder,
+              secrets: [
+                {
+                  scope: "fixture-scope",
+                  reference: makeFixtureOpReference("e", "f", "credential"),
+                },
+              ],
             },
           ],
         },
@@ -466,22 +475,32 @@ describe("credentials pending, journal, discovery, and design contract", () => {
     const digestA = ruleDigest({
       label: "alpha",
       name: "Alpha",
-      scope: "s",
-      reference: "memory://s/1",
       program: "/bin/true",
       args: ["a", "b"],
       cwd: "/work",
-      delivery: { kind: "stdin" },
+      secrets: [
+        {
+          position: 0,
+          scope: "s",
+          reference: "memory://s/1",
+          delivery: { kind: "stdin" },
+        },
+      ],
       timeoutMs: 60_000,
     });
     const digestB = ruleDigest({
       timeoutMs: 60_000,
-      delivery: { kind: "stdin" },
+      secrets: [
+        {
+          delivery: { kind: "stdin" },
+          reference: "memory://s/1",
+          scope: "s",
+          position: 0,
+        },
+      ],
       cwd: "/work",
       args: ["a", "b"],
       program: "/bin/true",
-      reference: "memory://s/1",
-      scope: "s",
       name: "Alpha",
       label: "alpha",
     });

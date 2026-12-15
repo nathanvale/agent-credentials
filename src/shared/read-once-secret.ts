@@ -18,6 +18,10 @@ export class ReadOnceSecret {
     return current;
   }
 
+  discard(): void {
+    this.#value = undefined;
+  }
+
   toString(): string {
     return "[REDACTED]";
   }

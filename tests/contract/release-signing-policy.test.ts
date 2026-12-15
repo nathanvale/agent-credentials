@@ -473,7 +473,7 @@ describe("release workflow security policy and darwin CI guard", () => {
         expect(policyRead.policy.rules).toHaveLength(1);
         const rule = policyRead.policy.rules[0];
         expect(rule?.workingFolder.value).toBe(join(realSibling, "workdir"));
-        expect(rule?.delivery).toEqual({ kind: "stdin" });
+        expect(rule?.secrets.kind).toBe("stdin-and-env");
         expect(rule?.timeoutMs.value).toBe(30_000);
       }
 

@@ -466,12 +466,12 @@ export function createKeychainWorkspace(
       {
         label: "keychain-secret",
         name: "Keychain secret rule",
-        scope: "keychain-scope",
-        reference: keychainRef,
         program: childPath,
         args,
         cwd: workingFolder,
-        delivery,
+        secrets: [
+          { scope: "keychain-scope", reference: keychainRef, delivery },
+        ],
       },
     ],
   });

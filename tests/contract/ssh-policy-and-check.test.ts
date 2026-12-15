@@ -59,11 +59,10 @@ function bearerRule(label: string, cwd: string): Record<string, unknown> {
   return {
     label,
     name: "Bearer fixture rule",
-    scope: "test-vault",
-    reference: tokenReference,
     program: sshPath,
     args: ["-V"],
     cwd,
+    secrets: [{ scope: "test-vault", reference: tokenReference }],
   };
 }
 
@@ -180,17 +179,22 @@ describe("spec 5 check 1: SSH access rule policy, check --label, and --json scan
     const ready = makeFixture({
       rules: [bearerRule("bearer-token", testFolder("ssh-check-bearer-"))],
     });
-    expect(await readinessOf(ready, "mini-ssh")).toEqual({
+    expect(await readinessOf(ready, "mini-ssh")).toMatchObject({
       label: "mini-ssh",
       scope: "test-vault",
       adapter: "in-memory-test",
       readiness: "ready",
+      readableCount: 1,
+      totalCount: 1,
+      summary: "all 1 key readable",
     });
-    expect(await readinessOf(ready, "bearer-token")).toEqual({
+    expect(await readinessOf(ready, "bearer-token")).toMatchObject({
       label: "bearer-token",
       scope: "test-vault",
       adapter: "in-memory-test",
       readiness: "missing",
+      readableCount: 0,
+      totalCount: 1,
     });
     expect(await causeOf(ready, ["check", "--label", "absent-label"])).toBe(
       "DOMAIN_CREDENTIALS_UNAPPROVED",
@@ -212,11 +216,13 @@ describe("spec 5 check 1: SSH access rule policy, check --label, and --json scan
       readiness: "ready",
     });
     const unlaunchable = makeFixture({ plantSshBinary: 0o644 });
-    expect(await readinessOf(unlaunchable, "mini-ssh")).toEqual({
+    expect(await readinessOf(unlaunchable, "mini-ssh")).toMatchObject({
       label: "mini-ssh",
       scope: "test-vault",
       adapter: "in-memory-test",
       readiness: "unavailable",
+      readableCount: 0,
+      totalCount: 1,
     });
     expect(unlaunchable.readCount()).toBe(0);
 

@@ -106,11 +106,10 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
           {
             label: "strict-rule",
             name: "Strict rule",
-            scope: "fixture-scope",
-            reference: opRef,
             program: childPath,
             args: [],
             cwd: workingFolder,
+            secrets: [{ scope: "fixture-scope", reference: opRef }],
           },
         ],
       };
@@ -376,11 +375,12 @@ describe("credential policy filesystem custody and launch refusal contracts (spe
             {
               label: "strict-rule",
               name: "Forbidden in live build",
-              scope: "mem-scope",
-              reference: "memory://mem-scope/item",
               program: childPath,
               args: [],
               cwd: workingFolder,
+              secrets: [
+                { scope: "mem-scope", reference: "memory://mem-scope/item" },
+              ],
             },
           ],
         },

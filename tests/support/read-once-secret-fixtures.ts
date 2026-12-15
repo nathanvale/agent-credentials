@@ -436,12 +436,10 @@ export function setupPrintingChildSuite(
     rules.push({
       label,
       name,
-      scope: "fixture-scope",
-      reference: opRef,
       program,
       args: expectedArgs,
       cwd: ws.workingFolder,
-      delivery,
+      secrets: [{ scope: "fixture-scope", reference: opRef, delivery }],
     });
   }
   const policyPath = writePolicyFile(join(root, "policy-dir"), "policy.json", {

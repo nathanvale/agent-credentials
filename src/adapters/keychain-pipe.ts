@@ -3,22 +3,33 @@ import {
   closeKeychainPipe,
   recordKeychainPipeClose,
 } from "../shared/credential-adapter.ts";
+import {
+  createPipeBudgetTracker,
+  encodePipeRequestFrame,
+  keychainPipeGreetingLength,
+  keychainPipeHeaderLength,
+  keychainPipeOpRead,
+  keychainPipeOpReadiness,
+  keychainPipeOpToken,
+  keychainPipeOutputLimit,
+  type KeychainPipeRoute,
+  keychainPipeRouteLimits,
+  keychainPipeTagMissing,
+  keychainPipeTagReady,
+  keychainPipeTagUnavailable,
+  matchesPipeGreeting,
+  resolveKeychainPipeRoute,
+} from "./keychain-pipe-routes.ts";
+
+export {
+  type KeychainPipeRoute,
+  keychainPipeRouteLimits,
+  resolveKeychainPipeRoute,
+};
 
 const keychainPipeFd = 3;
-const keychainPipeGreeting = Buffer.from("ACLP0001", "ascii");
-const keychainPipeGreetingLength = 8;
-const keychainPipeHeaderLength = 5;
-const keychainPipeCallerLimit = 1_024;
-const keychainPipeOutputLimit = 65_536;
 const defaultGreetingTimeoutMilliseconds = 500;
 const retryDelayMilliseconds = 5;
-
-const keychainPipeOpRead = 0x01;
-const keychainPipeOpReadiness = 0x02;
-
-const keychainPipeTagReady = 0x00;
-const keychainPipeTagMissing = 0x01;
-const keychainPipeTagUnavailable = 0x02;
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -52,6 +63,7 @@ type FdTransfer = (
 type KeychainPipeSeam = {
   readonly platform?: NodeJS.Platform;
   readonly fd?: number;
+  readonly route?: KeychainPipeRoute;
   readonly greetingTimeoutMilliseconds?: number;
   readonly now?: () => number;
   readonly isSocketFd?: (fd: number) => boolean;
@@ -63,6 +75,9 @@ type KeychainPipeSeam = {
 export type KeychainPipe = {
   readonly adopt: () => Promise<boolean>;
   readonly readSecret: (
+    input: KeychainPipeReadRequest,
+  ) => Promise<KeychainPipeSecretRead>;
+  readonly readToken: (
     input: KeychainPipeReadRequest,
   ) => Promise<KeychainPipeSecretRead>;
   readonly probeSecret: (
@@ -191,38 +206,11 @@ async function raceWithDeadline<T>(
   }
 }
 
-function encodeRequestFrame(
-  op: number,
-  service: string,
-  account: string,
-): Uint8Array | undefined {
-  const serviceBytes = Buffer.from(service, "utf8");
-  const accountBytes = Buffer.from(account, "utf8");
-  if (
-    serviceBytes.length === 0 ||
-    accountBytes.length === 0 ||
-    serviceBytes.includes(0) ||
-    accountBytes.includes(0)
-  ) {
-    return undefined;
-  }
-  const payloadLength = 4 + serviceBytes.length + accountBytes.length;
-  if (payloadLength > keychainPipeCallerLimit) return undefined;
-  const frame = Buffer.allocUnsafe(keychainPipeHeaderLength + payloadLength);
-  frame.writeUInt8(op, 0);
-  frame.writeUInt32BE(payloadLength, 1);
-  frame.writeUInt16BE(serviceBytes.length, 5);
-  serviceBytes.copy(frame, 7);
-  frame.writeUInt16BE(accountBytes.length, 7 + serviceBytes.length);
-  accountBytes.copy(frame, 9 + serviceBytes.length);
-  return frame;
-}
-
 function requestOf(
   op: number,
   input: KeychainPipeRequest,
 ): Omit<KeychainPipeExchange, "maxBodyBytes"> | undefined {
-  const frame = encodeRequestFrame(op, input.service, input.account);
+  const frame = encodePipeRequestFrame(op, input.service, input.account);
   if (frame === undefined) return undefined;
   return {
     frame,
@@ -237,12 +225,30 @@ const invalidRequest = {
   reason: "keychain-pipe-invalid-request",
 } as const;
 
-function matchesGreeting(bytes: Uint8Array): boolean {
-  if (bytes.length !== keychainPipeGreetingLength) return false;
-  for (let index = 0; index < keychainPipeGreetingLength; index += 1) {
-    if (bytes[index] !== keychainPipeGreeting[index]) return false;
+const budgetExceeded = {
+  kind: "unavailable",
+  reason: "keychain-pipe-budget-exceeded",
+} as const;
+
+function decodePipeSecret(
+  response: KeychainPipeResponse,
+  effectiveMaxBytes: number,
+): KeychainPipeSecretRead {
+  if (response.kind === "unavailable") return response;
+  if (response.tag === keychainPipeTagMissing) return { kind: "missing" };
+  if (response.tag === keychainPipeTagUnavailable) {
+    return { kind: "unavailable", reason: "keychain-unavailable" };
   }
-  return true;
+  let decoded: string;
+  try {
+    decoded = utf8Decoder.decode(response.body);
+  } catch {
+    return { kind: "unavailable", reason: "keychain-pipe-invalid-utf8" };
+  }
+  if (Buffer.byteLength(decoded, "utf8") > effectiveMaxBytes) {
+    return { kind: "unavailable", reason: "keychain-pipe-oversized" };
+  }
+  return { kind: "secret", value: decoded };
 }
 
 export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
@@ -255,6 +261,7 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
   const readFd = seam.readFd ?? defaultReadFd;
   const writeFd = seam.writeFd ?? defaultWriteFd;
   const closeFd = seam.closeFd ?? defaultCloseFd;
+  const budget = createPipeBudgetTracker(seam.route);
 
   let state: PipeState = "uninitialized";
   let closeRequested = false;
@@ -339,7 +346,7 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
       keychainPipeGreetingLength,
       now() + greetingLimitMilliseconds,
     );
-    if (!greeting.ok || !matchesGreeting(greeting.bytes)) {
+    if (!greeting.ok || !matchesPipeGreeting(greeting.bytes)) {
       state = "rejected";
       return { ok: false, reason: "keychain-pipe-unavailable" };
     }
@@ -364,13 +371,12 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
   const exchangeFrame = async (
     input: KeychainPipeExchange,
   ): Promise<KeychainPipeResponse> => {
-    const frame = input.frame;
     const deadlineMs = now() + input.timeoutMilliseconds;
     const adopted = await ensureAdopted(input.timeoutMilliseconds);
     if (!adopted.ok) {
       return { kind: "unavailable", reason: adopted.reason };
     }
-    const wrote = await writeAll(frame, deadlineMs);
+    const wrote = await writeAll(input.frame, deadlineMs);
     if (!wrote.ok) {
       closeAdoptedPipe();
       return { kind: "unavailable", reason: wrote.reason };
@@ -420,6 +426,32 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
     return { kind: "ok", tag, body: body.bytes };
   };
 
+  const readValue = (
+    op: typeof keychainPipeOpRead | typeof keychainPipeOpToken,
+    input: KeychainPipeReadRequest,
+  ): Promise<KeychainPipeSecretRead> =>
+    serialize(async (): Promise<KeychainPipeSecretRead> => {
+      const allowed =
+        op === keychainPipeOpRead
+          ? budget.consumeRead()
+          : budget.consumeToken();
+      if (!allowed) return budgetExceeded;
+      if (!Number.isSafeInteger(input.maxBytes) || input.maxBytes < 0) {
+        return invalidRequest;
+      }
+      const effectiveMaxBytes = Math.min(
+        input.maxBytes,
+        keychainPipeOutputLimit,
+      );
+      const request = requestOf(op, input);
+      if (request === undefined) return invalidRequest;
+      const response = await exchangeFrame({
+        ...request,
+        maxBodyBytes: effectiveMaxBytes,
+      });
+      return decodePipeSecret(response, effectiveMaxBytes);
+    });
+
   return {
     adopt: (): Promise<boolean> =>
       serialize(async (): Promise<boolean> => {
@@ -427,45 +459,12 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
         return adopted.ok;
       }),
 
-    readSecret: (
-      input: KeychainPipeReadRequest,
-    ): Promise<KeychainPipeSecretRead> =>
-      serialize(async (): Promise<KeychainPipeSecretRead> => {
-        if (!Number.isSafeInteger(input.maxBytes) || input.maxBytes < 0) {
-          return {
-            kind: "unavailable",
-            reason: "keychain-pipe-invalid-request",
-          };
-        }
-        const effectiveMaxBytes = Math.min(
-          input.maxBytes,
-          keychainPipeOutputLimit,
-        );
-        const request = requestOf(keychainPipeOpRead, input);
-        if (request === undefined) return invalidRequest;
-        const response = await exchangeFrame({
-          ...request,
-          maxBodyBytes: effectiveMaxBytes,
-        });
-        if (response.kind === "unavailable") return response;
-        if (response.tag === keychainPipeTagMissing) return { kind: "missing" };
-        if (response.tag === keychainPipeTagUnavailable) {
-          return { kind: "unavailable", reason: "keychain-unavailable" };
-        }
-        let decoded: string;
-        try {
-          decoded = utf8Decoder.decode(response.body);
-        } catch {
-          return { kind: "unavailable", reason: "keychain-pipe-invalid-utf8" };
-        }
-        if (Buffer.byteLength(decoded, "utf8") > effectiveMaxBytes) {
-          return { kind: "unavailable", reason: "keychain-pipe-oversized" };
-        }
-        return { kind: "secret", value: decoded };
-      }),
+    readSecret: (input) => readValue(keychainPipeOpRead, input),
+    readToken: (input) => readValue(keychainPipeOpToken, input),
 
     probeSecret: (input: KeychainPipeRequest): Promise<KeychainPipeReadiness> =>
       serialize(async (): Promise<KeychainPipeReadiness> => {
+        if (!budget.consumeReadiness()) return budgetExceeded;
         const request = requestOf(keychainPipeOpReadiness, input);
         if (request === undefined) return invalidRequest;
         const response = await exchangeFrame({ ...request, maxBodyBytes: 0 });
@@ -477,7 +476,11 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
         return { kind: "ready" };
       }),
 
-    handOff: (input) => serialize(() => exchangeFrame(input)),
+    handOff: (input) =>
+      serialize(async () => {
+        if (!budget.consumeLaunchPlan()) return budgetExceeded;
+        return await exchangeFrame(input);
+      }),
     close: closeAdoptedPipe,
     isAdopted: (): boolean => state === "adopted",
   };
@@ -485,9 +488,11 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
 
 let defaultPipe: KeychainPipe | undefined;
 
-export function sharedKeychainPipe(): KeychainPipe {
+export function sharedKeychainPipe(argv?: readonly string[]): KeychainPipe {
   if (defaultPipe === undefined) {
-    defaultPipe = buildKeychainPipe();
+    defaultPipe = buildKeychainPipe(
+      argv === undefined ? {} : { route: resolveKeychainPipeRoute(argv) },
+    );
     recordKeychainPipeClose(() => {
       defaultPipe?.close();
     });

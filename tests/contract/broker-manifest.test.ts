@@ -214,7 +214,7 @@ describe("spec 4 check 3a: broker manifest, UID/GID custody, hardening, and poli
           expectedPolicyGid: fx.myGid + 77,
         },
       );
-      expect(badGid).toEqual({ ok: false, reason: "policy-unreadable" });
+      expect(badGid).toMatchObject({ ok: false, reason: "policy-unreadable" });
     },
   );
 
@@ -336,12 +336,16 @@ describe("spec 4 check 3a: broker manifest, UID/GID custody, hardening, and poli
           {
             label: "broker-rule",
             name: "Broker test rule",
-            scope: "sa-scope",
-            reference: makeFixtureOpReference("a", "b", "secret"),
             program: fx.childPath,
             args: [],
             cwd: nestedWork,
             timeoutMs: 60_000,
+            secrets: [
+              {
+                scope: "sa-scope",
+                reference: makeFixtureOpReference("a", "b", "secret"),
+              },
+            ],
           },
         ],
       });
@@ -372,7 +376,7 @@ describe("spec 4 check 3a: broker manifest, UID/GID custody, hardening, and poli
           expectedPolicyGid: fx.myGid,
         },
       );
-      expect(read).toEqual({ ok: false, reason: "policy-rule-invalid" });
+      expect(read).toMatchObject({ ok: false, reason: "policy-rule-invalid" });
     },
   );
 
@@ -392,7 +396,7 @@ describe("spec 4 check 3a: broker manifest, UID/GID custody, hardening, and poli
       fx.host,
       { policyMode: "linux-broker", expectedPolicyGid: fx.myGid },
     );
-    expect(read).toEqual({ ok: false, reason: "policy-rule-invalid" });
+    expect(read).toMatchObject({ ok: false, reason: "policy-rule-invalid" });
   });
 
   test("static check: broker.ts cannot reach in-memory-test-adapter.ts and src/ has zero banned runtime APIs or process.exit", () => {

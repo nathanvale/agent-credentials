@@ -2,6 +2,7 @@ import type { ProgramsCapability } from "agent-cli-kernel";
 import type {
   AdapterRegistry,
   CredentialAdapter,
+  CredentialAdapterName,
   SecretScopeSettings,
 } from "./credential-adapter.ts";
 import { formatAdapterVerificationRefusal } from "./credential-causes.ts";
@@ -21,19 +22,116 @@ import {
   type SshUser,
 } from "./secret-references.ts";
 
-export type SecretDelivery =
-  | { readonly kind: "stdin" }
-  | { readonly kind: "env"; readonly variable: SafeEnvVarName };
+const secretPositionBrand: unique symbol = Symbol("SecretPosition");
+
+export const maxSecretBindingsPerRule = 8;
+
+export type SecretPosition = {
+  readonly [secretPositionBrand]: "SecretPosition";
+  readonly value: number;
+};
+
+export function readSecretPosition(raw: unknown): SecretPosition | undefined {
+  if (
+    typeof raw !== "number" ||
+    !Number.isSafeInteger(raw) ||
+    raw < 0 ||
+    raw >= maxSecretBindingsPerRule
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    [secretPositionBrand]: "SecretPosition" as const,
+    value: raw,
+  });
+}
+
+export function formatSecretPosition(position: SecretPosition): string {
+  return String(position.value + 1);
+}
+
+type StdinSecretDelivery = { readonly kind: "stdin" };
+
+type EnvSecretDelivery = {
+  readonly kind: "env";
+  readonly variable: SafeEnvVarName;
+};
+
+export type SecretDelivery = StdinSecretDelivery | EnvSecretDelivery;
+
+export type StdinSecretBinding = {
+  readonly position: SecretPosition;
+  readonly scope: SecretScope;
+  readonly reference: SecretReference;
+  readonly delivery: StdinSecretDelivery;
+};
+
+export type EnvSecretBinding = {
+  readonly position: SecretPosition;
+  readonly scope: SecretScope;
+  readonly reference: SecretReference;
+  readonly delivery: EnvSecretDelivery;
+};
+
+export type SecretBinding = StdinSecretBinding | EnvSecretBinding;
+
+export type EnvOnlySecretBindings = {
+  readonly kind: "env-only";
+  readonly env: readonly [EnvSecretBinding, ...EnvSecretBinding[]];
+};
+
+type StdinAndEnvSecretBindings = {
+  readonly kind: "stdin-and-env";
+  readonly stdin: StdinSecretBinding;
+  readonly env: readonly EnvSecretBinding[];
+};
+
+export type SecretBindings = EnvOnlySecretBindings | StdinAndEnvSecretBindings;
+
+export function orderedSecretBindings(
+  bindings: SecretBindings,
+): readonly [SecretBinding, ...SecretBinding[]] {
+  switch (bindings.kind) {
+    case "env-only":
+      return bindings.env;
+    case "stdin-and-env": {
+      const combined: SecretBinding[] = [bindings.stdin, ...bindings.env];
+      combined.sort(
+        (left, right) => left.position.value - right.position.value,
+      );
+      const [first, ...rest] = combined;
+      if (first === undefined) {
+        return [bindings.stdin];
+      }
+      return [first, ...rest];
+    }
+    default: {
+      const unhandled: never = bindings;
+      return unhandled;
+    }
+  }
+}
+
+export function formatSecretDelivery(delivery: SecretDelivery): string {
+  switch (delivery.kind) {
+    case "stdin":
+      return "stdin";
+    case "env":
+      return `env ${delivery.variable.value}`;
+    default: {
+      const unhandled: never = delivery;
+      return unhandled;
+    }
+  }
+}
 
 export type AccessRule = {
   readonly label: SecretLabel;
   readonly name: string;
-  readonly scope: SecretScope;
-  readonly reference: SecretReference;
   readonly program: AbsolutePath;
   readonly args: readonly string[];
   readonly workingFolder: AbsolutePath;
-  readonly delivery: SecretDelivery;
+  readonly secrets: SecretBindings;
   readonly timeoutMs: Milliseconds;
   readonly digest: RuleDigest;
 };
@@ -55,15 +153,19 @@ export type SshAccessRule = {
 export type ServiceRule = {
   readonly label: SecretLabel;
   readonly name: string;
-  readonly scope: SecretScope;
-  readonly reference: SecretReference;
   readonly serviceUser: ServiceUser;
   readonly executable: AbsolutePath;
   readonly args: readonly string[];
   readonly workingFolder: AbsolutePath;
-  readonly delivery: Extract<SecretDelivery, { readonly kind: "env" }>;
+  readonly secrets: EnvOnlySecretBindings;
   readonly digest: RuleDigest;
 };
+
+export type FoundRule =
+  | { readonly kind: "access"; readonly rule: AccessRule }
+  | { readonly kind: "ssh-access"; readonly rule: SshAccessRule }
+  | { readonly kind: "service"; readonly rule: ServiceRule }
+  | { readonly kind: "not-found" };
 
 export type CredentialPolicy = {
   readonly scopes: ReadonlyMap<string, SecretScopeSettings>;
@@ -72,9 +174,40 @@ export type CredentialPolicy = {
   readonly serviceRules: readonly ServiceRule[];
 };
 
+type CredentialPolicySection =
+  | "scopes"
+  | "rules"
+  | "sshRules"
+  | "serviceRules";
+
+export type CredentialPolicyFailure =
+  | {
+      readonly kind: "root";
+      readonly reason:
+        | "policy-unreadable"
+        | "policy-json-invalid"
+        | "policy-shape-invalid";
+    }
+  | {
+      readonly kind: "section";
+      readonly section: CredentialPolicySection;
+      readonly reason: string;
+    }
+  | {
+      readonly kind: "rule";
+      readonly section: Exclude<CredentialPolicySection, "scopes">;
+      readonly label: string | undefined;
+      readonly field: string;
+      readonly reason: string;
+    };
+
 export type CredentialPolicyRead =
   | { readonly ok: true; readonly policy: CredentialPolicy }
-  | { readonly ok: false; readonly reason: string };
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      readonly failure: CredentialPolicyFailure;
+    };
 
 export type TripwireCheck =
   | { readonly ok: true }
@@ -99,11 +232,43 @@ export type CredentialPolicySeam = {
   ) => TripwireCheck;
 };
 
-export function matchServiceRule(
+export function findRuleByLabel(
   policy: CredentialPolicy,
   label: SecretLabel,
-): ServiceRule | undefined {
-  return policy.serviceRules.find((rule) => rule.label.value === label.value);
+): FoundRule {
+  const accessRule = policy.rules.find(
+    (rule) => rule.label.value === label.value,
+  );
+  if (accessRule !== undefined) {
+    return { kind: "access", rule: accessRule };
+  }
+  const sshRule = policy.sshRules.find(
+    (rule) => rule.label.value === label.value,
+  );
+  if (sshRule !== undefined) {
+    return { kind: "ssh-access", rule: sshRule };
+  }
+  const serviceRule = policy.serviceRules.find(
+    (rule) => rule.label.value === label.value,
+  );
+  if (serviceRule !== undefined) {
+    return { kind: "service", rule: serviceRule };
+  }
+  return { kind: "not-found" };
+}
+
+export function matchesInvocation(
+  rule: AccessRule,
+  invocation: {
+    readonly program: string;
+    readonly args: readonly string[];
+  },
+): boolean {
+  return (
+    rule.program.value === invocation.program &&
+    rule.args.length === invocation.args.length &&
+    rule.args.every((expected, index) => expected === invocation.args[index])
+  );
 }
 
 export function matchScopeAdapter(
@@ -159,11 +324,11 @@ export function readPolicyForLabel(
   return { ok: true, label, policy: loaded.policy };
 }
 
-type ScopeAdapterCheck =
+type RuleAdaptersCheck =
   | {
       readonly ok: true;
-      readonly scopeSettings: SecretScopeSettings;
-      readonly adapter: CredentialAdapter;
+      readonly adapterNames: readonly CredentialAdapterName[];
+      readonly scopeNames: readonly string[];
     }
   | {
       readonly ok: false;
@@ -173,26 +338,46 @@ type ScopeAdapterCheck =
       readonly message: string;
     };
 
-export async function checkScopeAdapter(
+export async function checkRuleAdapters(
   policy: CredentialPolicy,
-  scope: SecretScope,
+  bindings: SecretBindings,
   adapters: AdapterRegistry,
   programs: ProgramsCapability,
   ruleKind: "access rule" | "Service rule",
-): Promise<ScopeAdapterCheck> {
-  const resolved = matchScopeAdapter(policy, scope, adapters);
-  if (resolved === undefined)
-    return {
-      ok: false,
-      causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-      message: `The ${ruleKind}'s credential adapter is not registered.`,
-    };
-  const verified = await resolved.adapter.verify(programs);
-  if (!verified.ok)
-    return {
-      ok: false,
-      causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-      message: formatAdapterVerificationRefusal(resolved.adapter.name),
-    };
-  return { ok: true, ...resolved };
+): Promise<RuleAdaptersCheck> {
+  const verifiedAdapters = new Set<CredentialAdapterName>();
+  const scopeNames: string[] = [];
+  const seenScopes = new Set<string>();
+
+  for (const binding of orderedSecretBindings(bindings)) {
+    const resolved = matchScopeAdapter(policy, binding.scope, adapters);
+    if (resolved === undefined) {
+      return {
+        ok: false,
+        causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
+        message: `The ${ruleKind}'s credential adapter is not registered.`,
+      };
+    }
+    if (!seenScopes.has(binding.scope.value)) {
+      seenScopes.add(binding.scope.value);
+      scopeNames.push(binding.scope.value);
+    }
+    if (!verifiedAdapters.has(resolved.adapter.name)) {
+      const verified = await resolved.adapter.verify(programs);
+      if (!verified.ok) {
+        return {
+          ok: false,
+          causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+          message: formatAdapterVerificationRefusal(resolved.adapter.name),
+        };
+      }
+      verifiedAdapters.add(resolved.adapter.name);
+    }
+  }
+
+  return {
+    ok: true,
+    adapterNames: [...verifiedAdapters],
+    scopeNames,
+  };
 }

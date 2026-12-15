@@ -56,12 +56,16 @@ case "$mode" in
           {
             label: "sibling-item-a",
             name: "Live Developer ID sibling ACL proof item A",
-            scope: "sibling-proof",
-            reference: "keychain://ac7.release.sibling.acl/item-a",
             program: "/bin/sh",
             args: ["-c", 'test "$(cat)" = "ITEM_A_DEV_ID_SECRET"'],
             cwd: `${siblingRoot}/workdir`,
-            delivery: { kind: "stdin" },
+            secrets: [
+              {
+                scope: "sibling-proof",
+                reference: "keychain://ac7.release.sibling.acl/item-a",
+                delivery: { kind: "stdin" },
+              },
+            ],
             timeoutMs: 30_000,
           },
         ],

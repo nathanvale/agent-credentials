@@ -111,7 +111,7 @@ describe("Release Keychain pipe wiring and child FD 3 close contracts", () => {
     }
 
     expect(mock.recordedRequests).toEqual([
-      { op: 0x01, service: "release-sa-svc", account: "release-sa-acct" },
+      { op: 0x04, service: "release-sa-svc", account: "release-sa-acct" },
       { op: 0x02, service: fx.kcService.value, account: "token-account" },
       { op: 0x01, service: fx.kcService.value, account: "token-account" },
     ]);
@@ -212,12 +212,13 @@ describe("Release Keychain pipe wiring and child FD 3 close contracts", () => {
         {
           label: "exec-close-test",
           name: "Exec close keychain pipe test",
-          scope: "test-vault",
-          reference: "memory://test-vault/item",
           program: childProgram,
           args: [],
           cwd: workDir,
           timeoutMs: 10_000,
+          secrets: [
+            { scope: "test-vault", reference: "memory://test-vault/item" },
+          ],
         },
       ],
       sshRules: [

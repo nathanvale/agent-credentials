@@ -9,17 +9,36 @@
 #define KEYCHAIN_PIPE_CONTRACT_LIMIT 8U
 #define KEYCHAIN_PIPE_CALLER_LIMIT 1024U
 #define KEYCHAIN_PIPE_OUTPUT_LIMIT 65536U
-#define KEYCHAIN_PIPE_EXEC_LIMIT 1U
+#define KEYCHAIN_PIPE_EXEC_LIMIT 8U
+#define KEYCHAIN_PIPE_TOKEN_LIMIT 8U
+#define KEYCHAIN_PIPE_READINESS_TOKEN_LIMIT 64U
 #define KEYCHAIN_PIPE_READINESS_LIMIT 64U
-#define KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT 2U
+#define KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT 8U
 
 #define KEYCHAIN_PIPE_OP_READ 0x01U
 #define KEYCHAIN_PIPE_OP_READINESS 0x02U
 #define KEYCHAIN_PIPE_OP_LAUNCH_PLAN 0x03U
+#define KEYCHAIN_PIPE_OP_TOKEN 0x04U
 
 #define KEYCHAIN_PIPE_OUTPUT_READ 0x00U
 #define KEYCHAIN_PIPE_OUTPUT_REFERENCE 0x01U
 #define KEYCHAIN_PIPE_OUTPUT_ADAPTER 0x02U
+
+typedef enum {
+  KEYCHAIN_PIPE_COMMAND_NONE = 0,
+  KEYCHAIN_PIPE_COMMAND_EXEC = 1,
+  KEYCHAIN_PIPE_COMMAND_SSH = 2,
+  KEYCHAIN_PIPE_COMMAND_READINESS = 3,
+  KEYCHAIN_PIPE_COMMAND_SERVICE_LAUNCH = 4
+} KeychainPipeCommand;
+
+typedef struct {
+  KeychainPipeCommand command;
+  uint32_t read_limit;
+  uint32_t token_limit;
+  uint32_t readiness_limit;
+  bool allow_launch_plan;
+} KeychainPipeLimits;
 
 typedef struct {
   const uint8_t *service;
@@ -35,7 +54,7 @@ bool keychain_pipe_read_reference(
     size_t source_limit,
     KeychainPipeReference *output);
 
-uint32_t keychain_pipe_command_limit(
+KeychainPipeLimits keychain_pipe_command_limits(
     int argument_count,
     const char *const *arguments);
 

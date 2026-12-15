@@ -172,8 +172,6 @@ export function serviceRuleOf(
   return {
     label,
     name: `Test server ${label}`,
-    scope: "actest-scope",
-    reference: "keychain://actest.service/server-key",
     executable: placement.serverBin,
     args: [
       placement.reportPath(label),
@@ -181,8 +179,14 @@ export function serviceRuleOf(
       ...frontServerArguments,
     ],
     cwd: placement.workingFolder,
-    delivery: { kind: "env", variable: frontDeliveryVariable },
     ...change,
+    secrets: [
+      {
+        scope: "actest-scope",
+        reference: "keychain://actest.service/server-key",
+        delivery: { kind: "env", variable: frontDeliveryVariable },
+      },
+    ],
   };
 }
 

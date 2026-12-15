@@ -66,33 +66,40 @@ describe("credentials exec contract", () => {
           {
             label: "explicit-stdin",
             name: "Explicit stdin rule",
-            scope: "fixture-scope",
-            reference: opRef,
             program: stdinChildPath,
             args: childArgs,
             cwd: workingFolder,
-            delivery: { kind: "stdin" },
             timeoutMs: 10_000,
+            secrets: [
+              {
+                scope: "fixture-scope",
+                reference: opRef,
+                delivery: { kind: "stdin" },
+              },
+            ],
           },
           {
             label: "omitted-delivery",
             name: "Omitted delivery defaults to stdin",
-            scope: "fixture-scope",
-            reference: opRef,
             program: stdinChildPath,
             args: childArgs,
             cwd: workingFolder,
+            secrets: [{ scope: "fixture-scope", reference: opRef }],
           },
           {
             label: "env-delivery",
             name: "Env delivery rule",
-            scope: "fixture-scope",
-            reference: opRef,
             program: envChildPath,
             args: childArgs,
             cwd: workingFolder,
-            delivery: { kind: "env", variable: "APP_API_TOKEN" },
             timeoutMs: 10_000,
+            secrets: [
+              {
+                scope: "fixture-scope",
+                reference: opRef,
+                delivery: { kind: "env", variable: "APP_API_TOKEN" },
+              },
+            ],
           },
         ],
       });
@@ -206,11 +213,15 @@ describe("credentials exec contract", () => {
             {
               label: "oversized-secret",
               name: "Oversized secret",
-              scope: "fixture-scope",
-              reference: makeFixtureOpReference("a", "b", "credential"),
               program: childPath,
               args: [],
               cwd: workingFolder,
+              secrets: [
+                {
+                  scope: "fixture-scope",
+                  reference: makeFixtureOpReference("a", "b", "credential"),
+                },
+              ],
             },
           ],
         },
@@ -274,11 +285,12 @@ describe("credentials exec contract", () => {
             {
               label: "portable-label",
               name: "Portable label",
-              scope: "mem-scope",
-              reference: "memory://mem-scope/item-1",
               program: childPath,
               args: ["run"],
               cwd: workingFolder,
+              secrets: [
+                { scope: "mem-scope", reference: "memory://mem-scope/item-1" },
+              ],
             },
           ],
         },
@@ -360,20 +372,25 @@ describe("credentials exec contract", () => {
             {
               label: "exit-seven",
               name: "Child exits 7",
-              scope: "mem-scope",
-              reference: "memory://mem-scope/exit7",
               program: failingChild,
               args: [],
               cwd: workingFolder,
+              secrets: [
+                { scope: "mem-scope", reference: "memory://mem-scope/exit7" },
+              ],
             },
             {
               label: "absent-item",
               name: "Absent item",
-              scope: "op-scope",
-              reference: makeFixtureOpReference("c", "d", "credential"),
               program: failingChild,
               args: [],
               cwd: workingFolder,
+              secrets: [
+                {
+                  scope: "op-scope",
+                  reference: makeFixtureOpReference("c", "d", "credential"),
+                },
+              ],
             },
           ],
         },

@@ -64,11 +64,12 @@ describe("credential policy host launch and macOS letter-case contracts", () => 
             {
               label: "nonexec-program",
               name: "Non-executable program",
-              scope: "mem-scope",
-              reference: "memory://mem-scope/nonexec",
               program: nonExecProgram,
               args: [],
               cwd: workingFolder,
+              secrets: [
+                { scope: "mem-scope", reference: "memory://mem-scope/nonexec" },
+              ],
             },
           ],
         },
@@ -141,11 +142,10 @@ describe("credential policy host launch and macOS letter-case contracts", () => 
             {
               label: "strict-rule",
               name: "Strict rule",
-              scope: "fixture-scope",
-              reference: opRef,
               program: childPath,
               args: [],
               cwd: workingFolder,
+              secrets: [{ scope: "fixture-scope", reference: opRef }],
             },
           ],
         };

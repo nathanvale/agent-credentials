@@ -193,11 +193,10 @@ export function createTrustAnchorFixture(
       {
         label: "anchor-rule",
         name: "Trust anchor rule",
-        scope: "mem-scope",
-        reference: "memory://mem-scope/item",
         program: childPath,
         args: [],
         cwd: workingFolder,
+        secrets: [{ scope: "mem-scope", reference: "memory://mem-scope/item" }],
       },
     ],
   };

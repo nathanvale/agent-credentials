@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#define KEYCHAIN_PIPE_SSH_LIMIT 1U
+
 static bool is_continuation_byte(uint8_t byte) {
   return (byte & 0xC0U) == 0x80U;
 }
@@ -141,11 +143,33 @@ static bool is_safe_positive_deadline(const char *value) {
   return parsed > 0ULL;
 }
 
-uint32_t keychain_pipe_command_limit(
+static KeychainPipeLimits no_limits(void) {
+  KeychainPipeLimits limits = {
+    .command = KEYCHAIN_PIPE_COMMAND_NONE,
+    .read_limit = 0U,
+    .token_limit = 0U,
+    .readiness_limit = 0U,
+    .allow_launch_plan = false,
+  };
+  return limits;
+}
+
+static KeychainPipeLimits readiness_limits(void) {
+  KeychainPipeLimits limits = {
+    .command = KEYCHAIN_PIPE_COMMAND_READINESS,
+    .read_limit = 0U,
+    .token_limit = KEYCHAIN_PIPE_READINESS_TOKEN_LIMIT,
+    .readiness_limit = KEYCHAIN_PIPE_READINESS_LIMIT,
+    .allow_launch_plan = false,
+  };
+  return limits;
+}
+
+KeychainPipeLimits keychain_pipe_command_limits(
     int argument_count,
     const char *const *arguments) {
   if (argument_count <= 1 || arguments == NULL) {
-    return 0U;
+    return no_limits();
   }
   const char *subcommand = NULL;
   const char *subcommand_action = NULL;
@@ -153,70 +177,94 @@ uint32_t keychain_pipe_command_limit(
   for (int index = 1; index < argument_count; index += 1) {
     const char *token = arguments[index];
     if (token == NULL) {
-      return 0U;
+      return no_limits();
     }
     if (strcmp(token, "--") == 0) {
       break;
     }
     if (is_discovery_switch(token) || is_unexpected_boolean_switch(token)) {
-      return 0U;
+      return no_limits();
     }
     if (strcmp(token, "--json") == 0) {
       continue;
     }
     if (strcmp(token, "--deadline-ms") == 0) {
       if (deadline_seen || index + 1 >= argument_count) {
-        return 0U;
+        return no_limits();
       }
       index += 1;
       if (!is_safe_positive_deadline(arguments[index])) {
-        return 0U;
+        return no_limits();
       }
       deadline_seen = true;
       continue;
     }
     if (strncmp(token, "--deadline-ms=", 14U) == 0) {
       if (deadline_seen || !is_safe_positive_deadline(token + 14U)) {
-        return 0U;
+        return no_limits();
       }
       deadline_seen = true;
       continue;
     }
     if (subcommand == NULL) {
       if (token[0] == '-') {
-        return 0U;
+        return no_limits();
       }
       subcommand = token;
       subcommand_action = index + 1 < argument_count ? arguments[index + 1] : NULL;
     }
   }
   if (subcommand == NULL) {
-    return 0U;
+    return no_limits();
   }
-  if (strcmp(subcommand, "exec") == 0 || strcmp(subcommand, "ssh") == 0) {
-    return KEYCHAIN_PIPE_EXEC_LIMIT;
+  if (strcmp(subcommand, "exec") == 0) {
+    KeychainPipeLimits limits = {
+      .command = KEYCHAIN_PIPE_COMMAND_EXEC,
+      .read_limit = KEYCHAIN_PIPE_EXEC_LIMIT,
+      .token_limit = KEYCHAIN_PIPE_TOKEN_LIMIT,
+      .readiness_limit = 0U,
+      .allow_launch_plan = false,
+    };
+    return limits;
+  }
+  if (strcmp(subcommand, "ssh") == 0) {
+    KeychainPipeLimits limits = {
+      .command = KEYCHAIN_PIPE_COMMAND_SSH,
+      .read_limit = KEYCHAIN_PIPE_SSH_LIMIT,
+      .token_limit = 1U,
+      .readiness_limit = 0U,
+      .allow_launch_plan = false,
+    };
+    return limits;
   }
   if (strcmp(subcommand, "check") == 0) {
-    return KEYCHAIN_PIPE_READINESS_LIMIT;
+    return readiness_limits();
   }
-  if (strcmp(subcommand, "service") == 0 && subcommand_action != NULL &&
-      strcmp(subcommand_action, "launch") == 0) {
-    return KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT;
+  if (strcmp(subcommand, "service") == 0 && subcommand_action != NULL) {
+    if (strcmp(subcommand_action, "launch") == 0) {
+      KeychainPipeLimits limits = {
+        .command = KEYCHAIN_PIPE_COMMAND_SERVICE_LAUNCH,
+        .read_limit = KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT,
+        .token_limit = KEYCHAIN_PIPE_TOKEN_LIMIT,
+        .readiness_limit = 0U,
+        .allow_launch_plan = true,
+      };
+      return limits;
+    }
+    if (strcmp(subcommand_action, "plan") == 0 ||
+        strcmp(subcommand_action, "status") == 0 ||
+        strcmp(subcommand_action, "install") == 0) {
+      return readiness_limits();
+    }
   }
-  return 0U;
+  return no_limits();
 }
-
-_Static_assert(
-    KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT != KEYCHAIN_PIPE_EXEC_LIMIT &&
-        KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT != KEYCHAIN_PIPE_READINESS_LIMIT &&
-        KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT != 0U,
-    "the service launch route is told apart by its own limit");
 
 bool keychain_pipe_service_launch(
     int argument_count,
     const char *const *arguments) {
-  return keychain_pipe_command_limit(argument_count, arguments) ==
-         KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT;
+  return keychain_pipe_command_limits(argument_count, arguments).command ==
+         KEYCHAIN_PIPE_COMMAND_SERVICE_LAUNCH;
 }
 
 uint32_t keychain_pipe_read_limit(const uint8_t source[4]) {

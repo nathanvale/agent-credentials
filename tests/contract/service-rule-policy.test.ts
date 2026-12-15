@@ -37,21 +37,44 @@ describe("serviceRules in the credential policy", () => {
       (rule) => [
         {
           ...rule,
-          delivery: { kind: "stdin", variable: "WORLD_LIBRARY_KEY" },
+          secrets: [
+            {
+              scope: "mem-scope",
+              reference: "memory://mem-scope/world-library-key",
+              delivery: { kind: "stdin", variable: "WORLD_LIBRARY_KEY" },
+            },
+          ],
         },
       ],
     ],
     [
       "no delivery",
       (rule) => [
-        Object.fromEntries(
-          Object.entries(rule).filter(([key]) => key !== "delivery"),
-        ),
+        {
+          ...rule,
+          secrets: [
+            {
+              scope: "mem-scope",
+              reference: "memory://mem-scope/world-library-key",
+            },
+          ],
+        },
       ],
     ],
     [
       "a denied delivery variable",
-      (rule) => [{ ...rule, delivery: { kind: "env", variable: "PATH" } }],
+      (rule) => [
+        {
+          ...rule,
+          secrets: [
+            {
+              scope: "mem-scope",
+              reference: "memory://mem-scope/world-library-key",
+              delivery: { kind: "env", variable: "PATH" },
+            },
+          ],
+        },
+      ],
     ],
     ["a timeout", (rule) => [{ ...rule, timeoutMs: 10_000 }]],
     [
@@ -63,7 +86,17 @@ describe("serviceRules in the credential policy", () => {
       (rule) => [
         {
           ...rule,
-          delivery: { kind: "env", variable: "WORLD_LIBRARY_KEY", extra: 1 },
+          secrets: [
+            {
+              scope: "mem-scope",
+              reference: "memory://mem-scope/world-library-key",
+              delivery: {
+                kind: "env",
+                variable: "WORLD_LIBRARY_KEY",
+                extra: 1,
+              },
+            },
+          ],
         },
       ],
     ],
@@ -74,10 +107,35 @@ describe("serviceRules in the credential policy", () => {
     ["a relative Working folder", (rule) => [{ ...rule, cwd: "work" }]],
     ["an argument that is not text", (rule) => [{ ...rule, args: [8080] }]],
     ["an empty name", (rule) => [{ ...rule, name: " " }]],
-    ["an unknown scope", (rule) => [{ ...rule, scope: "other-scope" }]],
+    [
+      "an unknown scope",
+      (rule) => [
+        {
+          ...rule,
+          secrets: [
+            {
+              scope: "other-scope",
+              reference: "memory://mem-scope/world-library-key",
+              delivery: { kind: "env", variable: "WORLD_LIBRARY_KEY" },
+            },
+          ],
+        },
+      ],
+    ],
     [
       "a reference outside its scope",
-      (rule) => [{ ...rule, reference: "memory://other-scope/key" }],
+      (rule) => [
+        {
+          ...rule,
+          secrets: [
+            {
+              scope: "mem-scope",
+              reference: "memory://other-scope/key",
+              delivery: { kind: "env", variable: "WORLD_LIBRARY_KEY" },
+            },
+          ],
+        },
+      ],
     ],
     ["two rules sharing a label", (rule) => [rule, rule]],
     [
@@ -129,11 +187,15 @@ describe("serviceRules in the credential policy", () => {
             {
               label: fixtureServiceLabel,
               name: "An Access rule with the same label",
-              scope: "mem-scope",
-              reference: workspace.secretReference,
               program: join("/", "bin", "echo"),
               args: [],
               cwd: workspace.workingFolder,
+              secrets: [
+                {
+                  scope: "mem-scope",
+                  reference: workspace.secretReference,
+                },
+              ],
             },
           ],
           serviceRules: [workspace.serviceRule],

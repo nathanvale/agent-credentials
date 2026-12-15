@@ -73,11 +73,15 @@ function createTripwireHarness(
       {
         label: "tripwire-rule",
         name: "Tripwire test rule",
-        scope: "fixture-scope",
-        reference: makeFixtureOpReference("a", "b", "credential"),
         program: childPath,
         args: [],
         cwd: workingFolder,
+        secrets: [
+          {
+            scope: "fixture-scope",
+            reference: makeFixtureOpReference("a", "b", "credential"),
+          },
+        ],
       },
     ],
   });

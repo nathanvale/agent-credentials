@@ -58,6 +58,7 @@ type TestBuildHostOptions = {
   readonly platform?: NodeJS.Platform;
   readonly callerFolder?: () => string;
   readonly environment?: Readonly<Record<string, string | undefined>>;
+  readonly now?: () => number;
 };
 
 type TestBuildAdapterOptions = {
@@ -148,6 +149,11 @@ function buildTestHost(
         ? baseHost.chainTop
         : requireAbsolutePath(settings.chainTop, "chainTop"),
     platform: settings.platform ?? baseHost.platform,
+    ...(settings.now === undefined
+      ? baseHost.now === undefined
+        ? {}
+        : { now: baseHost.now }
+      : { now: settings.now }),
   };
 }
 

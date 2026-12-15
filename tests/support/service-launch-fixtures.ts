@@ -96,12 +96,16 @@ export function setupServiceLaunchWorkspace(): ServiceLaunchWorkspace {
     serviceRule: {
       label: fixtureServiceLabel,
       name: "World Library MCP server",
-      scope: "mem-scope",
-      reference: secretReference,
       executable: join(root, "bin", "server"),
       args: ["--port", "8080"],
       cwd: workingFolder,
-      delivery: { kind: "env", variable: fixtureDeliveryVariable },
+      secrets: [
+        {
+          scope: "mem-scope",
+          reference: secretReference,
+          delivery: { kind: "env", variable: fixtureDeliveryVariable },
+        },
+      ],
     },
     writePolicy: (policy) =>
       writePolicyFile(join(root, "policy"), "policy.json", {

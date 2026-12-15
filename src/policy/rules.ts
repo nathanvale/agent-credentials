@@ -1,28 +1,31 @@
 import { createHash } from "node:crypto";
 
-type AccessRuleFields = {
-  readonly label: string;
-  readonly name: string;
+type SecretBindingDigestFields = {
+  readonly position: number;
   readonly scope: string;
   readonly reference: string;
-  readonly program: string;
-  readonly args: readonly string[];
-  readonly cwd: string;
   readonly delivery:
     | { readonly kind: "stdin" }
     | { readonly kind: "env"; readonly variable: string };
+};
+
+type AccessRuleFields = {
+  readonly label: string;
+  readonly name: string;
+  readonly program: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly secrets: readonly SecretBindingDigestFields[];
   readonly timeoutMs: number;
 };
 
 type ServiceRuleFields = {
   readonly label: string;
   readonly name: string;
-  readonly scope: string;
-  readonly reference: string;
   readonly executable: string;
   readonly args: readonly string[];
   readonly cwd: string;
-  readonly variable: string;
+  readonly secrets: readonly SecretBindingDigestFields[];
 };
 
 type JsonPrimitive = string | number | boolean | null;
@@ -58,20 +61,32 @@ function canonicalize(value: JsonValue): string {
   return `{${parts.join(",")}}`;
 }
 
+function canonicalSecretBindings(
+  secrets: readonly SecretBindingDigestFields[],
+): readonly JsonValue[] {
+  return secrets.map(
+    (entry): JsonValue => ({
+      delivery:
+        entry.delivery.kind === "stdin"
+          ? { kind: "stdin" }
+          : { kind: "env", variable: entry.delivery.variable },
+      position: entry.position,
+      reference: entry.reference,
+      scope: entry.scope,
+    }),
+  );
+}
+
 export function ruleDigest(rule: AccessRuleFields): string {
-  const delivery: JsonValue =
-    rule.delivery.kind === "stdin"
-      ? { kind: "stdin" }
-      : { kind: "env", variable: rule.delivery.variable };
   const canonical = canonicalize({
     args: [...rule.args],
     cwd: rule.cwd,
-    delivery,
+    formatVersion: 2,
+    kind: "access",
     label: rule.label,
     name: rule.name,
     program: rule.program,
-    reference: rule.reference,
-    scope: rule.scope,
+    secrets: canonicalSecretBindings(rule.secrets),
     timeoutMs: rule.timeoutMs,
   });
   return createHash("sha256")
@@ -84,14 +99,12 @@ export function serviceRuleDigest(rule: ServiceRuleFields): string {
   const canonical = canonicalize({
     args: [...rule.args],
     cwd: rule.cwd,
-    delivery: { kind: "env", variable: rule.variable },
     executable: rule.executable,
-    formatVersion: 1,
+    formatVersion: 2,
     kind: "service",
     label: rule.label,
     name: rule.name,
-    reference: rule.reference,
-    scope: rule.scope,
+    secrets: canonicalSecretBindings(rule.secrets),
   });
   return createHash("sha256")
     .update(canonical, "utf8")

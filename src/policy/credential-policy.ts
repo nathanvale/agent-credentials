@@ -1,216 +1,77 @@
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  realpathSync,
-} from "node:fs";
-import { dirname } from "node:path";
+import { realpathSync } from "node:fs";
 import type {
   AdapterRegistry,
   SecretScopeSettings,
 } from "../shared/credential-adapter.ts";
-import type {
-  AccessRule,
-  CredentialPolicy,
-  CredentialPolicyRead,
-  SecretDelivery,
-  TripwireCheck,
+import {
+  type AccessRule,
+  type CredentialPolicy,
+  type CredentialPolicyFailure,
+  type CredentialPolicyRead,
+  findRuleByLabel,
+  matchesInvocation,
+  orderedSecretBindings,
+  type TripwireCheck,
 } from "../shared/credential-policy.ts";
-import type { HostSeam } from "../shared/host-seam.ts";
 import {
   type AbsolutePath,
   checkRecordKeys,
-  type PolicyDigest,
   readAbsolutePath,
   readRecordMap,
   readRuleDigest,
   readRuleMilliseconds,
-  readSafeEnvVarName,
   readSecretLabel,
   type SecretLabel,
 } from "../shared/secret-references.ts";
 import {
-  checkFilePath,
-  checkGitFolder,
-  readHostFile,
-  readTokenSecretFile,
-} from "../shared/token-secret-file.ts";
-import {
-  checkHostFolderPath,
-  readRootOwnedFile,
-  validateRootChain,
-} from "./root-chain.ts";
+  type CredentialPolicyReadSettings,
+  type PolicyHostOwnership,
+  readPolicyText,
+  validateProgramCustody,
+  validateTokenFileCustody,
+  validateWorkingFolderCustody,
+} from "./policy-custody.ts";
 import { checkCallerFolderTripwirePath, ruleDigest } from "./rules.ts";
+import {
+  detectLegacySecretField,
+  readAccessSecretBindings,
+} from "./secret-bindings.ts";
 import { readSecretScopes } from "./secret-scopes.ts";
 import { readServiceRules } from "./service-rules.ts";
-import {
-  matchSecretReference,
-  matchSshAccessRule,
-  readSshAccessRules,
-} from "./ssh-access-rules.ts";
+import { matchSshAccessRule, readSshAccessRules } from "./ssh-access-rules.ts";
+
+export type { CredentialPolicyReadSettings };
 
 const rootKeys = new Set(["scopes", "rules", "sshRules", "serviceRules"]);
-const stdinDeliveryKeys = new Set(["kind"]);
-const envDeliveryKeys = new Set(["kind", "variable"]);
 const ruleKeys = new Set([
   "label",
   "name",
-  "scope",
-  "reference",
   "program",
   "args",
   "cwd",
-  "delivery",
+  "secrets",
   "timeoutMs",
 ]);
 
-const rootChainPolicyModes = new Set([0o400, 0o600, 0o440, 0o640]);
-const linuxBrokerPolicyModes = new Set([0o440]);
-const policyMaxBytes = 256 * 1024;
+type AccessRuleParse =
+  | { readonly ok: true; readonly rule: AccessRule }
+  | { readonly ok: false; readonly failure: CredentialPolicyFailure };
 
-type PolicyHostOwnership = Pick<
-  HostSeam,
-  "uid" | "ownerUidForPath" | "chainTop"
->;
-
-export type CredentialPolicyReadSettings =
-  | {
-      readonly policyMode: "direct-live-fixture";
-      readonly expectedDigest?: never;
-      readonly expectedPolicyGid?: never;
-    }
-  | {
-      readonly policyMode?: "root-chain" | "linux-broker";
-      readonly expectedDigest?: PolicyDigest;
-      readonly expectedPolicyGid?: number;
-    };
-
-function validateDirectLivePolicyFolder(
-  policyFolder: string,
-  host: Pick<HostSeam, "uid" | "ownerUidForPath">,
-): boolean {
-  try {
-    const stat = lstatSync(policyFolder);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
-    const ownerUid = host.ownerUidForPath(policyFolder, stat.uid);
-    if (ownerUid !== host.uid || (stat.mode & 0o777) !== 0o700) return false;
-    return checkFilePath(policyFolder);
-  } catch {
-    return false;
-  }
-}
-
-function readDirectLiveFixturePolicyText(
-  policyPath: AbsolutePath,
-  host: Pick<HostSeam, "uid" | "ownerUidForPath">,
-): string | undefined {
-  if (!validateDirectLivePolicyFolder(dirname(policyPath.value), host))
-    return undefined;
-  if (!checkFilePath(policyPath.value)) return undefined;
-  if (checkGitFolder(dirname(policyPath.value))) return undefined;
-  try {
-    const fd = openSync(
-      policyPath.value,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
-    try {
-      const stat = fstatSync(fd);
-      const mode = stat.mode & 0o777;
-      const ownerUid = host.ownerUidForPath(policyPath.value, stat.uid);
-      if (
-        !stat.isFile() ||
-        ownerUid !== host.uid ||
-        (mode !== 0o600 && mode !== 0o400) ||
-        stat.size > policyMaxBytes
-      )
-        return undefined;
-      return readHostFile({ fd, maxBytes: policyMaxBytes })?.text;
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    return undefined;
-  }
-}
-
-function validateTokenFileCustody(
-  tokenPath: AbsolutePath,
-  host: Pick<HostSeam, "uid" | "ownerUidForPath">,
-): boolean {
-  const result = readTokenSecretFile({ filePath: tokenPath, host });
-  return (
-    result.ok ||
-    result.reason === "not-found" ||
-    result.reason === "content-invalid"
-  );
-}
-
-function validateProgramCustody(
-  program: AbsolutePath,
-  host: PolicyHostOwnership,
-  policyMode: CredentialPolicyReadSettings["policyMode"],
-): boolean {
-  try {
-    const stat = lstatSync(program.value);
-    if (!stat.isFile() || stat.isSymbolicLink()) return false;
-    const ownerUid = host.ownerUidForPath(program.value, stat.uid);
-    if ((stat.mode & 0o6022) !== 0) return false;
-    if (!checkFilePath(program.value)) return false;
-    if (policyMode === "linux-broker") {
-      if (ownerUid !== 0) return false;
-      return validateRootChain(program, host);
-    }
-    if (ownerUid !== host.uid && ownerUid !== 0) return false;
-    const parentStat = lstatSync(dirname(program.value));
-    if (!parentStat.isDirectory() || (parentStat.mode & 0o022) !== 0)
-      return false;
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function validateWorkingFolderCustody(
-  workingFolder: AbsolutePath,
-  host: PolicyHostOwnership,
-  policyMode: CredentialPolicyReadSettings["policyMode"],
-): boolean {
-  try {
-    const stat = lstatSync(workingFolder.value);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
-    const ownerUid = host.ownerUidForPath(workingFolder.value, stat.uid);
-    if ((stat.mode & 0o022) !== 0) return false;
-    if (!checkFilePath(workingFolder.value)) return false;
-    if (policyMode === "linux-broker") {
-      if (!checkHostFolderPath(workingFolder.value, host.chainTop.value))
-        return false;
-      if (!validateRootChain(workingFolder, host)) return false;
-      return ownerUid === 0 || ownerUid === host.uid;
-    }
-    return ownerUid === host.uid;
-  } catch {
-    return false;
-  }
-}
-
-function readDelivery(rawDelivery: unknown): SecretDelivery | undefined {
-  if (rawDelivery === undefined) return Object.freeze({ kind: "stdin" });
-  const fields = readRecordMap(rawDelivery);
-  if (fields === undefined) return undefined;
-  const kind = fields.get("kind");
-  if (kind === "stdin") {
-    if (!checkRecordKeys(fields, stdinDeliveryKeys)) return undefined;
-    return Object.freeze({ kind: "stdin" });
-  }
-  if (kind === "env") {
-    if (!checkRecordKeys(fields, envDeliveryKeys)) return undefined;
-    const variable = readSafeEnvVarName(fields.get("variable"));
-    if (variable === undefined) return undefined;
-    return Object.freeze({ kind: "env", variable });
-  }
-  return undefined;
+function accessRuleFailure(
+  label: string | undefined,
+  field: string,
+  reason: string,
+): { readonly ok: false; readonly failure: CredentialPolicyFailure } {
+  return {
+    ok: false,
+    failure: {
+      kind: "rule",
+      section: "rules",
+      label,
+      field,
+      reason,
+    },
+  };
 }
 
 function readArgsList(rawArgs: unknown): readonly string[] | undefined {
@@ -230,105 +91,105 @@ function readSingleRule(
   adapters: AdapterRegistry,
   host: PolicyHostOwnership,
   policyMode: CredentialPolicyReadSettings["policyMode"],
-): AccessRule | undefined {
+): AccessRuleParse {
   const fields = readRecordMap(rawRule);
-  if (fields === undefined || !checkRecordKeys(fields, ruleKeys))
-    return undefined;
-  const label = readSecretLabel(fields.get("label"));
+  if (fields === undefined) {
+    return accessRuleFailure(undefined, "rule", "rule-not-object");
+  }
+  const rawLabel = fields.get("label");
+  const labelText = typeof rawLabel === "string" ? rawLabel : undefined;
+  const legacyField = detectLegacySecretField(fields);
+  if (legacyField !== undefined) {
+    return accessRuleFailure(
+      labelText,
+      legacyField,
+      "legacy-single-secret-unsupported",
+    );
+  }
+  if (!checkRecordKeys(fields, ruleKeys)) {
+    return accessRuleFailure(labelText, "rule", "unexpected-field");
+  }
+  const label = readSecretLabel(rawLabel);
+  if (label === undefined) {
+    return accessRuleFailure(labelText, "label", "label-invalid");
+  }
   const name = fields.get("name");
-  const scopeRaw = fields.get("scope");
-  const referenceRaw = fields.get("reference");
+  if (typeof name !== "string" || name.trim().length === 0) {
+    return accessRuleFailure(label.value, "name", "name-invalid");
+  }
   const program = readAbsolutePath(fields.get("program"));
+  if (program === undefined) {
+    return accessRuleFailure(label.value, "program", "program-invalid");
+  }
   const args = readArgsList(fields.get("args"));
+  if (args === undefined) {
+    return accessRuleFailure(label.value, "args", "args-invalid");
+  }
   const workingFolder = readAbsolutePath(fields.get("cwd"));
-  const delivery = readDelivery(fields.get("delivery"));
+  if (workingFolder === undefined) {
+    return accessRuleFailure(label.value, "cwd", "cwd-invalid");
+  }
   const timeoutMs = readRuleMilliseconds(fields.get("timeoutMs"));
-  if (
-    label === undefined ||
-    typeof name !== "string" ||
-    name.trim().length === 0 ||
-    typeof scopeRaw !== "string" ||
-    typeof referenceRaw !== "string" ||
-    program === undefined ||
-    args === undefined ||
-    workingFolder === undefined ||
-    delivery === undefined ||
-    timeoutMs === undefined
-  )
-    return undefined;
-
-  if (
-    !validateProgramCustody(program, host, policyMode) ||
-    !validateWorkingFolderCustody(workingFolder, host, policyMode)
-  )
-    return undefined;
-
-  const resolved = matchSecretReference(
-    scopeRaw,
-    referenceRaw,
+  if (timeoutMs === undefined) {
+    return accessRuleFailure(label.value, "timeoutMs", "timeout-invalid");
+  }
+  if (!validateProgramCustody(program, host, policyMode)) {
+    return accessRuleFailure(label.value, "program", "program-custody-invalid");
+  }
+  if (!validateWorkingFolderCustody(workingFolder, host, policyMode)) {
+    return accessRuleFailure(label.value, "cwd", "cwd-custody-invalid");
+  }
+  const secretsParsed = readAccessSecretBindings(
+    fields.get("secrets"),
     scopes,
     adapters,
   );
-  if (resolved === undefined) return undefined;
-  const { scope, reference } = resolved;
+  if (!secretsParsed.ok) {
+    return accessRuleFailure(
+      label.value,
+      secretsParsed.field,
+      secretsParsed.reason,
+    );
+  }
 
   const digestRaw = ruleDigest({
     label: label.value,
     name,
-    scope: scope.value,
-    reference: reference.value,
     program: program.value,
     args,
     cwd: workingFolder.value,
-    delivery:
-      delivery.kind === "stdin"
-        ? { kind: "stdin" }
-        : { kind: "env", variable: delivery.variable.value },
+    secrets: orderedSecretBindings(secretsParsed.bindings).map((binding) => ({
+      position: binding.position.value,
+      scope: binding.scope.value,
+      reference: binding.reference.value,
+      delivery:
+        binding.delivery.kind === "stdin"
+          ? { kind: "stdin" as const }
+          : {
+              kind: "env" as const,
+              variable: binding.delivery.variable.value,
+            },
+    })),
     timeoutMs: timeoutMs.value,
   });
   const digest = readRuleDigest(digestRaw);
-  if (digest === undefined) return undefined;
-
-  return Object.freeze({
-    label,
-    name,
-    scope,
-    reference,
-    program,
-    args,
-    workingFolder,
-    delivery,
-    timeoutMs,
-    digest,
-  });
-}
-
-function readPolicyText(
-  policyPath: AbsolutePath,
-  host: PolicyHostOwnership,
-  settings?: CredentialPolicyReadSettings,
-): string | undefined {
-  if (settings?.policyMode === "direct-live-fixture") {
-    if (Reflect.get(settings, "expectedDigest") !== undefined) return undefined;
-    return readDirectLiveFixturePolicyText(policyPath, host);
+  if (digest === undefined) {
+    return accessRuleFailure(label.value, "rule", "digest-invalid");
   }
-  const opened = readRootOwnedFile({
-    filePath: policyPath,
-    host,
-    allowedModes:
-      settings?.policyMode === "linux-broker"
-        ? linuxBrokerPolicyModes
-        : rootChainPolicyModes,
-    maxBytes: policyMaxBytes,
-    ...(settings?.expectedDigest === undefined
-      ? {}
-      : { expectedDigest: settings.expectedDigest }),
-    ...(settings?.policyMode === "linux-broker" &&
-    settings.expectedPolicyGid !== undefined
-      ? { expectedGid: settings.expectedPolicyGid }
-      : {}),
-  });
-  return opened.ok ? opened.text : undefined;
+
+  return {
+    ok: true,
+    rule: Object.freeze({
+      label,
+      name,
+      program,
+      args,
+      workingFolder,
+      secrets: secretsParsed.bindings,
+      timeoutMs,
+      digest,
+    }),
+  };
 }
 
 export function readCredentialPolicy(
@@ -338,43 +199,97 @@ export function readCredentialPolicy(
   settings?: CredentialPolicyReadSettings,
 ): CredentialPolicyRead {
   const text = readPolicyText(policyPath, host, settings);
-  if (text === undefined) return { ok: false, reason: "policy-unreadable" };
+  if (text === undefined) {
+    return {
+      ok: false,
+      reason: "policy-unreadable",
+      failure: { kind: "root", reason: "policy-unreadable" },
+    };
+  }
 
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(text);
   } catch {
-    return { ok: false, reason: "policy-json-invalid" };
+    return {
+      ok: false,
+      reason: "policy-json-invalid",
+      failure: { kind: "root", reason: "policy-json-invalid" },
+    };
   }
 
   const root = readRecordMap(parsedJson);
-  if (root === undefined || !checkRecordKeys(root, rootKeys))
-    return { ok: false, reason: "policy-shape-invalid" };
+  if (root === undefined || !checkRecordKeys(root, rootKeys)) {
+    return {
+      ok: false,
+      reason: "policy-shape-invalid",
+      failure: { kind: "root", reason: "policy-shape-invalid" },
+    };
+  }
 
   const scopes = readSecretScopes(root.get("scopes"), adapters, (tokenPath) =>
     validateTokenFileCustody(tokenPath, host),
   );
+  if (scopes === undefined) {
+    return {
+      ok: false,
+      reason: "policy-sections-invalid",
+      failure: {
+        kind: "section",
+        section: "scopes",
+        reason: "scopes-invalid",
+      },
+    };
+  }
+
   const rawRules = root.get("rules");
-  if (scopes === undefined || !Array.isArray(rawRules))
-    return { ok: false, reason: "policy-sections-invalid" };
+  if (rawRules !== undefined && !Array.isArray(rawRules)) {
+    return {
+      ok: false,
+      reason: "policy-sections-invalid",
+      failure: {
+        kind: "section",
+        section: "rules",
+        reason: "section-not-array",
+      },
+    };
+  }
 
   const rules: AccessRule[] = [];
   const seenLabels = new Set<string>();
-  for (const rawRule of rawRules) {
-    const rule = readSingleRule(
+  for (const rawRule of rawRules ?? []) {
+    const parsed = readSingleRule(
       rawRule,
       scopes,
       adapters,
       host,
       settings?.policyMode,
     );
-    if (rule === undefined || seenLabels.has(rule.label.value))
-      return { ok: false, reason: "policy-rule-invalid" };
-    seenLabels.add(rule.label.value);
-    rules.push(rule);
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        reason: "policy-rule-invalid",
+        failure: parsed.failure,
+      };
+    }
+    if (seenLabels.has(parsed.rule.label.value)) {
+      return {
+        ok: false,
+        reason: "policy-rule-invalid",
+        failure: {
+          kind: "rule",
+          section: "rules",
+          label: parsed.rule.label.value,
+          field: "label",
+          reason: "duplicate-label",
+        },
+      };
+    }
+    seenLabels.add(parsed.rule.label.value);
+    rules.push(parsed.rule);
   }
 
-  const sshRules = readSshAccessRules(
+  const sshRulesParsed = readSshAccessRules(
     root.get("sshRules"),
     scopes,
     adapters,
@@ -383,18 +298,26 @@ export function readCredentialPolicy(
     (workingFolder) =>
       validateWorkingFolderCustody(workingFolder, host, settings?.policyMode),
   );
-  if (sshRules === undefined) {
-    return { ok: false, reason: "policy-ssh-rule-invalid" };
+  if (!sshRulesParsed.ok) {
+    return {
+      ok: false,
+      reason: "policy-ssh-rule-invalid",
+      failure: sshRulesParsed.failure,
+    };
   }
 
-  const serviceRules = readServiceRules(
+  const serviceRulesParsed = readServiceRules(
     root.get("serviceRules"),
     scopes,
     adapters,
     seenLabels,
   );
-  if (serviceRules === undefined) {
-    return { ok: false, reason: "policy-service-rule-invalid" };
+  if (!serviceRulesParsed.ok) {
+    return {
+      ok: false,
+      reason: "policy-service-rule-invalid",
+      failure: serviceRulesParsed.failure,
+    };
   }
 
   return {
@@ -402,13 +325,13 @@ export function readCredentialPolicy(
     policy: Object.freeze({
       scopes,
       rules: Object.freeze(rules),
-      sshRules,
-      serviceRules,
+      sshRules: sshRulesParsed.rules,
+      serviceRules: serviceRulesParsed.rules,
     }),
   };
 }
 
-export { matchSshAccessRule };
+export { findRuleByLabel, matchesInvocation, matchSshAccessRule };
 
 export function matchAccessRule(
   policy: CredentialPolicy,
@@ -416,13 +339,11 @@ export function matchAccessRule(
   program: string,
   args: readonly string[],
 ): AccessRule | undefined {
-  return policy.rules.find(
-    (rule) =>
-      rule.label.value === label.value &&
-      rule.program.value === program &&
-      rule.args.length === args.length &&
-      rule.args.every((expected, index) => expected === args[index]),
-  );
+  const found = findRuleByLabel(policy, label);
+  if (found.kind !== "access") return undefined;
+  return matchesInvocation(found.rule, { program, args })
+    ? found.rule
+    : undefined;
 }
 
 function resolveNativeRealpath(pathValue: string): string | undefined {

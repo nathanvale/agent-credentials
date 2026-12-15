@@ -1,0 +1,178 @@
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+} from "node:fs";
+import { dirname } from "node:path";
+import type { HostSeam } from "../shared/host-seam.ts";
+import type { AbsolutePath, PolicyDigest } from "../shared/secret-references.ts";
+import {
+  checkFilePath,
+  checkGitFolder,
+  readHostFile,
+  readTokenSecretFile,
+} from "../shared/token-secret-file.ts";
+import {
+  checkHostFolderPath,
+  readRootOwnedFile,
+  validateRootChain,
+} from "./root-chain.ts";
+
+const rootChainPolicyModes = new Set([0o400, 0o600, 0o440, 0o640]);
+const linuxBrokerPolicyModes = new Set([0o440]);
+const policyMaxBytes = 256 * 1024;
+
+export type PolicyHostOwnership = Pick<
+  HostSeam,
+  "uid" | "ownerUidForPath" | "chainTop"
+>;
+
+export type CredentialPolicyReadSettings =
+  | {
+      readonly policyMode: "direct-live-fixture";
+      readonly expectedDigest?: never;
+      readonly expectedPolicyGid?: never;
+    }
+  | {
+      readonly policyMode?: "root-chain" | "linux-broker";
+      readonly expectedDigest?: PolicyDigest;
+      readonly expectedPolicyGid?: number;
+    };
+
+function validateDirectLivePolicyFolder(
+  policyFolder: string,
+  host: Pick<HostSeam, "uid" | "ownerUidForPath">,
+): boolean {
+  try {
+    const stat = lstatSync(policyFolder);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+    const ownerUid = host.ownerUidForPath(policyFolder, stat.uid);
+    if (ownerUid !== host.uid || (stat.mode & 0o777) !== 0o700) return false;
+    return checkFilePath(policyFolder);
+  } catch {
+    return false;
+  }
+}
+
+function readDirectLiveFixturePolicyText(
+  policyPath: AbsolutePath,
+  host: Pick<HostSeam, "uid" | "ownerUidForPath">,
+): string | undefined {
+  if (!validateDirectLivePolicyFolder(dirname(policyPath.value), host))
+    return undefined;
+  if (!checkFilePath(policyPath.value)) return undefined;
+  if (checkGitFolder(dirname(policyPath.value))) return undefined;
+  try {
+    const fd = openSync(
+      policyPath.value,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const stat = fstatSync(fd);
+      const mode = stat.mode & 0o777;
+      const ownerUid = host.ownerUidForPath(policyPath.value, stat.uid);
+      if (
+        !stat.isFile() ||
+        ownerUid !== host.uid ||
+        (mode !== 0o600 && mode !== 0o400) ||
+        stat.size > policyMaxBytes
+      )
+        return undefined;
+      return readHostFile({ fd, maxBytes: policyMaxBytes })?.text;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+export function validateTokenFileCustody(
+  tokenPath: AbsolutePath,
+  host: Pick<HostSeam, "uid" | "ownerUidForPath">,
+): boolean {
+  const result = readTokenSecretFile({ filePath: tokenPath, host });
+  return (
+    result.ok ||
+    result.reason === "not-found" ||
+    result.reason === "content-invalid"
+  );
+}
+
+export function validateProgramCustody(
+  program: AbsolutePath,
+  host: PolicyHostOwnership,
+  policyMode: CredentialPolicyReadSettings["policyMode"],
+): boolean {
+  try {
+    const stat = lstatSync(program.value);
+    if (!stat.isFile() || stat.isSymbolicLink()) return false;
+    const ownerUid = host.ownerUidForPath(program.value, stat.uid);
+    if ((stat.mode & 0o6022) !== 0) return false;
+    if (!checkFilePath(program.value)) return false;
+    if (policyMode === "linux-broker") {
+      if (ownerUid !== 0) return false;
+      return validateRootChain(program, host);
+    }
+    if (ownerUid !== host.uid && ownerUid !== 0) return false;
+    const parentStat = lstatSync(dirname(program.value));
+    if (!parentStat.isDirectory() || (parentStat.mode & 0o022) !== 0)
+      return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function validateWorkingFolderCustody(
+  workingFolder: AbsolutePath,
+  host: PolicyHostOwnership,
+  policyMode: CredentialPolicyReadSettings["policyMode"],
+): boolean {
+  try {
+    const stat = lstatSync(workingFolder.value);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+    const ownerUid = host.ownerUidForPath(workingFolder.value, stat.uid);
+    if ((stat.mode & 0o022) !== 0) return false;
+    if (!checkFilePath(workingFolder.value)) return false;
+    if (policyMode === "linux-broker") {
+      if (!checkHostFolderPath(workingFolder.value, host.chainTop.value))
+        return false;
+      if (!validateRootChain(workingFolder, host)) return false;
+      return ownerUid === 0 || ownerUid === host.uid;
+    }
+    return ownerUid === host.uid;
+  } catch {
+    return false;
+  }
+}
+
+export function readPolicyText(
+  policyPath: AbsolutePath,
+  host: PolicyHostOwnership,
+  settings?: CredentialPolicyReadSettings,
+): string | undefined {
+  if (settings?.policyMode === "direct-live-fixture") {
+    if (Reflect.get(settings, "expectedDigest") !== undefined) return undefined;
+    return readDirectLiveFixturePolicyText(policyPath, host);
+  }
+  const opened = readRootOwnedFile({
+    filePath: policyPath,
+    host,
+    allowedModes:
+      settings?.policyMode === "linux-broker"
+        ? linuxBrokerPolicyModes
+        : rootChainPolicyModes,
+    maxBytes: policyMaxBytes,
+    ...(settings?.expectedDigest === undefined
+      ? {}
+      : { expectedDigest: settings.expectedDigest }),
+    ...(settings?.policyMode === "linux-broker" &&
+    settings.expectedPolicyGid !== undefined
+      ? { expectedGid: settings.expectedPolicyGid }
+      : {}),
+  });
+  return opened.ok ? opened.text : undefined;
+}

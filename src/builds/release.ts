@@ -67,7 +67,7 @@ const defaultServiceAccountPipeMaxBytes = 16_384;
 
 function buildPipeSecretReader(pipe: KeychainPipe): ReadKeychainSecret {
   return async (input) => {
-    const result = await pipe.readSecret({
+    const result = await pipe.readToken({
       service: input.service.value,
       account: input.account.value,
       timeoutMilliseconds:
@@ -336,7 +336,7 @@ export async function runReleaseCli(
 
 if (import.meta.main) {
   await runBuildProcess(async (argv) => {
-    const pipe = sharedKeychainPipe();
+    const pipe = sharedKeychainPipe(argv);
     if (!checkCliCommand(argv)) {
       await pipe.adopt();
     }

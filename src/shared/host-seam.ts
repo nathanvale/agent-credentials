@@ -24,6 +24,7 @@ export type HostSeam = {
   readonly ownerUidForPath: (path: string, statUid: number) => number;
   readonly chainTop: AbsolutePath;
   readonly platform: NodeJS.Platform;
+  readonly now?: () => number;
 };
 
 export type BuildSettings = {
@@ -48,15 +49,18 @@ export type ServiceFolders = {
 
 export function buildChildEnvironment(
   userHome: AbsolutePath,
-  delivered?: { readonly variable: SafeEnvVarName; readonly value: string },
+  delivered: readonly {
+    readonly variable: SafeEnvVarName;
+    readonly value: string;
+  }[] = [],
 ): Readonly<Record<string, string>> {
   const base: Record<string, string> = {
     PATH: [join("/", "usr", "bin"), join("/", "bin")].join(":"),
     LANG: "C",
     HOME: userHome.value,
   };
-  if (delivered !== undefined) {
-    base[delivered.variable.value] = delivered.value;
+  for (const entry of delivered) {
+    base[entry.variable.value] = entry.value;
   }
   return Object.freeze(base);
 }
@@ -143,5 +147,6 @@ export function buildHostSeam(): HostSeam {
     ownerUidForPath: (_path: string, statUid: number): number => statUid,
     chainTop: requireAbsolutePath("/", "chainTop"),
     platform: process.platform,
+    now: () => performance.now(),
   };
 }
