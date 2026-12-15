@@ -30,10 +30,11 @@ Run `bun run start -- --help` to print the command list.
 - `credentials exec` runs an approved program with a secret from the credential policy.
 - `credentials ssh` authenticates an approved SSH command through an ephemeral signing socket.
 - `credentials pending` lists held and unresolved execution cases.
-- `credentials service launch` hands a Service rule's launch plan to the Service front that launchd started; only root runs it ([ADR 0006](/adr/0006-service-front)).
+- `credentials service launch` hands a Service rule's launch plan to the Service front that launchd started; only root runs it ([ADR 0006](/adr/0006-service-front)). It first proves Service custody, records each launch in a root-only Service state folder, and stops a failing server at the crash-loop bound ([setup](/service-rules)).
 
 ## Guides
 
 - [macOS Trust Anchor Setup and Migration Guide](/trust-anchor) explains macOS installation, trust anchor custody, and policy layout.
+- [Service Rules Setup Guide](/service-rules) explains Service custody, System keychain provisioning, the Service state folder, and Refused markers.
 - [Linux Credential Broker Setup Guide](/credential-broker) explains the three-UID Linux broker architecture and systemd unit configuration.
 - [SSH Signing Guide](/ssh-signing) explains `sshRules`, `ForceCommand` gateway pairing, Git `--git` usage, and macOS versus Linux threat boundaries.

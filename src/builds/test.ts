@@ -28,6 +28,7 @@ import {
   type PolicyDigest,
   requireAbsolutePath,
 } from "../shared/secret-references.ts";
+import { readServiceBuildSettings } from "./test-service.ts";
 import {
   runBuild,
   runBuildProcess,
@@ -45,10 +46,6 @@ declare const BUILD_KEYCHAIN_SECRET_VALUE: string | undefined;
 declare const BUILD_KEYCHAIN_RECORD_FILE: string | undefined;
 declare const BUILD_CHAIN_TOP: string | undefined;
 declare const BUILD_PLATFORM: string | undefined;
-declare const BUILD_HOST_UID: string | undefined;
-declare const BUILD_DIAGNOSTICS_HOME: string | undefined;
-declare const BUILD_SERVICE_LOG_FOLDER: string | undefined;
-declare const BUILD_SERVICE_RUN_FOLDER: string | undefined;
 
 type TestBuildHostOptions = {
   readonly userHome?: string;
@@ -59,6 +56,8 @@ type TestBuildHostOptions = {
   readonly callerFolder?: () => string;
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly now?: () => number;
+  readonly epochSeconds?: () => number;
+  readonly readServiceUser?: NonNullable<HostSeam["readServiceUser"]>;
 };
 
 type TestBuildAdapterOptions = {
@@ -78,6 +77,7 @@ type TestBuildAdapterOptions = {
   readonly securityPath?: string;
   readonly securityVerifier?: OpVerifier;
   readonly readKeychainSecret?: ReadKeychainSecret;
+  readonly readSystemKeychainSecret?: ReadKeychainSecret;
   readonly checkKeychainSecret?: CheckKeychainSecret;
   readonly overrideKeychainAdapter?: (
     base: Extract<CredentialAdapter, { readonly reportsMissingOnCheck: true }>,
@@ -154,6 +154,10 @@ function buildTestHost(
         ? {}
         : { now: baseHost.now }
       : { now: settings.now }),
+    epochSeconds: settings.epochSeconds ?? baseHost.epochSeconds,
+    ...(settings.readServiceUser === undefined
+      ? {}
+      : { readServiceUser: settings.readServiceUser }),
   };
 }
 
@@ -172,6 +176,9 @@ function buildTestAdapters(
     ...(settings.readKeychainSecret === undefined
       ? {}
       : { readKeychainSecret: settings.readKeychainSecret }),
+    ...(settings.readSystemKeychainSecret === undefined
+      ? {}
+      : { readSystemKeychainSecret: settings.readSystemKeychainSecret }),
     ...(settings.serviceAccountHelperTimeoutMs === undefined
       ? {}
       : { helperTimeoutMilliseconds: settings.serviceAccountHelperTimeoutMs }),
@@ -363,29 +370,6 @@ function compiledPlatformOverride():
   return parsed === undefined ? {} : { platform: parsed };
 }
 
-function compiledServiceOverrides(): Pick<
-  TestBuildSettings,
-  "uid" | "environment" | "serviceFolders"
-> {
-  return {
-    ...(typeof BUILD_HOST_UID === "string" && /^\d+$/.test(BUILD_HOST_UID)
-      ? { uid: Number(BUILD_HOST_UID) }
-      : {}),
-    ...(typeof BUILD_DIAGNOSTICS_HOME === "string"
-      ? { environment: { XDG_STATE_HOME: BUILD_DIAGNOSTICS_HOME } }
-      : {}),
-    ...(typeof BUILD_SERVICE_LOG_FOLDER === "string" &&
-    typeof BUILD_SERVICE_RUN_FOLDER === "string"
-      ? {
-          serviceFolders: {
-            log: requireAbsolutePath(BUILD_SERVICE_LOG_FOLDER, "log"),
-            run: requireAbsolutePath(BUILD_SERVICE_RUN_FOLDER, "run"),
-          },
-        }
-      : {}),
-  };
-}
-
 async function adoptServiceFront(): Promise<
   Pick<TestBuildSettings, "serviceFront">
 > {
@@ -434,7 +418,7 @@ function compiledTestSettings(): TestBuildSettings {
         }
       : {}),
     ...buildCompiledOptionalOverrides(),
-    ...compiledServiceOverrides(),
+    ...readServiceBuildSettings(),
   };
 }
 

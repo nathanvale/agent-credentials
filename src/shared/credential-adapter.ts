@@ -23,6 +23,11 @@ export type TokenSource =
       readonly account: string;
     }
   | {
+      readonly kind: "macos-system-keychain";
+      readonly service: string;
+      readonly account: string;
+    }
+  | {
       readonly kind: "host-secret-file";
       readonly path: AbsolutePath;
     };
@@ -109,8 +114,10 @@ type CredentialAdapterBase = {
     reference: SecretReference,
     scopeSettings: SecretScopeSettings,
     programs: ProgramsCapability,
+    limit?: { readonly remainingMilliseconds: number },
   ) => Promise<SecretRead>;
   readonly clearTokenCache?: () => void;
+  readonly opPath?: AbsolutePath;
 };
 
 export type CredentialAdapter =

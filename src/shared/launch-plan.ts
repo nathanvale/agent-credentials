@@ -38,10 +38,20 @@ export type LaunchPlan = {
   readonly deliveries: readonly [LaunchPlanDelivery, ...LaunchPlanDelivery[]];
 };
 
-export type LaunchRefusalCause =
-  | "secret-missing"
-  | "secret-unavailable"
-  | "plan-over-limit";
+export type LaunchRefusal =
+  | {
+      readonly kind: "permanent";
+      readonly cause:
+        | "secret-missing"
+        | "plan-over-limit"
+        | "policy-invalid"
+        | "rule-unapproved"
+        | "custody-failed";
+    }
+  | {
+      readonly kind: "temporary";
+      readonly cause: "secret-unavailable" | "state-unavailable";
+    };
 
 export type LaunchAcknowledgement =
   | { readonly kind: "ready" }
@@ -97,7 +107,7 @@ const field = {
 } as const;
 
 const outcomeStart = 0x00;
-const outcomeRefused = 0x01;
+const outcomeByRefusal = { permanent: 0x01, temporary: 0x02 } as const;
 
 const pathLimitBytes = 1_023;
 const argumentLimitBytes = 4_096;
@@ -246,13 +256,14 @@ export function buildLaunchPlanFrames(plan: LaunchPlan): LaunchPlanEncoding {
   return { ok: true, frames: writeFrames(fields.bodies) };
 }
 
-export function buildRefusalFrames(
-  cause: LaunchRefusalCause,
-): LaunchPlanFrames {
+export function buildRefusalFrames(refusal: LaunchRefusal): LaunchPlanFrames {
   return writeFrames([
     [
       field.outcome,
-      Buffer.concat([Uint8Array.of(outcomeRefused), utf8(cause)]),
+      Buffer.concat([
+        Uint8Array.of(outcomeByRefusal[refusal.kind]),
+        utf8(refusal.cause),
+      ]),
     ],
   ]);
 }

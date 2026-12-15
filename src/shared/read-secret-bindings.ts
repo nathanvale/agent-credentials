@@ -195,6 +195,14 @@ async function readSingleBinding(input: {
     binding.reference,
     resolved.scopeSettings,
     input.programs,
+    budgetMs === undefined
+      ? undefined
+      : {
+          remainingMilliseconds: Math.max(
+            0,
+            Math.floor(budgetMs - (now() - startMs)),
+          ),
+        },
   );
   if (budgetMs !== undefined && now() - startMs > budgetMs) {
     if (secretRead.kind === "secret") secretRead.secret.discard();

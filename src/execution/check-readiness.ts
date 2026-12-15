@@ -6,6 +6,7 @@ import type {
   SecretScopeSettings,
 } from "../shared/credential-adapter.ts";
 import {
+  checkServiceScope,
   type CredentialPolicy,
   formatSecretDelivery,
   formatSecretPosition,
@@ -22,10 +23,10 @@ import type {
 type ScopeReadinessRow = {
   readonly scope: string;
   readonly adapter: CredentialAdapterName;
-  readonly readiness: "ready" | "unavailable";
+  readonly readiness: "ready" | "unavailable" | "needs-root";
 };
 
-type KeyReadiness = "ready" | "missing" | "unavailable";
+type KeyReadiness = "ready" | "missing" | "unavailable" | "needs-root";
 
 type LabelKeyReadinessRow = {
   readonly position: number;
@@ -73,6 +74,14 @@ type LabelTarget = {
   readonly launchable: boolean;
 };
 
+function checkRootOnlyScope(
+  policy: CredentialPolicy,
+  scope: string,
+  settings: BuildSettings,
+): boolean {
+  return settings.host.uid !== 0 && checkServiceScope(policy, scope);
+}
+
 function clearAdapterTokenCaches(settings: BuildSettings): void {
   for (const adapter of settings.adapters.values()) {
     adapter.clearTokenCache?.();
@@ -96,6 +105,14 @@ export async function checkPolicyScopes(
           scope: scopeSettings.scope.value,
           adapter: scopeSettings.adapter,
           readiness: "unavailable",
+        });
+        continue;
+      }
+      if (checkRootOnlyScope(policy, scopeSettings.scope.value, settings)) {
+        rows.push({
+          scope: scopeSettings.scope.value,
+          adapter: adapter.name,
+          readiness: "needs-root",
         });
         continue;
       }
@@ -201,7 +218,9 @@ function summarizeLabelKeys(
       message: [...lines, summary].join("\n"),
     };
   }
-  const hasUnavailable = failing.some((row) => row.readiness === "unavailable");
+  const overall = (["unavailable", "needs-root"] as const).find((readiness) =>
+    failing.some((row) => row.readiness === readiness),
+  );
   const failingDetail = failing
     .map(
       (row) =>
@@ -210,11 +229,40 @@ function summarizeLabelKeys(
     .join(", ");
   const summary = `${String(readableCount)} of ${String(totalCount)} keys readable (${failingDetail})`;
   return {
-    readiness: hasUnavailable ? "unavailable" : "missing",
+    readiness: overall ?? "missing",
     readableCount,
     summary,
     message: [...lines, summary].join("\n"),
   };
+}
+
+async function checkKeyReadiness(input: {
+  readonly keyTarget: LabelKeyTarget;
+  readonly scopeSettings: SecretScopeSettings;
+  readonly adapter: CredentialAdapter;
+  readonly launchable: boolean;
+  readonly policy: CredentialPolicy;
+  readonly settings: BuildSettings;
+  readonly programs: ProgramsCapability;
+  readonly verificationCache: Map<CredentialAdapterName, OpVerifierCheck>;
+}): Promise<KeyReadiness> {
+  const { adapter, keyTarget } = input;
+  if (checkRootOnlyScope(input.policy, keyTarget.scope.value, input.settings)) {
+    return "needs-root";
+  }
+  if (!input.launchable) return "unavailable";
+  let verified = input.verificationCache.get(adapter.name);
+  if (verified === undefined) {
+    verified = await adapter.verify(input.programs);
+    input.verificationCache.set(adapter.name, verified);
+  }
+  if (!verified.ok) return "unavailable";
+  const checked = await adapter.checkReference(
+    keyTarget.reference,
+    input.scopeSettings,
+    input.programs,
+  );
+  return checked.kind;
 }
 
 export async function checkSecretLabel(input: {
@@ -253,42 +301,21 @@ export async function checkSecretLabel(input: {
             "The access rule's credential adapter is not registered. Repair: verify the secret scope adapter in the host credential policy.",
         };
       }
-      if (!target.launchable) {
-        rows.push({
-          position: keyTarget.position,
-          delivery: keyTarget.delivery,
-          scope: keyTarget.scope.value,
-          adapter: adapter.name,
-          readiness: "unavailable",
-        });
-        continue;
-      }
-      let verified = verificationCache.get(adapter.name);
-      if (verified === undefined) {
-        verified = await adapter.verify(input.programs);
-        verificationCache.set(adapter.name, verified);
-      }
-      if (!verified.ok) {
-        rows.push({
-          position: keyTarget.position,
-          delivery: keyTarget.delivery,
-          scope: keyTarget.scope.value,
-          adapter: adapter.name,
-          readiness: "unavailable",
-        });
-        continue;
-      }
-      const checked = await adapter.checkReference(
-        keyTarget.reference,
-        scopeSettings,
-        input.programs,
-      );
       rows.push({
         position: keyTarget.position,
         delivery: keyTarget.delivery,
         scope: keyTarget.scope.value,
         adapter: adapter.name,
-        readiness: checked.kind,
+        readiness: await checkKeyReadiness({
+          keyTarget,
+          scopeSettings,
+          adapter,
+          launchable: target.launchable,
+          policy: input.policy,
+          settings: input.settings,
+          programs: input.programs,
+          verificationCache,
+        }),
       });
     }
 

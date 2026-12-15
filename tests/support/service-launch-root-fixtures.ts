@@ -5,11 +5,14 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  watch,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { runBuildRelease } from "../../scripts/build-release.ts";
 import { releaseTrustAnchorPath } from "../../src/policy/trust-anchor.ts";
+import { formatRestartPolicy } from "../../src/service/restart-policy.ts";
+import { readServiceFolders } from "../../src/service/service-state.ts";
 import { writePolicyFile } from "./credentials-fixtures.ts";
 import { waitForFileContent } from "./execution-timeout-fixtures.ts";
 import {
@@ -18,46 +21,33 @@ import {
   serviceRuleOf,
 } from "./service-front-fixtures.ts";
 import { serverProbeSource } from "./service-front-sources.ts";
+import {
+  createServiceAccounts,
+  extraGroupName,
+  removeServiceAccounts,
+} from "./service-launch-root-accounts.ts";
 
 export const launchdLabel = {
   starts: "actest-launchd",
   noUser: "actest-no-user",
+  missingKey: "actest-missing-key",
 } as const;
 
 const eventTimeoutMilliseconds = 60_000;
-const freeIdentityRange = { first: 450, last: 499 } as const;
 const base = join("/", "private", "var", "db", "agent-credentials-test");
 const daemonFolder = join("/", "Library", "LaunchDaemons");
-const serviceLogFolder = join(
-  "/",
-  "private",
-  "var",
-  "log",
-  "agent-credentials",
-);
-const serviceRunFolder = join(
-  "/",
-  "private",
-  "var",
-  "lib",
-  "agent-credentials",
-  "run",
-);
-const directoryTool = join("/", "usr", "bin", "dscl");
+const serviceFolders = readServiceFolders("darwin");
 const launchTool = join("/", "bin", "launchctl");
 const securityTool = join("/", "usr", "bin", "security");
 const systemKeychainPath = join("/", "Library", "Keychains", "System.keychain");
 const keychainService = "actest.service";
 const keychainAccount = "server-key";
 const serviceUserName = `_ac-${launchdLabel.starts}`;
-const extraGroupName = "_actest-extra";
-const userRecord = join("/", "Users", serviceUserName);
-const groupRecord = join("/", "Groups", serviceUserName);
-const extraGroupRecord = join("/", "Groups", extraGroupName);
+const stateOwnedMark = ".actest-created";
 
 export type LaunchdWorkspace = {
   readonly secretValue: string;
-  readonly stateRoot: string;
+  readonly serviceState: string;
   readonly logFolder: string;
   readonly runFolder: string;
   readonly workingFolder: string;
@@ -67,9 +57,16 @@ export type LaunchdWorkspace = {
   readonly serviceUid: number;
   readonly serviceGid: number;
   readonly extraGid: number;
+  readonly extraGroupName: string;
   readonly reportPath: (label: string) => string;
   readonly launchdError: (label: string) => string;
   readonly launchdOutput: (label: string) => string;
+};
+
+type LaunchdJobEdit = {
+  readonly userName?: string;
+  readonly groupName?: string;
+  readonly environment?: Readonly<Record<string, string>>;
 };
 
 function jobName(label: string): string {
@@ -106,7 +103,7 @@ function removeTestTrustAnchor(): void {
   }
 }
 
-function removeTestKeychains(): void {
+function removeTestKeychainItem(): void {
   runQuietly([
     securityTool,
     "delete-generic-password",
@@ -118,74 +115,10 @@ function removeTestKeychains(): void {
   ]);
 }
 
-function takenIdentities(kind: "Users" | "Groups"): Set<number> {
-  const key = kind === "Users" ? "UniqueID" : "PrimaryGroupID";
-  const listed = Bun.spawnSync([directoryTool, ".", "-list", `/${kind}`, key], {
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: 30_000,
-  });
-  if (listed.exitCode !== 0 || listed.stdout.length === 0) {
-    throw new Error(
-      `dscl could not list ${kind} (exit ${String(listed.exitCode)}), so no free identity can be chosen safely. Repair: run dscl . -list /${kind} ${key} by hand, then rerun.`,
-    );
-  }
-  return new Set(
-    listed.stdout
-      .toString()
-      .split("\n")
-      .map((line) => Number(line.trim().split(/\s+/).at(-1)))
-      .filter((identity) => Number.isInteger(identity)),
-  );
-}
-
-function freeIdentities(count: number): number[] {
-  const taken = new Set([
-    ...takenIdentities("Users"),
-    ...takenIdentities("Groups"),
-  ]);
-  const free: number[] = [];
-  for (
-    let identity = freeIdentityRange.first;
-    identity <= freeIdentityRange.last && free.length < count;
-    identity += 1
-  ) {
-    if (!taken.has(identity)) free.push(identity);
-  }
-  if (free.length < count) {
-    throw new Error(
-      `No ${String(count)} free user and group identities between ${String(freeIdentityRange.first)} and ${String(freeIdentityRange.last)}. Repair: delete leftover _ac-actest accounts with dscl, then rerun.`,
-    );
-  }
-  return free;
-}
-
-function directoryRecord(
-  record: string,
-  fields: Readonly<Record<string, string>>,
-): void {
-  mustRun([directoryTool, ".", "-create", record], base);
-  for (const [key, value] of Object.entries(fields)) {
-    mustRun([directoryTool, ".", "-create", record, key, value], base);
-  }
-}
-
 function makeFolder(path: string, mode: number, owner = 0): void {
   mkdirSync(path, { recursive: true });
   chownSync(path, owner, owner);
   chmodSync(path, mode);
-}
-
-function releaseServicePolicyOf(
-  serviceRules: readonly Readonly<Record<string, unknown>>[],
-): unknown {
-  return {
-    scopes: {
-      "actest-scope": { adapter: "keychain", service: keychainService },
-    },
-    rules: [],
-    serviceRules,
-  };
 }
 
 function installReleaseTrustAnchor(
@@ -219,6 +152,7 @@ async function buildReleaseLaunchdBinaries(
 ): Promise<{
   readonly frontBin: string;
   readonly releaseBin: string;
+  readonly provisionerBin: string;
 }> {
   const releaseBin = join(binFolder, "credentials-bin");
   const frontBin = join(binFolder, "credentials");
@@ -241,44 +175,84 @@ async function buildReleaseLaunchdBinaries(
     chownSync(binaryPath, 0, 0);
     chmodSync(binaryPath, 0o755);
   }
-  return { frontBin, releaseBin };
+  return { frontBin, releaseBin, provisionerBin };
 }
 
 function provisionSystemKeychain(options: {
+  readonly provisionerBin: string;
   readonly frontBin: string;
   readonly secretValue: string;
 }): void {
-  const command = `add-generic-password -U -s ${keychainService} -a ${keychainAccount} -w ${options.secretValue} -T ${options.frontBin} ${systemKeychainPath}\n`;
-  const provisioned = Bun.spawnSync([securityTool, "-i"], {
-    cwd: base,
-    stdin: Buffer.from(command, "utf8"),
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: 30_000,
-  });
-  if (provisioned.exitedDueToTimeout || provisioned.exitCode !== 0) {
-    const detail = provisioned.exitedDueToTimeout
-      ? "timed out"
-      : `exit ${String(provisioned.exitCode)}`;
+  const provisioned = Bun.spawnSync(
+    [
+      options.provisionerBin,
+      "--service",
+      keychainService,
+      "--account",
+      keychainAccount,
+      "--launcher",
+      options.frontBin,
+      "--keychain",
+      systemKeychainPath,
+    ],
+    {
+      cwd: base,
+      stdin: Buffer.from(options.secretValue, "utf8"),
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30_000,
+    },
+  );
+  if (provisioned.exitedDueToTimeout === true || provisioned.exitCode !== 0) {
+    const detail =
+      provisioned.exitedDueToTimeout === true
+        ? "timed out"
+        : `exit ${String(provisioned.exitCode)}`;
     throw new Error(
-      `security add-generic-password failed (${detail}): ${provisioned.stderr.toString()}`,
+      `credentials-provisioner could not provision the System keychain (${detail}): ${provisioned.stderr.toString()}`,
     );
   }
 }
 
-export function sweepLaunchdWorkspace(): void {
+function removeLabelState(label: string): void {
+  for (const shelf of ["ledger", "refused"]) {
+    rmSync(join(serviceFolders.state.value, shelf, label), { force: true });
+  }
+}
+
+export function stopLaunchdJobs(): void {
   for (const label of Object.values(launchdLabel)) {
     runQuietly([launchTool, "bootout", `system/${jobName(label)}`]);
     rmSync(jobFile(label), { force: true });
-    rmSync(join(serviceLogFolder, `${label}.log`), { force: true });
-    rmSync(join(serviceRunFolder, `${label}.pid`), { force: true });
+    rmSync(join(serviceFolders.log.value, `${label}.log`), { force: true });
+    rmSync(join(serviceFolders.run.value, `${label}.pid`), { force: true });
+    rmSync(join(base, "reports", `${label}.json`), { force: true });
+    rmSync(join(base, "launchd-logs", `${label}.launchd-err`), { force: true });
+    rmSync(join(base, "launchd-logs", `${label}.launchd-out`), { force: true });
+    removeLabelState(label);
   }
+}
+
+export function sweepLaunchdWorkspace(): void {
+  stopLaunchdJobs();
   removeTestTrustAnchor();
-  removeTestKeychains();
-  runQuietly([directoryTool, ".", "-delete", userRecord]);
-  runQuietly([directoryTool, ".", "-delete", groupRecord]);
-  runQuietly([directoryTool, ".", "-delete", extraGroupRecord]);
+  removeTestKeychainItem();
+  removeServiceAccounts(serviceUserName);
+  if (existsSync(join(serviceFolders.state.value, stateOwnedMark))) {
+    rmSync(serviceFolders.state.value, { recursive: true, force: true });
+  }
   rmSync(base, { recursive: true, force: true });
+}
+
+function prepareServiceStateParent(): void {
+  const state = serviceFolders.state.value;
+  makeFolder(dirname(state), 0o755);
+  if (!existsSync(state)) {
+    makeFolder(state, 0o700);
+    writeFileSync(join(state, stateOwnedMark), "", { mode: 0o600 });
+  }
+  makeFolder(join(state, "ledger"), 0o700);
+  makeFolder(join(state, "refused"), 0o700);
 }
 
 export async function setupLaunchdWorkspace(
@@ -286,42 +260,19 @@ export async function setupLaunchdWorkspace(
 ): Promise<LaunchdWorkspace> {
   sweepLaunchdWorkspace();
   makeFolder(base, 0o755);
-  const [serviceUid, extraGid] = freeIdentities(2);
-  if (serviceUid === undefined || extraGid === undefined) {
-    throw new Error("freeIdentities returned fewer identities than asked.");
-  }
-  const serviceGid = serviceUid;
-  directoryRecord(groupRecord, {
-    PrimaryGroupID: String(serviceGid),
-  });
-  directoryRecord(extraGroupRecord, {
-    PrimaryGroupID: String(extraGid),
-    GroupMembership: serviceUserName,
-  });
-  directoryRecord(userRecord, {
-    UniqueID: String(serviceUid),
-    PrimaryGroupID: String(serviceGid),
-    UserShell: join("/", "usr", "bin", "false"),
-    NFSHomeDirectory: join("/", "var", "empty"),
-    IsHidden: "1",
-  });
-  runQuietly([join("/", "usr", "bin", "dscacheutil"), "-flushcache"]);
+  const accounts = createServiceAccounts(base, serviceUserName);
 
-  const folders = {
-    stateRoot: join(base, "state"),
-    logFolder: serviceLogFolder,
-    runFolder: serviceRunFolder,
-    workingFolder: join(base, "work"),
-  };
+  const workingFolder = join(base, "work");
   const binFolder = join(base, "bin");
   const launchdLogsFolder = join(base, "launchd-logs");
   makeFolder(binFolder, 0o755);
   makeFolder(join(base, "server"), 0o755);
   makeFolder(launchdLogsFolder, 0o755);
-  makeFolder(folders.logFolder, 0o755);
-  makeFolder(folders.runFolder, 0o700);
-  makeFolder(folders.workingFolder, 0o750, serviceUid);
-  makeFolder(join(base, "reports"), 0o755, serviceUid);
+  makeFolder(serviceFolders.log.value, 0o755);
+  makeFolder(serviceFolders.run.value, 0o700);
+  prepareServiceStateParent();
+  makeFolder(workingFolder, 0o750, accounts.serviceUid);
+  makeFolder(join(base, "reports"), 0o755, accounts.serviceUid);
 
   const serverSource = join(base, "server-probe.c");
   const serverBin = join(base, "server", "server");
@@ -332,41 +283,50 @@ export async function setupLaunchdWorkspace(
 
   const reportPath = (label: string): string =>
     join(base, "reports", `${label}.json`);
-  const placement = {
-    serverBin,
-    reportPath,
-    workingFolder: folders.workingFolder,
-  };
+  const placement = { serverBin, reportPath, workingFolder };
   const policyFolder = join(base, "policy");
-  const policyPath = writePolicyFile(
-    policyFolder,
-    "policy.json",
-    releaseServicePolicyOf(
-      Object.values(launchdLabel).map((label) =>
-        serviceRuleOf(placement, label),
-      ),
-    ),
-  );
+  const policyPath = writePolicyFile(policyFolder, "policy.json", {
+    scopes: {
+      "actest-scope": { adapter: "keychain", service: keychainService },
+    },
+    rules: [],
+    serviceRules: [
+      serviceRuleOf(placement, launchdLabel.starts),
+      serviceRuleOf(placement, launchdLabel.noUser),
+      serviceRuleOf(placement, launchdLabel.missingKey, {
+        secrets: [
+          {
+            scope: "actest-scope",
+            reference: `keychain://${keychainService}/absent-key`,
+            delivery: { kind: "env", variable: "ACTEST_ABSENT_KEY" },
+          },
+        ],
+      }),
+    ],
+  });
   chownSync(policyFolder, 0, 0);
   chownSync(policyPath, 0, 0);
-  installReleaseTrustAnchor(policyPath, folders.stateRoot);
+  installReleaseTrustAnchor(policyPath, join(base, "state"));
 
   const binaries = await buildReleaseLaunchdBinaries(repoRoot, binFolder);
   const secretValue = generateCanary();
   provisionSystemKeychain({
+    provisionerBin: binaries.provisionerBin,
     frontBin: binaries.frontBin,
     secretValue,
   });
 
   return {
-    ...folders,
     secretValue,
+    serviceState: serviceFolders.state.value,
+    logFolder: serviceFolders.log.value,
+    runFolder: serviceFolders.run.value,
+    workingFolder,
     serverBin,
     frontBin: binaries.frontBin,
     releaseBin: binaries.releaseBin,
-    serviceUid,
-    serviceGid,
-    extraGid,
+    ...accounts,
+    extraGroupName,
     reportPath,
     launchdError: (label) => join(launchdLogsFolder, `${label}.launchd-err`),
     launchdOutput: (label) => join(launchdLogsFolder, `${label}.launchd-out`),
@@ -376,6 +336,7 @@ export async function setupLaunchdWorkspace(
 export function startLaunchdJob(
   workspace: LaunchdWorkspace,
   label: string,
+  edit: LaunchdJobEdit = {},
 ): void {
   const text = (value: string): string => `<string>${value}</string>`;
   const programArguments = [
@@ -386,6 +347,9 @@ export function startLaunchdJob(
     label,
     "--json",
   ];
+  const environment = Object.entries(edit.environment ?? {})
+    .map(([name, value]) => `<key>${name}</key>${text(value)}`)
+    .join("");
   writeFileSync(
     jobFile(label),
     [
@@ -395,6 +359,16 @@ export function startLaunchdJob(
       `<key>Label</key>${text(jobName(label))}`,
       `<key>ProgramArguments</key><array>${programArguments.map(text).join("")}</array>`,
       "<key>RunAtLoad</key><true/>",
+      formatRestartPolicy(),
+      ...(edit.userName === undefined
+        ? []
+        : [`<key>UserName</key>${text(edit.userName)}`]),
+      ...(edit.groupName === undefined
+        ? []
+        : [`<key>GroupName</key>${text(edit.groupName)}`]),
+      ...(environment.length === 0
+        ? []
+        : [`<key>EnvironmentVariables</key><dict>${environment}</dict>`]),
       `<key>StandardOutPath</key>${text(workspace.launchdOutput(label))}`,
       `<key>StandardErrorPath</key>${text(workspace.launchdError(label))}`,
       "</dict></plist>",
@@ -406,23 +380,69 @@ export function startLaunchdJob(
   mustRun([launchTool, "bootstrap", "system", jobFile(label)], base);
 }
 
+function describeLaunchdJob(
+  workspace: LaunchdWorkspace,
+  label: string,
+): string {
+  const errorFile = workspace.launchdError(label);
+  return [
+    `launchd standard error: ${existsSync(errorFile) ? readFileSync(errorFile, "utf8") : "(none)"}`,
+    `launchctl print: ${runQuietly([launchTool, "print", `system/${jobName(label)}`]).slice(0, 2_000)}`,
+    "Rerun: sudo bun run test tests/contract/service-launch-root.test.ts",
+  ].join("\n");
+}
+
 export async function waitForLaunchdFile(
   workspace: LaunchdWorkspace,
   label: string,
   path: string,
   what: string,
+  timeoutMilliseconds: number = eventTimeoutMilliseconds,
 ): Promise<string> {
   try {
-    return await waitForFileContent(path, eventTimeoutMilliseconds);
+    return await waitForFileContent(path, timeoutMilliseconds);
   } catch {
-    const errorFile = workspace.launchdError(label);
     throw new Error(
-      [
-        `${what} did not appear within ${String(eventTimeoutMilliseconds)} ms at ${path}.`,
-        `launchd standard error: ${existsSync(errorFile) ? readFileSync(errorFile, "utf8") : "(none)"}`,
-        `launchctl print: ${runQuietly([launchTool, "print", `system/${jobName(label)}`]).slice(0, 2_000)}`,
-        "Rerun: sudo bun run test tests/contract/service-launch-root.test.ts",
-      ].join("\n"),
+      `${what} did not appear within ${String(timeoutMilliseconds)} ms at ${path}.\n${describeLaunchdJob(workspace, label)}`,
     );
   }
+}
+
+function countLines(path: string, needle: string): number {
+  if (!existsSync(path)) return 0;
+  return readFileSync(path, "utf8").split(needle).length - 1;
+}
+
+export async function waitForLaunchdLines(options: {
+  readonly workspace: LaunchdWorkspace;
+  readonly label: string;
+  readonly path: string;
+  readonly needle: string;
+  readonly atLeast: number;
+  readonly timeoutMilliseconds: number;
+}): Promise<number> {
+  const { path, needle, atLeast } = options;
+  if (countLines(path, needle) >= atLeast) return countLines(path, needle);
+  return await new Promise<number>((resolve, reject) => {
+    const watcher = watch(dirname(path), () => {
+      const seen = countLines(path, needle);
+      if (seen < atLeast) return;
+      clearTimeout(timer);
+      watcher.close();
+      resolve(seen);
+    });
+    const timer = setTimeout(() => {
+      watcher.close();
+      reject(
+        new Error(
+          `${path} held ${String(countLines(path, needle))} of the ${String(atLeast)} awaited "${needle}" lines within ${String(options.timeoutMilliseconds)} ms.\n${describeLaunchdJob(options.workspace, options.label)}`,
+        ),
+      );
+    }, options.timeoutMilliseconds);
+    if (countLines(path, needle) >= atLeast) {
+      clearTimeout(timer);
+      watcher.close();
+      resolve(countLines(path, needle));
+    }
+  });
 }

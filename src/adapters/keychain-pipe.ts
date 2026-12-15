@@ -68,6 +68,9 @@ export type KeychainPipe = {
   readonly readToken: (
     input: KeychainPipeReadRequest,
   ) => Promise<KeychainPipeSecretRead>;
+  readonly readSystemToken: (
+    input: KeychainPipeReadRequest,
+  ) => Promise<KeychainPipeSecretRead>;
   readonly probeSecret: (
     input: KeychainPipeRequest,
   ) => Promise<KeychainPipeReadiness>;
@@ -331,7 +334,7 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
   };
 
   const readValue = (
-    opKind: "read" | "token",
+    opKind: "read" | "token" | "system-token",
     input: KeychainPipeReadRequest,
   ): Promise<KeychainPipeSecretRead> =>
     serialize(async (): Promise<KeychainPipeSecretRead> => {
@@ -363,6 +366,7 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
 
     readSecret: (input) => readValue("read", input),
     readToken: (input) => readValue("token", input),
+    readSystemToken: (input) => readValue("system-token", input),
 
     probeSecret: (input: KeychainPipeRequest): Promise<KeychainPipeReadiness> =>
       serialize(async (): Promise<KeychainPipeReadiness> => {

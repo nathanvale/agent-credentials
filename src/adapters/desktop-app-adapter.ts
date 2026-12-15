@@ -80,6 +80,7 @@ export function buildDesktopAppAdapter(settings: {
 
   return {
     name: "desktop-app",
+    opPath: settings.opPath,
     reportsMissingOnCheck: false,
     verify: (programs: ProgramsCapability): Promise<OpVerifierCheck> =>
       settings.opVerifier(settings.opPath, programs),
@@ -118,6 +119,7 @@ export function buildDesktopAppAdapter(settings: {
       reference: SecretReference,
       scopeSettings: SecretScopeSettings,
       programs: ProgramsCapability,
+      limit?: { readonly remainingMilliseconds: number },
     ): Promise<SecretRead> => {
       if (scopeSettings.adapter !== "desktop-app")
         return { kind: "unavailable", reason: "adapter-mismatch" };
@@ -137,7 +139,10 @@ export function buildDesktopAppAdapter(settings: {
         ],
         environment,
         programs,
-        timeoutMilliseconds: timing.timeoutMilliseconds,
+        timeoutMilliseconds: Math.min(
+          timing.timeoutMilliseconds,
+          limit?.remainingMilliseconds ?? timing.timeoutMilliseconds,
+        ),
         shutdownMilliseconds: timing.shutdownMilliseconds,
       });
       return readOpSecret(ran);

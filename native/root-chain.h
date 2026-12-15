@@ -16,4 +16,9 @@ void root_chain_launch_safe_env(char **safe_argv, const char *prefix);
 
 bool root_chain_safe_path(const char *target_path, uid_t expect_uid);
 
+/* Interface: True when every ancestor of folder_path is a real folder owned
+ * by root or expect_uid that group and world cannot write, and folder_path
+ * itself is such a folder that group and world cannot read, write or enter. */
+bool root_chain_safe_folder(const char *folder_path, uid_t expect_uid);
+
 #endif

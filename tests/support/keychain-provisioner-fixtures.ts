@@ -5,7 +5,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { openSsfC17Flags } from "../../scripts/check-native.ts";
 import { keychainProvisionerSource } from "./native-launcher-sources.ts";
 
@@ -55,7 +55,10 @@ export function runProvisionerCommand(
   };
 }
 
-function mustCompileBinary(command: readonly string[], cwd: string): void {
+export function mustCompileBinary(
+  command: readonly string[],
+  cwd: string,
+): void {
   const res = runProvisionerCommand(command, cwd);
   if (res.exitCode !== 0) {
     throw new Error(
@@ -64,7 +67,7 @@ function mustCompileBinary(command: readonly string[], cwd: string): void {
   }
 }
 
-function compileProvisionerBinary(options: {
+export function compileProvisionerBinary(options: {
   readonly cwd: string;
   readonly outfile: string;
   readonly expectUid: number;
@@ -80,6 +83,7 @@ function compileProvisionerBinary(options: {
       "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
       `-DCRED_EXPECT_UID=${String(options.expectUid)}U`,
       options.rootChainSourcePath,
+      join(dirname(options.rootChainSourcePath), "keychain-path.c"),
       options.provisionerSourcePath,
       "-o",
       options.outfile,
@@ -101,13 +105,13 @@ function compileProvisionerBinary(options: {
   );
 }
 
-type DarwinProvisionerWorkspaceOptions = {
+export type DarwinProvisionerWorkspaceOptions = {
   readonly root: string;
   readonly rootChainSourcePath: string;
   readonly provisionerSourcePath: string;
 };
 
-function deleteKeychains(
+export function deleteKeychains(
   keychainPaths: readonly string[],
   cwd: string,
 ): readonly string[] {

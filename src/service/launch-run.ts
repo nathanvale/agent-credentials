@@ -5,27 +5,13 @@ import type {
   TransactionProof,
 } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
-import type {
-  AdapterRegistry,
-  CredentialAdapterName,
-} from "../shared/credential-adapter.ts";
 import { serviceLaunchCommandName } from "../shared/credential-causes.ts";
-import {
-  checkRuleAdapters,
-  type CredentialPolicy,
-  type CredentialPolicySeam,
-  matchRuleLabel,
-  readPolicyForLabel,
-  type ServiceRule,
-} from "../shared/credential-policy.ts";
-import type { BuildSettings, ServiceFolders } from "../shared/host-seam.ts";
 import {
   buildLaunchPlanFrames,
   buildRefusalFrames,
   type LaunchAcknowledgement,
   type LaunchPlanRefusal,
-  type LaunchRefusalCause,
-  type ServiceFrontSeam,
+  type LaunchRefusal,
 } from "../shared/launch-plan.ts";
 import {
   formatSecretBindingFailure,
@@ -36,10 +22,21 @@ import {
   requireAbsolutePath,
   type SafeEnvVarName,
 } from "../shared/secret-references.ts";
+import {
+  type LaunchLedgerOutcome,
+  recordLaunch,
+  recordLaunchOutcome,
+} from "./launch-ledger.ts";
+import type { matchServiceLaunch } from "./launch-match.ts";
 
 const serviceSecretReadBudgetMilliseconds = 30_000;
 
 type StateAddonInstance = ReturnType<typeof stateAddon>;
+
+type MatchedServiceLaunch = Extract<
+  Awaited<ReturnType<typeof matchServiceLaunch>>,
+  { readonly ok: true }
+>;
 
 type TransactionRefusal = Exclude<
   Awaited<ReturnType<StateAddonInstance["transaction"]>>,
@@ -51,28 +48,6 @@ type UnchangedCause =
   | "DOMAIN_CREDENTIALS_UNRESOLVED"
   | "DOMAIN_CREDENTIALS_MISSING"
   | "DOMAIN_CREDENTIALS_UNAVAILABLE";
-
-type PreparedServiceLaunch =
-  | {
-      readonly ok: true;
-      readonly policy: CredentialPolicy;
-      readonly rule: ServiceRule;
-      readonly adapters: AdapterRegistry;
-      readonly adapterNames: readonly CredentialAdapterName[];
-      readonly scopeNames: readonly string[];
-      readonly serviceFront: ServiceFrontSeam;
-      readonly folders: ServiceFolders;
-      readonly now?: () => number;
-    }
-  | {
-      readonly ok: false;
-      readonly causeCode:
-        | "DOMAIN_CREDENTIALS_SERVICE_NOT_ROOT"
-        | "DOMAIN_CREDENTIALS_UNAPPROVED"
-        | "DOMAIN_CREDENTIALS_POLICY_INVALID"
-        | "DOMAIN_CREDENTIALS_UNAVAILABLE";
-      readonly message: string;
-    };
 
 type ServiceLaunchOutcome =
   | {
@@ -86,6 +61,11 @@ type ServiceLaunchOutcome =
       readonly proof: TransactionProof;
     }
   | {
+      readonly kind: "launch-failed";
+      readonly message: string;
+      readonly proof: TransactionProof;
+    }
+  | {
       readonly kind: "handoff-failed";
       readonly message: string;
       readonly proof: TransactionProof;
@@ -95,7 +75,7 @@ type LaunchStep =
   | { readonly kind: "not-reached" }
   | {
       readonly kind: "refused";
-      readonly cause: Exclude<LaunchRefusalCause, "plan-over-limit">;
+      readonly refusal: LaunchRefusal;
       readonly message: string;
     }
   | { readonly kind: "plan-refused"; readonly reason: LaunchPlanRefusal }
@@ -104,6 +84,8 @@ type LaunchStep =
       readonly operationId: string;
       readonly acknowledgement: LaunchAcknowledgement;
     };
+
+const startAgain = "then let launchd or systemd start the Service rule again.";
 
 const transactionRefusals = {
   "held-lock": {
@@ -146,109 +128,6 @@ const transactionRefusals = {
   { readonly causeCode: UnchangedCause; readonly message: string }
 >;
 
-function defaultServiceFolders(platform: NodeJS.Platform): ServiceFolders {
-  const base =
-    platform === "darwin" ? join("/", "private", "var") : join("/", "var");
-  return {
-    log: requireAbsolutePath(
-      join(base, "log", "agent-credentials"),
-      "serviceLogFolder",
-    ),
-    run: requireAbsolutePath(
-      join(base, "lib", "agent-credentials", "run"),
-      "serviceRunFolder",
-    ),
-  };
-}
-
-export async function matchServiceLaunch(
-  settings: BuildSettings,
-  policySeam: CredentialPolicySeam,
-  input: { readonly "--label": string },
-  programs: ProgramsCapability,
-): Promise<PreparedServiceLaunch> {
-  if (settings.host.uid !== 0)
-    return {
-      ok: false,
-      causeCode: "DOMAIN_CREDENTIALS_SERVICE_NOT_ROOT",
-      message:
-        "credentials service launch runs only as root. Repair: ask the host owner to start this Service rule through its root-owned launchd or systemd service.",
-    };
-
-  const policyRead = readPolicyForLabel(
-    policySeam,
-    settings.policyPath,
-    input["--label"],
-  );
-  if (!policyRead.ok) return policyRead;
-
-  const found = matchRuleLabel(policyRead.policy, policyRead.label);
-  let rule: ServiceRule;
-  switch (found.kind) {
-    case "service":
-      rule = found.rule;
-      break;
-    case "access":
-    case "ssh-access":
-    case "not-found":
-      return {
-        ok: false,
-        causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
-        message:
-          "No Service rule holds this label. Repair: ask the host owner to add a Service rule for this label to the credential policy.",
-      };
-    default: {
-      const unhandled: never = found;
-      return unhandled;
-    }
-  }
-
-  if (settings.serviceFront === undefined)
-    return {
-      ok: false,
-      causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-      message:
-        "No Service front is waiting on the Keychain pipe. Repair: start this Service rule through its launchd or systemd service, which runs the Service front.",
-    };
-
-  const checked = await checkRuleAdapters(
-    policyRead.policy,
-    rule.secrets,
-    settings.adapters,
-    programs,
-    "Service rule",
-  );
-  if (!checked.ok) return checked;
-
-  return {
-    ok: true,
-    policy: policyRead.policy,
-    rule,
-    adapters: settings.adapters,
-    adapterNames: checked.adapterNames,
-    scopeNames: checked.scopeNames,
-    serviceFront: settings.serviceFront,
-    folders:
-      settings.serviceFolders ?? defaultServiceFolders(settings.host.platform),
-    ...(settings.host.now === undefined ? {} : { now: settings.host.now }),
-  };
-}
-
-function describeFailedHandoff(acknowledgement: LaunchAcknowledgement): string {
-  switch (acknowledgement.kind) {
-    case "failed":
-      return `The Service front could not start the program (${acknowledgement.cause}). Repair: fix what the cause names, then let launchd or systemd start the Service rule again.`;
-    case "unavailable":
-      return `The Service front did not acknowledge the launch plan (${acknowledgement.reason}). Repair: read the Service front's standard error, then let launchd or systemd start the Service rule again.`;
-    case "ready":
-      return "The Service front answered ready but the hand-off was not confirmed. Repair: run credentials pending to inspect the case.";
-    default: {
-      const unhandled: never = acknowledgement;
-      return unhandled;
-    }
-  }
-}
-
 function describeLaunchStep(
   step: LaunchStep,
   proof: TransactionProof,
@@ -258,37 +137,81 @@ function describeLaunchStep(
       return {
         kind: "unchanged",
         causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message:
-          "The Service launch stopped before its hand-off. Repair: let launchd or systemd start the Service rule again.",
+        message: `The Service launch stopped before its hand-off. Repair: let launchd or systemd start the Service rule again.`,
       };
     case "refused":
-      return step.cause === "secret-missing"
-        ? {
-            kind: "unchanged",
-            causeCode: "DOMAIN_CREDENTIALS_MISSING",
-            message: step.message,
-          }
-        : {
-            kind: "unchanged",
-            causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-            message: step.message,
-          };
+      return {
+        kind: "unchanged",
+        causeCode:
+          step.refusal.cause === "secret-missing"
+            ? "DOMAIN_CREDENTIALS_MISSING"
+            : "DOMAIN_CREDENTIALS_UNAVAILABLE",
+        message: step.message,
+      };
     case "plan-refused":
       return {
         kind: "unchanged",
         causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message: `The launch plan does not fit its frame limits (${step.reason}). Repair: store a secret of 1 byte to 48 KiB with no NUL byte, then let launchd or systemd start the Service rule again.`,
+        message: `The launch plan does not fit its frame limits (${step.reason}). Repair: store a secret of 1 byte to 48 KiB with no NUL byte, ${startAgain}`,
       };
     case "acknowledged":
+      break;
+    default: {
+      const unhandled: never = step;
+      return unhandled;
+    }
+  }
+  const { acknowledgement } = step;
+  switch (acknowledgement.kind) {
+    case "ready":
       return proof.transactionState === "completed"
         ? { kind: "started", operationId: step.operationId, proof }
         : {
             kind: "handoff-failed",
-            message: describeFailedHandoff(step.acknowledgement),
+            message:
+              "The Service front answered ready but the hand-off was not confirmed. Repair: let launchd or systemd start the Service rule again.",
             proof,
           };
+    case "failed":
+      return {
+        kind:
+          proof.transactionState === "completed"
+            ? "launch-failed"
+            : "handoff-failed",
+        message: `The Service front could not start the program (${acknowledgement.cause}). Repair: fix what the cause names, ${startAgain}`,
+        proof,
+      };
+    case "unavailable":
+      return {
+        kind: "handoff-failed",
+        message: `The Service front did not acknowledge the launch plan (${acknowledgement.reason}). Repair: read the Service front's standard error, ${startAgain}`,
+        proof,
+      };
     default: {
-      const unhandled: never = step;
+      const unhandled: never = acknowledgement;
+      return unhandled;
+    }
+  }
+}
+
+function ledgerOutcomeOf(
+  outcome: ServiceLaunchOutcome,
+  step: LaunchStep,
+): LaunchLedgerOutcome {
+  switch (outcome.kind) {
+    case "started":
+      return "started";
+    case "launch-failed":
+      return "failed";
+    case "handoff-failed":
+      return "unavailable";
+    case "unchanged":
+      return step.kind === "plan-refused" ||
+        (step.kind === "refused" && step.refusal.kind === "permanent")
+        ? "refused"
+        : "unavailable";
+    default: {
+      const unhandled: never = outcome;
       return unhandled;
     }
   }
@@ -296,7 +219,7 @@ function describeLaunchStep(
 
 export async function runServiceLaunch(
   state: StateAddonInstance,
-  prepared: Extract<PreparedServiceLaunch, { readonly ok: true }>,
+  prepared: MatchedServiceLaunch,
   context: {
     readonly state: StateCapability<"service.handoff">;
     readonly programs: ProgramsCapability;
@@ -304,11 +227,20 @@ export async function runServiceLaunch(
 ): Promise<ServiceLaunchOutcome> {
   const { rule, serviceFront, folders } = prepared;
   let step: LaunchStep = { kind: "not-reached" };
+  let launchRecorded = false;
+  let secretsReadCount = 0;
   const budgetMilliseconds = readMilliseconds(
     serviceSecretReadBudgetMilliseconds,
   );
+  const refuse = async (
+    refusal: LaunchRefusal,
+    message: string,
+  ): Promise<void> => {
+    await serviceFront.handOff(buildRefusalFrames(refusal));
+    step = { kind: "refused", refusal, message };
+  };
 
-  const outcome = await state.transaction(
+  const ran = await state.transaction(
     context.state,
     {
       command: serviceLaunchCommandName,
@@ -324,6 +256,18 @@ export async function runServiceLaunch(
       supersedeUnresolved: true,
     },
     async (transaction, published) => {
+      launchRecorded = recordLaunch({
+        state: folders.state,
+        label: rule.label,
+        atSeconds: prepared.epochSeconds(),
+      });
+      if (!launchRecorded) {
+        await refuse(
+          { kind: "temporary", cause: "state-unavailable" },
+          `The launch ledger for this Service rule could not be written, so no secret was read. Repair: as root, remove ledger/${rule.label.value} under ${folders.state.value} if it is damaged and check the folder is writable, ${startAgain}`,
+        );
+        return;
+      }
       const secretsRead = await readSecretBindings({
         bindings: rule.secrets,
         policy: prepared.policy,
@@ -333,31 +277,29 @@ export async function runServiceLaunch(
         ...(prepared.now === undefined ? {} : { now: prepared.now }),
       });
 
+      secretsReadCount =
+        secretsRead.kind === "all-read"
+          ? secretsRead.secrets.entries.length
+          : secretsRead.position.value;
       switch (secretsRead.kind) {
-        case "missing": {
-          await serviceFront.handOff(buildRefusalFrames("secret-missing"));
-          step = {
-            kind: "refused",
-            cause: "secret-missing",
-            message: formatSecretBindingFailure(
+        case "missing":
+          await refuse(
+            { kind: "permanent", cause: "secret-missing" },
+            formatSecretBindingFailure(
               secretsRead,
-              "create the secret in its secret scope, then let launchd or systemd start the Service rule again.",
+              `create the secret in its secret scope, ${startAgain}`,
             ),
-          };
+          );
           return;
-        }
-        case "unavailable": {
-          await serviceFront.handOff(buildRefusalFrames("secret-unavailable"));
-          step = {
-            kind: "refused",
-            cause: "secret-unavailable",
-            message: formatSecretBindingFailure(
+        case "unavailable":
+          await refuse(
+            { kind: "temporary", cause: "secret-unavailable" },
+            formatSecretBindingFailure(
               secretsRead,
-              "verify the credential adapter and its token source, then let launchd or systemd start the Service rule again.",
+              `verify the credential adapter and its token source, ${startAgain}`,
             ),
-          };
+          );
           return;
-        }
         case "all-read": {
           try {
             const deliveries: {
@@ -374,15 +316,10 @@ export async function runServiceLaunch(
             }
             const [firstDelivery, ...restDeliveries] = deliveries;
             if (firstDelivery === undefined) {
-              await serviceFront.handOff(
-                buildRefusalFrames("secret-unavailable"),
+              await refuse(
+                { kind: "permanent", cause: "policy-invalid" },
+                "No environment deliveries were produced for this Service rule. Repair: check the Service rule secrets in the credential policy.",
               );
-              step = {
-                kind: "refused",
-                cause: "secret-unavailable",
-                message:
-                  "No environment deliveries were produced for this Service rule. Repair: check the Service rule secrets in the credential policy.",
-              };
               return;
             }
             const built = buildLaunchPlanFrames({
@@ -401,7 +338,12 @@ export async function runServiceLaunch(
               deliveries: [firstDelivery, ...restDeliveries],
             });
             if (!built.ok) {
-              await serviceFront.handOff(buildRefusalFrames("plan-over-limit"));
+              await serviceFront.handOff(
+                buildRefusalFrames({
+                  kind: "permanent",
+                  cause: "plan-over-limit",
+                }),
+              );
               step = { kind: "plan-refused", reason: built.reason };
               return;
             }
@@ -410,7 +352,7 @@ export async function runServiceLaunch(
               const acknowledgement = await transaction.record(
                 "service.handoff",
                 () => serviceFront.handOff(built.frames),
-                (answered) => Promise.resolve(answered.kind === "ready"),
+                (answered) => Promise.resolve(answered.kind !== "unavailable"),
               );
               step = {
                 kind: "acknowledged",
@@ -433,8 +375,18 @@ export async function runServiceLaunch(
     },
   );
 
-  if (outcome.kind !== "ran") {
-    return { kind: "unchanged", ...transactionRefusals[outcome.kind] };
+  if (ran.kind !== "ran") {
+    return { kind: "unchanged", ...transactionRefusals[ran.kind] };
   }
-  return describeLaunchStep(step, outcome.proof);
+  const outcome = describeLaunchStep(step, ran.proof);
+  if (launchRecorded) {
+    recordLaunchOutcome({
+      state: folders.state,
+      label: rule.label,
+      outcome: ledgerOutcomeOf(outcome, step),
+      secretsRead: secretsReadCount,
+      atSeconds: prepared.epochSeconds(),
+    });
+  }
+  return outcome;
 }

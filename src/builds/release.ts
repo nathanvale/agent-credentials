@@ -6,6 +6,7 @@ import { buildDesktopAppAdapter } from "../adapters/desktop-app-adapter.ts";
 import { buildKeychainAdapter } from "../adapters/keychain-adapter.ts";
 import {
   type KeychainPipe,
+  readKeychainPipeCommand,
   sharedKeychainPipe,
 } from "../adapters/keychain-pipe.ts";
 import { buildCodesignVerifier } from "../adapters/one-password-cli.ts";
@@ -28,7 +29,15 @@ import type {
   CredentialAdapterName,
   ReadKeychainSecret,
 } from "../shared/credential-adapter.ts";
-import { buildHostSeam, type HostSeam } from "../shared/host-seam.ts";
+import {
+  readServiceFolders,
+  serviceLaunchStateRoot,
+} from "../service/service-state.ts";
+import {
+  buildHostSeam,
+  type HostSeam,
+  type ServiceFolders,
+} from "../shared/host-seam.ts";
 import {
   type AbsolutePath,
   requireAbsolutePath,
@@ -51,6 +60,11 @@ type ReleaseAdapterSettings = {
   readonly readKeychainSecret?: ReadKeychainSecret;
 };
 
+type ReleaseServiceSettings = {
+  readonly argv: readonly string[];
+  readonly serviceFolders?: ServiceFolders;
+};
+
 type ReleaseBuildSettings = {
   readonly trustAnchorPath?: AbsolutePath;
   readonly socketSeam?: BrokerSocketSeam;
@@ -60,14 +74,19 @@ type ReleaseBuildSettings = {
   readonly writeStderr?: (text: string) => void;
   readonly adapters?: AdapterRegistry;
   readonly keychainPipe?: KeychainPipe;
+  readonly serviceFolders?: ServiceFolders;
 };
 
 const defaultServiceAccountPipeTimeoutMilliseconds = 12_000;
 const defaultServiceAccountPipeMaxBytes = 16_384;
 
-function buildPipeSecretReader(pipe: KeychainPipe): ReadKeychainSecret {
+function buildPipeSecretReader(
+  pipe: KeychainPipe,
+  keychain: "login" | "system",
+): ReadKeychainSecret {
   return async (input) => {
-    const result = await pipe.readToken({
+    const read = keychain === "system" ? pipe.readSystemToken : pipe.readToken;
+    const result = await read({
       service: input.service.value,
       account: input.account.value,
       timeoutMilliseconds:
@@ -92,7 +111,7 @@ export function buildReleaseAdapters(
   const readKeychainSecret =
     options?.keychainPipe === undefined
       ? options?.readKeychainSecret
-      : buildPipeSecretReader(options.keychainPipe);
+      : buildPipeSecretReader(options.keychainPipe, "login");
   const serviceAccount = buildServiceAccountAdapter({
     opPath,
     opVerifier,
@@ -100,6 +119,14 @@ export function buildReleaseAdapters(
     host,
     platform: host.platform,
     ...(readKeychainSecret === undefined ? {} : { readKeychainSecret }),
+    ...(options?.keychainPipe === undefined
+      ? {}
+      : {
+          readSystemKeychainSecret: buildPipeSecretReader(
+            options.keychainPipe,
+            "system",
+          ),
+        }),
   });
   const desktopApp = buildDesktopAppAdapter({
     opPath,
@@ -126,10 +153,19 @@ function buildLocalMacosCli(
   host: HostSeam,
   adapters?: AdapterRegistry,
   adapterSettings?: ReleaseAdapterSettings,
+  service?: ReleaseServiceSettings,
 ) {
+  const serviceFolders =
+    service?.serviceFolders ?? readServiceFolders(host.platform);
+  const launchesService =
+    service !== undefined &&
+    readKeychainPipeCommand(service.argv) === "service-launch";
   return credentialsCli({
     policyPath: anchor.policyPath,
-    stateRoot: anchor.stateRoot,
+    stateRoot: launchesService
+      ? serviceLaunchStateRoot(serviceFolders.state)
+      : anchor.stateRoot,
+    serviceFolders,
     adapters:
       adapters ?? buildReleaseAdapters(anchor.opPath, host, adapterSettings),
     host,
@@ -317,6 +353,12 @@ export async function runReleaseCli(
         options?.keychainPipe === undefined
           ? undefined
           : { keychainPipe: options.keychainPipe },
+        {
+          argv,
+          ...(options?.serviceFolders === undefined
+            ? {}
+            : { serviceFolders: options.serviceFolders }),
+        },
       );
       return await runContractWithCapture(
         cli.contract,

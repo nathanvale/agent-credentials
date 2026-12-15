@@ -90,10 +90,15 @@ async function readKeychainToken(input: {
   readonly readKeychainSecret: ReadKeychainSecret | undefined;
   readonly timeoutMilliseconds: number;
   readonly cache: Map<string, string>;
+  readonly keychain: "login" | "system";
 }): Promise<string | undefined> {
   if (input.platform !== "darwin") return undefined;
   if (input.readKeychainSecret === undefined) return undefined;
-  const cacheKey = JSON.stringify([input.service, input.account]);
+  const cacheKey = JSON.stringify([
+    input.keychain,
+    input.service,
+    input.account,
+  ]);
   const cached = input.cache.get(cacheKey);
   if (cached !== undefined) {
     return cached;
@@ -139,6 +144,7 @@ async function readToken(input: {
   readonly host: Pick<HostSeam, "uid" | "ownerUidForPath">;
   readonly platform: NodeJS.Platform;
   readonly readKeychainSecret: ReadKeychainSecret | undefined;
+  readonly readSystemKeychainSecret: ReadKeychainSecret | undefined;
   readonly timeoutMilliseconds: number;
   readonly cache: Map<string, string>;
 }): Promise<string | undefined> {
@@ -153,6 +159,17 @@ async function readToken(input: {
         readKeychainSecret: input.readKeychainSecret,
         timeoutMilliseconds: input.timeoutMilliseconds,
         cache: input.cache,
+        keychain: "login",
+      });
+    case "macos-system-keychain":
+      return await readKeychainToken({
+        service: input.tokenSource.service,
+        account: input.tokenSource.account,
+        platform: input.platform,
+        readKeychainSecret: input.readSystemKeychainSecret,
+        timeoutMilliseconds: input.timeoutMilliseconds,
+        cache: input.cache,
+        keychain: "system",
       });
     default: {
       const unhandled: never = input.tokenSource;
@@ -195,6 +212,7 @@ export function buildServiceAccountAdapter(settings: {
   readonly host: Pick<HostSeam, "uid" | "ownerUidForPath">;
   readonly platform?: NodeJS.Platform;
   readonly readKeychainSecret?: ReadKeychainSecret;
+  readonly readSystemKeychainSecret?: ReadKeychainSecret;
   readonly helperTimeoutMilliseconds?: Milliseconds;
   readonly now?: () => number;
 }): Extract<CredentialAdapter, { readonly reportsMissingOnCheck: true }> {
@@ -207,16 +225,25 @@ export function buildServiceAccountAdapter(settings: {
     scopeSettings: SecretScopeSettings,
     args: readonly string[],
     programs: ProgramsCapability,
+    limit?: { readonly remainingMilliseconds: number },
   ): Promise<OpRunCheck> => {
     if (scopeSettings.adapter !== "service-account")
       return { ok: false, reason: "adapter-mismatch" };
-    const deadlineMs = now() + timing.totalMilliseconds;
+    const totalMilliseconds = Math.min(
+      timing.totalMilliseconds,
+      limit?.remainingMilliseconds ?? timing.totalMilliseconds,
+    );
+    const deadlineMs = now() + totalMilliseconds;
     const token = await readToken({
       tokenSource: scopeSettings.tokenSource,
       host: settings.host,
       platform,
       readKeychainSecret: settings.readKeychainSecret,
-      timeoutMilliseconds: timing.timeoutMilliseconds,
+      readSystemKeychainSecret: settings.readSystemKeychainSecret,
+      timeoutMilliseconds: Math.min(
+        timing.timeoutMilliseconds,
+        totalMilliseconds,
+      ),
       cache: keychainTokenCache,
     });
     if (token === undefined) return { ok: false, reason: "token-unavailable" };
@@ -239,6 +266,7 @@ export function buildServiceAccountAdapter(settings: {
 
   return {
     name: "service-account",
+    opPath: settings.opPath,
     reportsMissingOnCheck: true,
     verify: (programs: ProgramsCapability): Promise<OpVerifierCheck> =>
       settings.opVerifier(settings.opPath, programs),
@@ -300,11 +328,13 @@ export function buildServiceAccountAdapter(settings: {
       reference: SecretReference,
       scopeSettings: SecretScopeSettings,
       programs: ProgramsCapability,
+      limit?: { readonly remainingMilliseconds: number },
     ): Promise<SecretRead> => {
       const ran = await runAuthorizedOp(
         scopeSettings,
         ["read", reference.value],
         programs,
+        limit,
       );
       return readOpSecret(ran);
     },

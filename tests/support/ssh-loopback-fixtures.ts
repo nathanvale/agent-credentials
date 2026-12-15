@@ -376,6 +376,7 @@ export function writeSshPolicyFixture(options: {
     userHome: requireAbsolutePath(homeDir, "userHome"),
     callerFolder: () => options.callerFolder,
     environment: options.hostEnvironment ?? {},
+    epochSeconds: () => Math.floor(Date.now() / 1_000),
     uid,
     ownerUidForPath: (targetPath: string, statUid: number): number =>
       rootPaths.has(targetPath) ? 0 : statUid,

@@ -14,7 +14,9 @@ import {
 } from "../shared/credential-causes.ts";
 import type { CredentialPolicySeam } from "../shared/credential-policy.ts";
 import type { BuildSettings } from "../shared/host-seam.ts";
-import { matchServiceLaunch, runServiceLaunch } from "./launch-run.ts";
+import { buildRefusalFrames } from "../shared/launch-plan.ts";
+import { matchServiceLaunch } from "./launch-match.ts";
+import { runServiceLaunch } from "./launch-run.ts";
 
 const completedCause = "SUCCESS_COMPLETED" satisfies keyof typeof commonCauses;
 
@@ -122,14 +124,15 @@ export function buildServiceLaunchCommand(
         ...stationDefaults,
         commandIdentity: serviceLaunchCommandName,
         causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-        trigger: "The credential policy failed validation.",
+        trigger:
+          "The credential policy failed validation, or the Service rule's executable, first argument, Working folder, op program or token file failed its custody check.",
         guidance: {
           next: {
             kind: "instruction",
-            text: "repair-custody: fix the host credential policy file and permissions.",
+            text: "repair-custody: fix the host credential policy file, or the file or folder the message names.",
           },
         },
-        repairAction: `repair-custody: fix the host credential policy file, ${startAgainRepair}`,
+        repairAction: `repair-custody: fix the host credential policy file, or make the file or folder the message names root-owned and not group or world writable, ${startAgainRepair}`,
         independentObservable: `${serviceLaunchCommandName}:policy-invalid`,
       }),
       credentialStation({
@@ -152,26 +155,48 @@ export function buildServiceLaunchCommand(
         commandIdentity: serviceLaunchCommandName,
         causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
         trigger:
-          "No Service front is waiting, or the credential adapter, its token source, the launch plan or the state journal is unavailable.",
+          "No Service front is waiting, or the credential adapter, its token source, the launch plan, the Service state folder, the launch ledger or the state journal is unavailable.",
         guidance: {
           next: {
             kind: "instruction",
-            text: "repair-custody: verify the Service front, the credential adapter, its token source, and the state folder.",
+            text: "repair-custody: verify the Service front, the credential adapter, its token source, and the Service state folder.",
           },
         },
-        repairAction: `repair-custody: verify that the Service front started this command and that the credential adapter, its token source, and the state folder are usable, ${startAgainRepair}`,
+        repairAction: `repair-custody: verify that the Service front started this command and that the credential adapter, its token source, and the root-owned Service state folder are usable, ${startAgainRepair}`,
         independentObservable: `${serviceLaunchCommandName}:unavailable`,
+      }),
+      credentialStation({
+        ...stationDefaults,
+        commandIdentity: serviceLaunchCommandName,
+        causeCode: "DOMAIN_CREDENTIALS_SERVICE_LAUNCH_FAILED",
+        trigger:
+          "The Service front took the launch plan and answered failed with its cause; the launch is closed and counted in the launch ledger.",
+        guidance: {
+          handoff: {
+            owner: "operator",
+            reason:
+              "The Service front could not start the Service rule's program.",
+            inspect: [
+              {
+                kind: "instruction",
+                text: "Read the cause in the message and in the Service front's standard error.",
+              },
+            ],
+          },
+        },
+        repairAction: `repair-custody: read the cause in the message, fix the Service user, log folder, pid folder, Working folder or executable it names, ${startAgainRepair}`,
+        independentObservable: `${serviceLaunchCommandName}:launch-failed`,
       }),
       credentialStation({
         ...stationDefaults,
         commandIdentity: serviceLaunchCommandName,
         causeCode: "DOMAIN_CREDENTIALS_SERVICE_HANDOFF_FAILED",
         trigger:
-          "The Service front answered the launch plan with failed, or did not answer.",
+          "The Service front did not answer the launch plan, so the hand-off is unresolved until the next launch supersedes it.",
         guidance: pendingHandoff(
-          "The Service front did not start the Service rule's program.",
+          "The Service front did not answer the launch plan.",
         ),
-        repairAction: `repair-custody: read the cause in the message, fix the Service user, log folder, Working folder or executable it names, ${startAgainRepair}`,
+        repairAction: `repair-custody: read the Service front's standard error, ${startAgainRepair}`,
         independentObservable: `${serviceLaunchCommandName}:handoff-failed`,
       }),
       credentialStation({
@@ -209,6 +234,11 @@ export function buildServiceLaunchCommand(
         context.programs,
       );
       if (!prepared.ok) {
+        if (prepared.told === "front" && settings.serviceFront !== undefined) {
+          await settings.serviceFront.handOff(
+            buildRefusalFrames(prepared.refusal),
+          );
+        }
         return context.result(
           {
             commandIdentity: serviceLaunchCommandName,
@@ -250,6 +280,14 @@ export function buildServiceLaunchCommand(
               },
               transaction: launch.proof,
             },
+          );
+        case "launch-failed":
+          return context.result(
+            {
+              commandIdentity: serviceLaunchCommandName,
+              causeCode: "DOMAIN_CREDENTIALS_SERVICE_LAUNCH_FAILED",
+            },
+            { message: launch.message, data: null, transaction: launch.proof },
           );
         case "handoff-failed":
           return context.result(

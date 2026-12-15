@@ -36,6 +36,18 @@
 #define CRED_LOOKUP_TIMEOUT_MS 15000LL
 #endif
 
+#ifdef CRED_TEST_KEYCHAIN_PATH
+#define LOGIN_KEYCHAIN_PATH CRED_TEST_KEYCHAIN_PATH
+#else
+#define LOGIN_KEYCHAIN_PATH NULL
+#endif
+
+#ifdef CRED_TEST_SYSTEM_KEYCHAIN_PATH
+#define SYSTEM_KEYCHAIN_PATH CRED_TEST_SYSTEM_KEYCHAIN_PATH
+#else
+#define SYSTEM_KEYCHAIN_PATH "/Library/Keychains/System.keychain"
+#endif
+
 extern char **environ;
 
 static volatile sig_atomic_t g_child_pid = 0;
@@ -101,9 +113,7 @@ typedef struct {
   void (*release)(CFTypeRef);
   OSStatus (*set_ui)(Boolean);
   OSStatus (*copy_matching)(CFDictionaryRef, CFTypeRef *);
-#ifdef CRED_TEST_KEYCHAIN_PATH
   OSStatus (*kc_open)(const char *, SecKeychainRef *);
-#endif
   CFAllocatorRef alloc;
   const CFDictionaryKeyCallBacks *dict_key_cb;
   const CFDictionaryValueCallBacks *dict_val_cb;
@@ -116,9 +126,7 @@ typedef struct {
   CFStringRef k_return_data;
   CFStringRef k_limit;
   CFStringRef k_limit_one;
-#ifdef CRED_TEST_KEYCHAIN_PATH
   CFStringRef k_search_list;
-#endif
 } KeychainApi;
 
 static bool load_fn(void *handle, const char *name, void *dest, size_t size) {
@@ -163,9 +171,7 @@ static bool load_keychain_api(KeychainApi *api) {
   LOAD_REF(sec, "kSecReturnData", k_return_data);
   LOAD_REF(sec, "kSecMatchLimit", k_limit);
   LOAD_REF(sec, "kSecMatchLimitOne", k_limit_one);
-#ifdef CRED_TEST_KEYCHAIN_PATH
   LOAD_REF(sec, "kSecMatchSearchList", k_search_list);
-#endif
 
   bool loaded = refs_ok && api->dict_key_cb != NULL && api->dict_val_cb != NULL && api->array_cb != NULL &&
       LOAD_FN(cf, "CFStringCreateWithBytes", str_create) &&
@@ -178,10 +184,8 @@ static bool load_keychain_api(KeychainApi *api) {
       LOAD_FN(cf, "CFDataGetBytes", data_bytes) &&
       LOAD_FN(cf, "CFRelease", release) &&
       LOAD_FN(sec, "SecKeychainSetUserInteractionAllowed", set_ui) &&
-      LOAD_FN(sec, "SecItemCopyMatching", copy_matching);
-#ifdef CRED_TEST_KEYCHAIN_PATH
-  loaded = loaded && LOAD_FN(sec, "SecKeychainOpen", kc_open);
-#endif
+      LOAD_FN(sec, "SecItemCopyMatching", copy_matching) &&
+      LOAD_FN(sec, "SecKeychainOpen", kc_open);
   if (!loaded) return false;
   (void)api->set_ui(false);
   return true;
@@ -191,10 +195,13 @@ static bool load_keychain_api(KeychainApi *api) {
 #undef LOAD_FN
 
 /* Interface: Query kSecReturnData for readiness too so macOS enforces item ACL;
- * serve_keychain_pipe wipes secret_buffer with memset_s before replying. */
+ * serve_keychain_pipe wipes secret_buffer with memset_s before replying. A
+ * keychain_path searches that one keychain file; NULL searches the caller's
+ * own keychain list. */
 static uint8_t lookup_keychain_secret(
     const KeychainApi *api,
     const KeychainPipeReference *reference,
+    const char *keychain_path,
     uint8_t *secret_buffer,
     size_t secret_capacity,
     size_t *secret_length) {
@@ -206,10 +213,8 @@ static uint8_t lookup_keychain_secret(
       api->alloc, reference->account, (CFIndex)reference->account_limit, kCFStringEncodingUTF8, false);
   CFMutableDictionaryRef query = NULL;
   CFTypeRef result = NULL;
-#ifdef CRED_TEST_KEYCHAIN_PATH
-  SecKeychainRef test_keychain = NULL;
+  SecKeychainRef named_keychain = NULL;
   CFArrayRef search_list = NULL;
-#endif
   if (cf_service == NULL || cf_account == NULL) goto cleanup;
 
   query = api->dict_create(api->alloc, 6, api->dict_key_cb, api->dict_val_cb);
@@ -220,15 +225,15 @@ static uint8_t lookup_keychain_secret(
   api->dict_set(query, api->k_return_data, api->cf_true);
   api->dict_set(query, api->k_limit, api->k_limit_one);
 
-#ifdef CRED_TEST_KEYCHAIN_PATH
-  if (api->kc_open(CRED_TEST_KEYCHAIN_PATH, &test_keychain) != errSecSuccess || test_keychain == NULL) {
-    goto cleanup;
+  if (keychain_path != NULL) {
+    if (api->kc_open(keychain_path, &named_keychain) != errSecSuccess || named_keychain == NULL) {
+      goto cleanup;
+    }
+    const void *keychains[1] = { named_keychain };
+    search_list = api->array_create(api->alloc, keychains, 1, api->array_cb);
+    if (search_list == NULL) goto cleanup;
+    api->dict_set(query, api->k_search_list, search_list);
   }
-  const void *keychains[1] = { test_keychain };
-  search_list = api->array_create(api->alloc, keychains, 1, api->array_cb);
-  if (search_list == NULL) goto cleanup;
-  api->dict_set(query, api->k_search_list, search_list);
-#endif
 
   OSStatus status = api->copy_matching(query, &result);
   if (status == errSecSuccess && result != NULL && api->get_type_id(result) == api->data_type_id()) {
@@ -244,14 +249,22 @@ static uint8_t lookup_keychain_secret(
 
 cleanup:
   if (result != NULL) api->release(result);
-#ifdef CRED_TEST_KEYCHAIN_PATH
   if (search_list != NULL) api->release(search_list);
-  if (test_keychain != NULL) api->release(test_keychain);
-#endif
+  if (named_keychain != NULL) api->release(named_keychain);
   if (query != NULL) api->release(query);
   if (cf_service != NULL) api->release(cf_service);
   if (cf_account != NULL) api->release(cf_account);
   return tag;
+}
+
+/* Interface: Only root reads a token from the System keychain. A test build
+ * that names its own keychain file in its place lets its own user read it. */
+static bool system_keychain_safe(void) {
+#ifdef CRED_TEST_SYSTEM_KEYCHAIN_PATH
+  return true;
+#else
+  return geteuid() == (uid_t)0U;
+#endif
 }
 
 static bool write_pipe_response(int fd, uint8_t tag, const uint8_t *payload, size_t len) {
@@ -299,11 +312,14 @@ static void serve_keychain_pipe(int parent_fd, KeychainPipeLimits limits, Launch
     KeychainPipeReference reference;
     if (!keychain_pipe_read_reference(request_payload, payload_length, &reference)) break;
     size_t secret_length = 0U;
-    uint8_t tag = api_ready
-        ? lookup_keychain_secret(&api, &reference, secret_buffer, sizeof(secret_buffer), &secret_length)
+    bool system_token = op == KEYCHAIN_PIPE_OP_SYSTEM_TOKEN;
+    uint8_t tag = api_ready && (!system_token || system_keychain_safe())
+        ? lookup_keychain_secret(
+              &api, &reference, system_token ? SYSTEM_KEYCHAIN_PATH : LOGIN_KEYCHAIN_PATH,
+              secret_buffer, sizeof(secret_buffer), &secret_length)
         : KEYCHAIN_PIPE_OUTPUT_ADAPTER;
     bool wrote = false;
-    if ((op == KEYCHAIN_PIPE_OP_READ || op == KEYCHAIN_PIPE_OP_TOKEN) && tag == KEYCHAIN_PIPE_OUTPUT_READ) {
+    if (op != KEYCHAIN_PIPE_OP_READINESS && tag == KEYCHAIN_PIPE_OUTPUT_READ) {
       wrote = write_pipe_response(parent_fd, tag, secret_buffer, secret_length);
       (void)memset_s(secret_buffer, sizeof(secret_buffer), 0, sizeof(secret_buffer));
     } else {
@@ -381,6 +397,13 @@ int main(int argc, char **argv) {
       setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) != 0 ||
       !root_chain_record_output(fds[0], (const uint8_t *)KEYCHAIN_PIPE_CONTRACT, KEYCHAIN_PIPE_CONTRACT_LIMIT))
     return fail_launch(&mask, fds, "credentials: failed to configure keychain pipe.\n");
+  KeychainPipeLimits limits = keychain_pipe_command_limits(safe_argc, (const char *const *)safe_argv);
+  int front_exit = 0;
+  if (limits.command == KEYCHAIN_PIPE_COMMAND_SERVICE_LAUNCH &&
+      !service_front_safe_launch(safe_argc, (const char *const *)safe_argv, (uid_t)CRED_EXPECT_UID, &front_exit)) {
+    (void)fail_launch(&mask, fds, "");
+    return front_exit;
+  }
   pid_t child_pid = -1;
   if (!spawn_release_child(safe_argv, fds[1], &child_pid))
     return fail_launch(&mask, fds, "credentials: failed to start release binary.\n");
@@ -388,7 +411,6 @@ int main(int argc, char **argv) {
   g_child_pid = (sig_atomic_t)child_pid;
   (void)sigprocmask(SIG_UNBLOCK, &mask, NULL);
 
-  KeychainPipeLimits limits = keychain_pipe_command_limits(safe_argc, (const char *const *)safe_argv);
   LaunchPlan *plan = limits.command == KEYCHAIN_PIPE_COMMAND_SERVICE_LAUNCH
       ? service_front_plan()
       : NULL;

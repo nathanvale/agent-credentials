@@ -29,6 +29,7 @@ const provisionerSourcePath = join(
   "keychain-provisioner.c",
 );
 const launcherSourcePath = join(repoRoot, "native", "native-launcher.c");
+const keychainPathSourcePath = join(repoRoot, "native", "keychain-path.c");
 const rootChainSourcePath = join(repoRoot, "native", "root-chain.c");
 
 describe("keychain provisioner static gates and helpers (cross-platform)", () => {
@@ -47,8 +48,9 @@ describe("keychain provisioner static gates and helpers (cross-platform)", () =>
   test("native C sources guard keychain file, unlock status, default keychain pin, and safe_argc", () => {
     const provSrc = readFileSync(provisionerSourcePath, "utf8");
     const launcherSrc = readFileSync(launcherSourcePath, "utf8");
-    expect(provSrc).toContain("O_NOFOLLOW");
-    expect(provSrc).toContain("S_ISREG");
+    const pathSrc = readFileSync(keychainPathSourcePath, "utf8");
+    expect(pathSrc).toContain("O_NOFOLLOW");
+    expect(pathSrc).toContain("S_ISREG");
     expect(provSrc).toContain("SecKeychainGetStatus");
     expect(provSrc).toContain("kSecUnlockStateStatus");
     expect(provSrc).toContain("SecKeychainCopyDefault");

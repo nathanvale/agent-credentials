@@ -298,7 +298,7 @@ bool keychain_pipe_record_read(KeychainPipeRecord *record, uint8_t operation) {
     record->read_count += 1U;
     return true;
   }
-  if (operation == KEYCHAIN_PIPE_OP_TOKEN) {
+  if (operation == KEYCHAIN_PIPE_OP_TOKEN || operation == KEYCHAIN_PIPE_OP_SYSTEM_TOKEN) {
     if (record->token_count >= record->limits.token_limit) {
       return false;
     }

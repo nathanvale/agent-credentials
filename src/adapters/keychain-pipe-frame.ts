@@ -177,6 +177,14 @@ export const keychainPipeOutputLimit = 65_536;
 const keychainPipeOpRead = 0x01;
 const keychainPipeOpReadiness = 0x02;
 const keychainPipeOpToken = 0x04;
+const keychainPipeOpSystemToken = 0x05;
+
+const keychainPipeOps = {
+  read: keychainPipeOpRead,
+  token: keychainPipeOpToken,
+  "system-token": keychainPipeOpSystemToken,
+  readiness: keychainPipeOpReadiness,
+} as const;
 
 const keychainPipeTagReady = 0x00;
 const keychainPipeTagMissing = 0x01;
@@ -234,20 +242,18 @@ function encodeRequestFrame(
 }
 
 export function buildKeychainPipeRequest(
-  opKind: "read" | "token" | "readiness",
+  opKind: "read" | "token" | "system-token" | "readiness",
   input: {
     readonly service: string;
     readonly account: string;
     readonly timeoutMilliseconds: number;
   },
 ): Omit<KeychainPipeFrameRequest, "maxBodyBytes"> | undefined {
-  const op =
-    opKind === "read"
-      ? keychainPipeOpRead
-      : opKind === "token"
-        ? keychainPipeOpToken
-        : keychainPipeOpReadiness;
-  const frame = encodeRequestFrame(op, input.service, input.account);
+  const frame = encodeRequestFrame(
+    keychainPipeOps[opKind],
+    input.service,
+    input.account,
+  );
   if (frame === undefined) return undefined;
   return {
     frame,

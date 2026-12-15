@@ -37,6 +37,7 @@ import {
   readAccessSecretBindings,
 } from "./secret-bindings.ts";
 import { readSecretScopes } from "./secret-scopes.ts";
+import { checkServiceScopes } from "./service-scopes.ts";
 import { readServiceRules } from "./service-rules.ts";
 import { matchSshAccessRule, readSshAccessRules } from "./ssh-access-rules.ts";
 
@@ -192,6 +193,45 @@ function readSingleRule(
   };
 }
 
+type AccessRulesParse =
+  | { readonly ok: true; readonly rules: readonly AccessRule[] }
+  | { readonly ok: false; readonly failure: CredentialPolicyFailure };
+
+function readAccessRules(
+  rawRules: unknown,
+  scopes: ReadonlyMap<string, SecretScopeSettings>,
+  adapters: AdapterRegistry,
+  host: PolicyHostOwnership,
+  policyMode: CredentialPolicyReadSettings["policyMode"],
+  seenLabels: Set<string>,
+): AccessRulesParse {
+  if (rawRules !== undefined && !Array.isArray(rawRules)) {
+    return {
+      ok: false,
+      failure: {
+        kind: "section",
+        section: "rules",
+        reason: "section-not-array",
+      },
+    };
+  }
+  const rules: AccessRule[] = [];
+  for (const rawRule of rawRules ?? []) {
+    const parsed = readSingleRule(rawRule, scopes, adapters, host, policyMode);
+    if (!parsed.ok) return parsed;
+    if (seenLabels.has(parsed.rule.label.value)) {
+      return accessRuleFailure(
+        parsed.rule.label.value,
+        "label",
+        "duplicate-label",
+      );
+    }
+    seenLabels.add(parsed.rule.label.value);
+    rules.push(parsed.rule);
+  }
+  return { ok: true, rules: Object.freeze(rules) };
+}
+
 export function readCredentialPolicy(
   policyPath: AbsolutePath,
   adapters: AdapterRegistry,
@@ -242,52 +282,26 @@ export function readCredentialPolicy(
     };
   }
 
-  const rawRules = root.get("rules");
-  if (rawRules !== undefined && !Array.isArray(rawRules)) {
+  const seenLabels = new Set<string>();
+  const rulesParsed = readAccessRules(
+    root.get("rules"),
+    scopes,
+    adapters,
+    host,
+    settings?.policyMode,
+    seenLabels,
+  );
+  if (!rulesParsed.ok) {
     return {
       ok: false,
-      reason: "policy-sections-invalid",
-      failure: {
-        kind: "section",
-        section: "rules",
-        reason: "section-not-array",
-      },
+      reason:
+        rulesParsed.failure.kind === "section"
+          ? "policy-sections-invalid"
+          : "policy-rule-invalid",
+      failure: rulesParsed.failure,
     };
   }
-
-  const rules: AccessRule[] = [];
-  const seenLabels = new Set<string>();
-  for (const rawRule of rawRules ?? []) {
-    const parsed = readSingleRule(
-      rawRule,
-      scopes,
-      adapters,
-      host,
-      settings?.policyMode,
-    );
-    if (!parsed.ok) {
-      return {
-        ok: false,
-        reason: "policy-rule-invalid",
-        failure: parsed.failure,
-      };
-    }
-    if (seenLabels.has(parsed.rule.label.value)) {
-      return {
-        ok: false,
-        reason: "policy-rule-invalid",
-        failure: {
-          kind: "rule",
-          section: "rules",
-          label: parsed.rule.label.value,
-          field: "label",
-          reason: "duplicate-label",
-        },
-      };
-    }
-    seenLabels.add(parsed.rule.label.value);
-    rules.push(parsed.rule);
-  }
+  const { rules } = rulesParsed;
 
   const sshRulesParsed = readSshAccessRules(
     root.get("sshRules"),
@@ -320,15 +334,21 @@ export function readCredentialPolicy(
     };
   }
 
-  return {
-    ok: true,
-    policy: Object.freeze({
-      scopes,
-      rules: Object.freeze(rules),
-      sshRules: sshRulesParsed.rules,
-      serviceRules: serviceRulesParsed.rules,
-    }),
-  };
+  const policy: CredentialPolicy = Object.freeze({
+    scopes,
+    rules,
+    sshRules: sshRulesParsed.rules,
+    serviceRules: serviceRulesParsed.rules,
+  });
+  const scopeConflict = checkServiceScopes(policy);
+  if (scopeConflict !== undefined) {
+    return {
+      ok: false,
+      reason: "policy-service-scope-shared",
+      failure: scopeConflict,
+    };
+  }
+  return { ok: true, policy };
 }
 
 export { matchInvocation, matchRuleLabel, matchSshAccessRule };

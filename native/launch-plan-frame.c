@@ -15,6 +15,7 @@
 
 #define OUTCOME_START 0x00U
 #define OUTCOME_REFUSED 0x01U
+#define OUTCOME_UNAVAILABLE 0x02U
 
 #define STAGE_OPEN 0x00U
 #define STAGE_REFUSE 0xFFU
@@ -77,7 +78,7 @@ static bool read_outcome(LaunchPlan *plan, const uint8_t *body, size_t body_limi
   if (body_limit == 1U && body[0] == OUTCOME_START) {
     return true;
   }
-  if (body_limit < 2U || body[0] != OUTCOME_REFUSED) {
+  if (body_limit < 2U || (body[0] != OUTCOME_REFUSED && body[0] != OUTCOME_UNAVAILABLE)) {
     return false;
   }
   for (size_t index = 1U; index < body_limit; index += 1U) {
@@ -87,6 +88,7 @@ static bool read_outcome(LaunchPlan *plan, const uint8_t *body, size_t body_limi
   }
   plan->cause = keep_text(plan, body + 1U, body_limit - 1U, CAUSE_LIMIT);
   plan->refused = plan->cause != NULL;
+  plan->permanent = plan->refused && body[0] == OUTCOME_REFUSED;
   return plan->refused;
 }
 
