@@ -44,6 +44,7 @@ export type ServiceScopeWorkspace = {
   readonly runCheck: (options: {
     readonly policyPath: string;
     readonly uid?: number;
+    readonly platform?: NodeJS.Platform;
     readonly argv: readonly string[];
     readonly readKeychainSecret?: ReadKeychainSecret;
     readonly readSystemKeychainSecret?: ReadKeychainSecret;
@@ -151,6 +152,9 @@ export function setupServiceScopeWorkspace(): ServiceScopeWorkspace {
         userHome: join(root, "home"),
         chainTop: root,
         uid: hostUid,
+        ...(options.platform === undefined
+          ? {}
+          : { platform: options.platform }),
         ownerUidForPath: (path, statUid) => {
           if ([tokenFile, workingFolder, program].includes(path)) {
             return hostUid;

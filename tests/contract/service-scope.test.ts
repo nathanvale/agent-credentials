@@ -83,6 +83,7 @@ describe("a non-root caller never runs op for a service scope", () => {
       const ran = await workspace.runCheck({
         policyPath: splitPolicy(workspace),
         uid: rootUid,
+        platform: "darwin",
         argv: ["check", "--label", serviceScopeLabel.service],
       });
       expect(ran.result).toMatchObject({
@@ -149,6 +150,7 @@ describe("the System keychain token source", () => {
           serviceRules: [workspace.serviceRule(serviceScopeName.service)],
         }),
         uid: rootUid,
+        platform: "darwin",
         argv: ["check", "--label", serviceScopeLabel.service],
         readSystemKeychainSecret: ({ service, account }) => {
           systemReads.push(`${service.value}/${account.value}`);
@@ -178,6 +180,7 @@ describe("the System keychain token source", () => {
           serviceRules: [workspace.serviceRule(serviceScopeName.service)],
         }),
         uid: rootUid,
+        platform: "darwin",
         argv: ["check", "--label", serviceScopeLabel.service],
         readKeychainSecret: () => Promise.resolve("login-keychain-token"),
       });
