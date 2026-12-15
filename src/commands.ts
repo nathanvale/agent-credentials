@@ -18,6 +18,7 @@ import {
   matchSshAccessRule,
   readCredentialPolicy,
 } from "./policy/credential-policy.ts";
+import { buildServiceLaunchCommand } from "./service/launch.ts";
 import { buildSshCommand } from "./ssh/ssh-command.ts";
 import {
   credentialCauses,
@@ -175,12 +176,13 @@ export function credentialsCli(
   const exec = buildExecCommand(settings, policySeam, state);
   const pending = buildPendingCommand(state);
   const ssh = buildSshCommand(settings, policySeam, state);
+  const serviceLaunch = buildServiceLaunchCommand(settings, policySeam, state);
 
   const contract = contractFor({
     cli: credentialsCliName,
     version,
     help: credentialsHelp,
-    commands: [check, exec, pending, ssh],
+    commands: [check, exec, pending, ssh, serviceLaunch],
     causes: credentialCauses,
     state: state.descriptor,
     installedAddons: ["state", "programs", "diagnostics"],

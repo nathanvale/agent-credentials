@@ -3,6 +3,7 @@
 
 #include "keychain-pipe-frame.h"
 #include "root-chain.h"
+#include "service-front.h"
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
@@ -260,7 +261,7 @@ static bool write_pipe_response(int fd, uint8_t tag, const uint8_t *payload, siz
          (len == 0U || root_chain_record_output(fd, payload, len));
 }
 
-static void serve_keychain_pipe(int parent_fd, uint32_t request_limit) {
+static void serve_keychain_pipe(int parent_fd, uint32_t request_limit, LaunchPlan *plan) {
   static uint8_t secret_buffer[KEYCHAIN_PIPE_OUTPUT_LIMIT];
   uint8_t request_payload[KEYCHAIN_PIPE_CALLER_LIMIT];
 
@@ -269,17 +270,29 @@ static void serve_keychain_pipe(int parent_fd, uint32_t request_limit) {
   KeychainApi api;
   bool api_ready = load_keychain_api(&api);
 
-  for (uint32_t served = 0U; served < request_limit; served += 1U) {
+  uint32_t served = 0U;
+  while (served < request_limit || plan != NULL) {
     uint8_t header[5];
     if (!read_exact_timeout(parent_fd, header, 1U, -1)) break;
     int64_t deadline_ms = monotonic_milliseconds() + CRED_LOOKUP_TIMEOUT_MS;
     if (!read_exact_timeout(parent_fd, header + 1, sizeof(header) - 1U, deadline_ms)) break;
     uint8_t op = header[0];
     uint32_t payload_length = keychain_pipe_read_limit(header + 1);
-    if ((op != KEYCHAIN_PIPE_OP_READ && op != KEYCHAIN_PIPE_OP_READINESS) ||
+    if (op == KEYCHAIN_PIPE_OP_LAUNCH_PLAN) {
+      if (plan == NULL || payload_length == 0U || payload_length > sizeof(secret_buffer) ||
+          !read_exact_timeout(parent_fd, secret_buffer, payload_length, deadline_ms)) {
+        break;
+      }
+      bool kept = launch_plan_read(plan, secret_buffer, payload_length);
+      (void)memset_s(secret_buffer, sizeof(secret_buffer), 0, sizeof(secret_buffer));
+      if (!kept || plan->complete) break;
+      continue;
+    }
+    if (served >= request_limit || (op != KEYCHAIN_PIPE_OP_READ && op != KEYCHAIN_PIPE_OP_READINESS) ||
         payload_length == 0U || payload_length > KEYCHAIN_PIPE_CALLER_LIMIT) {
       break;
     }
+    served += 1U;
     if (!read_exact_timeout(parent_fd, request_payload, payload_length, deadline_ms)) break;
     KeychainPipeReference reference;
     if (!keychain_pipe_read_reference(request_payload, payload_length, &reference)) break;
@@ -373,7 +386,11 @@ int main(int argc, char **argv) {
   g_child_pid = (sig_atomic_t)child_pid;
   (void)sigprocmask(SIG_UNBLOCK, &mask, NULL);
 
-  serve_keychain_pipe(fds[0], keychain_pipe_command_limit(safe_argc, (const char *const *)safe_argv));
+  LaunchPlan *plan = keychain_pipe_service_launch(safe_argc, (const char *const *)safe_argv)
+      ? service_front_plan()
+      : NULL;
+  serve_keychain_pipe(fds[0], keychain_pipe_command_limit(safe_argc, (const char *const *)safe_argv), plan);
+  if (plan != NULL) return service_front_launch(fds[0], child_pid);
   (void)close(fds[0]);
 
   int wait_status = 0;

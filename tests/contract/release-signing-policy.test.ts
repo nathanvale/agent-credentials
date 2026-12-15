@@ -303,6 +303,8 @@ describe("release workflow security policy and darwin CI guard", () => {
       "native-launcher-pipe.test.ts",
       "native-launcher.test.ts",
       "release-signing.test.ts",
+      "service-front-secret-scan.test.ts",
+      "service-front.test.ts",
       "trust-anchor.test.ts",
     ]);
     expect(

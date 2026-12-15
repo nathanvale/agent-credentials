@@ -9,7 +9,7 @@ Inside a spec or document that has used a qualified term once, its short form (r
 ### Policy and access
 
 **Credential policy**:
-The host-owned file declaring allowed **Secret scopes**, **Access rules**, and optional **SSH access rules** (with **Secret labels** unique across both) for one machine; see also **Trust anchor**, **Root chain**, and **Policy digest**.
+The host-owned file declaring allowed **Secret scopes**, **Access rules**, and optional **SSH access rules** and **Service rules** (with **Secret labels** unique across all three) for one machine; see also **Trust anchor**, **Root chain**, and **Policy digest**.
 Here host-owned means kept on one machine outside git, distinct from root-owned (`uid 0`) and user-owned (`host.uid`).
 _Avoid_: policy (unqualified, outside the policy file); allowlist; config (for the credential policy)
 
@@ -38,24 +38,32 @@ The address of one secret in its **Credential adapter**'s own form (1Password: `
 _Avoid_: reference (unqualified, for a secret reference); ref (in prose); secret URI, locator
 
 **Secret label**:
-The plain name a caller passes and an **Access rule** or **SSH access rule** carries (unique across both); the **Credential policy** maps it to one or more **Secret references** and its readable name, so a new store never changes a caller.
+The plain name that identifies one **Access rule**, **SSH access rule** or **Service rule** (unique across all three); a caller passes it, and the rule holds its **Secret references** and readable name, so a new store never changes a caller.
 _Avoid_: ref (in prose); alias; key (for the label)
 
 **Tool secret map**:
 A host-owned file outside `credentials` that maps plain **Secret labels** to **Secret references** for one tool, keeping **1Password IDs** out of tracked repositories; see also **Secret reference**.
 
 **Access rule**:
-One approved binding that is part of a **Credential policy**, uniquely identified by one **Secret label** (1:1 rule-to-label uniqueness) and pairing a **Secret reference** with an exact program, exact arguments, a **Working folder**, a **Secret delivery**, and a timeout.
+One approved binding that is part of a **Credential policy**, uniquely identified by one **Secret label** (1:1 rule-to-label uniqueness) and pairing one or more required **Secret references**, each with its own **Secret delivery**, with an exact program, exact arguments, a **Working folder**, and a timeout.
 Approval here means an exact match in the **Credential policy**, not a single-use **Grant** from the kernel's **Approval add-on**.
 _Avoid_: rule (unqualified); grant (owned by the kernel's approval add-on); allowance, entry
 
+**Service rule**:
+Approved binding in a **Credential policy** for a long-running program that launchd or systemd starts and restarts, shaped like an **Access rule** but with no timeout, run by a **Service front** as its own **Service user**, with environment-variable **Secret delivery** only; an agent never starts one; see also **Service launch**.
+_Avoid_: service access rule, daemon rule, no-timeout rule
+
+**Service user**:
+The dedicated operating-system account (`_ac-<label>`) agent-credentials runs a **Service rule**'s program as, never an agent's account; see also **Runner user** and **Broker user**.
+_Avoid_: daemon user, runner (unqualified), service account (a 1Password term)
+
 **Secret delivery**:
-The channel by which an approved program receives a secret from an **Access rule**, either standard input or one named environment variable; see also **Read-once secret**.
+The channel by which an approved program receives one secret from an **Access rule** or **Service rule**, either standard input or one named environment variable, with at most one standard-input delivery per rule; see also **Read-once secret**.
 Here Secret delivery means the transfer channel, not software delivery or the runtime event of passing the secret.
 _Avoid_: delivery (unqualified, outside an access rule); injection, inject, channel, transport
 
 **Working folder**:
-The resolved folder that an **Access rule** declares for its approved program to start in; see also **Caller folder**.
+The resolved folder that an **Access rule** or **Service rule** declares for its approved program to start in; see also **Caller folder**.
 This is always the approved program's start folder, never the folder where `credentials` was started.
 _Avoid_: cwd (in prose; JSON key is cwd); working directory, directory, rule folder; folder (unqualified)
 
@@ -68,7 +76,7 @@ _Avoid_: caller's folder, caller cwd, caller directory
 The check in the **Exec command** on local macOS runs that refuses execution when the **Caller folder** equals, sits inside, or (unless `/` or home) contains the **Working folder**; on Linux the **Credential broker** instead enforces a static **Root chain** on the approved program and a non-agent-writable **Working folder**; see also **Caller folder**, **Working folder**, and **Credential broker**.
 
 **Readiness**:
-Once the **Credential policy** is valid, whether a **Secret scope**'s **Credential adapter** can serve secrets (scope readiness: `ready` or `unavailable`) or whether a **Secret label**'s **Secret reference** across **Access rules** and **SSH access rules** is present (label readiness: `ready`, `missing`, or `unavailable`), reported without reading a secret value.
+Once the **Credential policy** is valid, whether a **Secret scope**'s **Credential adapter** can serve secrets (scope readiness: `ready` or `unavailable`) or whether each of a **Secret label**'s **Secret references** is present (label readiness: `ready`, `missing`, `unavailable`, or `needs-root` when only root may check it), reported without reading a secret value.
 _Avoid_: custody (for readiness; custody means safekeeping or ownership of secrets or records); health, status
 
 **Security ledger**:
@@ -86,7 +94,7 @@ A kind of **Credential adapter** that reads 1Password secrets headlessly using a
 _Avoid_: service account backend, op service adapter
 
 **Service-account token**:
-The 1Password service-account credential that authorizes the **Service-account adapter** on a machine, sourced from the macOS login Keychain or a local token file; see also **Playground token**; see also **Service-account rate limit**.
+The 1Password service-account credential that authorizes the **Service-account adapter** on a machine, sourced from the macOS login Keychain, the System keychain for a **Service rule**, or a local token file; see also **Playground token**; see also **Service-account rate limit**.
 _Avoid_: secret zero, bootstrap secret, bootstrap token
 
 **Service-account rate limit**:
@@ -140,7 +148,7 @@ The runtime check that the `op` binary at the configured path is the vendor's: t
 _Avoid_: signature check (unqualified); op validator
 
 **Rule digest**:
-The first 12 hex characters of the SHA-256 of an **Access rule**'s canonical JSON (sorted keys, defaults filled, no whitespace); it keys the rule's coordination lock and names the rule in audit facts; see also **Policy digest**.
+The first 12 hex characters of the SHA-256 of an **Access rule**'s or **Service rule**'s canonical JSON (sorted keys, defaults filled, no whitespace); it keys the rule's coordination lock and names the rule in audit facts; see also **Policy digest**.
 _Avoid_: rule index, rule id
 
 **Test build**:
@@ -157,7 +165,7 @@ Here Native launcher means the macOS compiled entry executable, not the Linux sh
 _Avoid_: C launcher, wrapper binary, macos-launcher
 
 **Keychain pipe**:
-The private anonymous channel between the **Native launcher** and a **Release build** used to read or probe macOS Keychain items without granting the **Release build** Keychain access. See also **Keychain adapter** and **Service-account token**.
+The private anonymous channel between the **Native launcher** and a **Release build** used to read or probe macOS Keychain items without granting the **Release build** Keychain access, and to return a **Service rule**'s **Launch plan** to the **Service front**. See also **Keychain adapter** and **Service-account token**.
 _Avoid_: FD 3 channel, keychain socket, secret pipe
 
 **Hardened runtime**:
@@ -184,7 +192,31 @@ Running one approved program via the **Exec command** with a secret from an **Ac
 The `credentials exec` changing command that executes an approved program with a secret from the **Credential policy**.
 
 **Pending case**:
-A held or unresolved **Credential execution** case reported by `credentials pending`.
+A held or unresolved **Credential execution** case reported by `credentials pending`; a **Service launch** is never one.
+
+**Service launch**:
+One start of a **Service rule**'s program by `credentials service launch`, recorded as a single closed journal record; a refused start leaves a **Refused marker** instead; see also **Pending case**.
+_Avoid_: service run, service case
+
+**Service front**:
+The **Native launcher** in its service mode: started by launchd or systemd as root, it gets a **Service rule**'s **Launch plan** from `credentials`, switches to the **Service user** and becomes the program; see also **Service launch**.
+_Avoid_: service wrapper, final stage, handover hook
+
+**Launch plan**:
+The framed record `credentials service launch` returns to the **Service front** over the **Keychain pipe**: an outcome, the **Service user**, log file, pid file, **Working folder**, executable, arguments, delivery names and secret values, closed by a count; the **Service front** answers it with a **Launch acknowledgement**.
+_Avoid_: launch spec, start plan, handoff payload
+
+**Launch acknowledgement**:
+The **Service front**'s answer to a **Launch plan** over the **Keychain pipe**: `ready` once the user switch is verified and the executable check has passed, or `failed` with its cause; `credentials` records a started **Service launch** only after `ready`.
+_Avoid_: ack (in prose), launch reply, handoff result
+
+**Pause point**:
+A named place in a test build of the **Service front** where it stops, marks itself reached and waits for the test to resume it, so a secret scan can inspect a real **Service launch** part way through; a test-only compile-time define adds it, and no **Release build** carries one.
+_Avoid_: breakpoint, sync point, sleep (for a pause point)
+
+**Refused marker**:
+A root-owned record that a **Service rule**'s last start was refused, with its cause; later starts read no secret until `service restart` clears it.
+_Avoid_: failure flag, lock file
 
 **1Password ID**:
 A 26-character lowercase base32 (`[a-z2-7]{26}`) 1Password vault, item, or account identifier (`OnePasswordId` in code), held only in a host-owned **Credential policy** or **Tool secret map** and refused in tracked files and commit history; distinct from a **Desktop-app adapter** scope's `account` (`OnePasswordAccount`), which accepts any non-flag account identifier, shorthand, or UUID passed to `op --account`.
@@ -193,7 +225,7 @@ A 26-character lowercase base32 (`[a-z2-7]{26}`) 1Password vault, item, or accou
 The build-time map of registered **Credential adapters** compiled into a build.
 
 **Token source**:
-The configured origin of a **Service-account token** for a **Secret scope** (`macos-keychain` or `host-secret-file`).
+The configured origin of a **Service-account token** for a **Secret scope** (`macos-keychain`, `macos-system-keychain` for a **Service rule**, or `host-secret-file`).
 
 **Codesign verifier**:
 The **Release build** and **Live build** **`op` verifier** checking the configured `op` binary with macOS `codesign` against the 1Password requirement.

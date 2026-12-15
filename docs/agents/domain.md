@@ -22,7 +22,8 @@ Multi-context glossary map with repo-wide ADRs:
 │   ├── 0002-credential-broker.md
 │   ├── 0003-native-launcher.md
 │   ├── 0004-release-archive.md
-│   └── 0005-web-session-handoff.md
+│   ├── 0005-web-session-handoff.md
+│   └── 0006-service-front.md
 └── src/
     ├── broker/GLOSSARY.md
     └── ssh/GLOSSARY.md

@@ -1,0 +1,431 @@
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+import {
+  nativeLauncherSources,
+  openSsfC17Flags,
+} from "../../scripts/check-native.ts";
+import { writePolicyFile } from "./credentials-fixtures.ts";
+import {
+  waitForFileContent,
+  waitForSettlementOrDeadline,
+} from "./execution-timeout-fixtures.ts";
+import { compileTestBinary } from "./launch-shim-fixtures.ts";
+import { serverProbeSource } from "./service-front-sources.ts";
+import { testFolder } from "./test-folder.ts";
+
+export const frontLabel = {
+  starts: "actest-starts",
+  noExecutable: "actest-no-executable",
+  noWorkingFolder: "actest-no-working-folder",
+  linkedLog: "actest-linked-log",
+  blockedPid: "actest-blocked-pid",
+  linkedPid: "actest-linked-pid",
+  twiceLinkedLog: "actest-twice-linked-log",
+  pipeLog: "actest-pipe-log",
+  missingSecret: "actest-missing-secret",
+} as const;
+
+export const frontDeliveryVariable = "ACTEST_SERVER_KEY";
+export const frontServerArguments = ["--mode", "two words"] as const;
+export const pausePointNames = [
+  "plan-read",
+  "before-ready",
+  "before-exec",
+] as const;
+
+const eventTimeoutMilliseconds = 30_000;
+
+export type ServiceFrontWorkspace = {
+  readonly root: string;
+  readonly secretValue: string;
+  readonly uid: number;
+  readonly gid: number;
+  readonly stateRoot: string;
+  readonly diagnosticsHome: string;
+  readonly logFolder: string;
+  readonly runFolder: string;
+  readonly workingFolder: string;
+  readonly pauseFolder: string;
+  readonly serverBin: string;
+  readonly frontBin: string;
+  readonly pausingFrontBin: string;
+  readonly agentFrontBin: string;
+  readonly reportPath: (label: string) => string;
+};
+
+export function mustRun(command: readonly string[], cwd: string): void {
+  const ran = Bun.spawnSync([...command], {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 60_000,
+  });
+  if (ran.exitCode !== 0) {
+    throw new Error(
+      `${command[0] ?? "command"} failed (exit ${String(ran.exitCode)}): ${ran.stderr.toString()}`,
+    );
+  }
+}
+
+function compileServiceFront(options: {
+  readonly repoRoot: string;
+  readonly cwd: string;
+  readonly outfile: string;
+  readonly targetBin: string;
+  readonly expectUid: number;
+  readonly testDefines: readonly string[];
+}): void {
+  mustRun(
+    [
+      "clang",
+      ...openSsfC17Flags,
+      "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
+      `-DCRED_TARGET_BIN="${options.targetBin}"`,
+      `-DCRED_EXPECT_UID=${String(options.expectUid)}U`,
+      ...options.testDefines,
+      ...nativeLauncherSources(options.repoRoot),
+      "-o",
+      options.outfile,
+    ],
+    options.cwd,
+  );
+  chmodSync(options.outfile, 0o755);
+  mustRun(
+    [
+      "codesign",
+      "--force",
+      "--options",
+      "runtime",
+      "--sign",
+      "-",
+      options.outfile,
+    ],
+    options.cwd,
+  );
+}
+
+function compileServiceFrontTestBin(options: {
+  readonly root: string;
+  readonly outfile: string;
+  readonly policyPath: string;
+  readonly secretValue: string;
+  readonly workspace: Pick<
+    ServiceFrontWorkspace,
+    "stateRoot" | "diagnosticsHome" | "logFolder" | "runFolder"
+  >;
+  readonly hostUid?: number;
+}): void {
+  const compiled = compileTestBinary({
+    cwd: options.root,
+    outfile: options.outfile,
+    policyPath: options.policyPath,
+    stateRoot: options.workspace.stateRoot,
+    opPath: join("/", "bin", "false"),
+    opSha256: "0".repeat(64),
+    keychainSecretValue: options.secretValue,
+    extraDefines: {
+      BUILD_DIAGNOSTICS_HOME: options.workspace.diagnosticsHome,
+      BUILD_SERVICE_LOG_FOLDER: options.workspace.logFolder,
+      BUILD_SERVICE_RUN_FOLDER: options.workspace.runFolder,
+      ...(options.hostUid === undefined
+        ? {}
+        : { BUILD_HOST_UID: String(options.hostUid) }),
+    },
+  });
+  if (compiled.exitCode !== 0) {
+    throw new Error(`Test build failed to compile: ${compiled.stderr}`);
+  }
+  chmodSync(options.outfile, 0o755);
+  mustRun(
+    [
+      "codesign",
+      "--force",
+      "--options",
+      "runtime",
+      "--sign",
+      "-",
+      options.outfile,
+    ],
+    options.root,
+  );
+}
+
+type ServerPlacement = {
+  readonly serverBin: string;
+  readonly workingFolder: string;
+  readonly reportPath: (label: string) => string;
+};
+
+export function serviceRuleOf(
+  placement: ServerPlacement,
+  label: string,
+  change: Readonly<Record<string, unknown>> = {},
+): Readonly<Record<string, unknown>> {
+  return {
+    label,
+    name: `Test server ${label}`,
+    scope: "actest-scope",
+    reference: "keychain://actest.service/server-key",
+    executable: placement.serverBin,
+    args: [
+      placement.reportPath(label),
+      frontDeliveryVariable,
+      ...frontServerArguments,
+    ],
+    cwd: placement.workingFolder,
+    delivery: { kind: "env", variable: frontDeliveryVariable },
+    ...change,
+  };
+}
+
+function servicePolicyOf(
+  serviceRules: readonly Readonly<Record<string, unknown>>[],
+): unknown {
+  return {
+    scopes: {
+      "actest-scope": { adapter: "keychain", service: "actest.service" },
+      "actest-memory": { adapter: "in-memory-test" },
+    },
+    rules: [],
+    serviceRules,
+  };
+}
+
+export function setupServiceFrontWorkspace(
+  repoRoot: string,
+): ServiceFrontWorkspace {
+  const root = realpathSync(testFolder("ac8-service-front-"));
+  chmodSync(root, 0o700);
+  const uid = process.getuid?.();
+  const gid = process.getgid?.();
+  if (uid === undefined || gid === undefined) {
+    throw new Error("The Service front tests need a POSIX user and group.");
+  }
+  const secretValue = generateCanary();
+  const folders = {
+    stateRoot: join(root, "state"),
+    diagnosticsHome: join(root, "diagnostics-home"),
+    logFolder: join(root, "log"),
+    runFolder: join(root, "run"),
+    workingFolder: join(root, "work"),
+    pauseFolder: join(root, "pause"),
+  };
+  for (const folder of [
+    folders.logFolder,
+    folders.runFolder,
+    folders.workingFolder,
+    folders.pauseFolder,
+    join(root, "bin"),
+    join(root, "reports"),
+  ]) {
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+  }
+  const reportPath = (label: string): string =>
+    join(root, "reports", `${label}.json`);
+
+  const serverSource = join(root, "server-probe.c");
+  const serverBin = join(root, "bin", "server");
+  writeFileSync(serverSource, serverProbeSource);
+  mustRun(["clang", "-O2", serverSource, "-o", serverBin], root);
+  chmodSync(serverBin, 0o755);
+
+  const placement = {
+    serverBin,
+    reportPath,
+    workingFolder: folders.workingFolder,
+  };
+  const policyPath = writePolicyFile(
+    join(root, "policy"),
+    "policy.json",
+    servicePolicyOf([
+      serviceRuleOf(placement, frontLabel.starts),
+      serviceRuleOf(placement, frontLabel.noExecutable, {
+        executable: join(root, "bin", "absent-server"),
+      }),
+      serviceRuleOf(placement, frontLabel.noWorkingFolder, {
+        cwd: join(root, "absent-folder"),
+      }),
+      serviceRuleOf(placement, frontLabel.linkedLog),
+      serviceRuleOf(placement, frontLabel.blockedPid),
+      serviceRuleOf(placement, frontLabel.linkedPid),
+      serviceRuleOf(placement, frontLabel.twiceLinkedLog),
+      serviceRuleOf(placement, frontLabel.pipeLog),
+      serviceRuleOf(placement, frontLabel.missingSecret, {
+        scope: "actest-memory",
+        reference: "memory://actest-memory/absent-key",
+      }),
+    ]),
+  );
+
+  const rootBin = join(root, "credentials-bin");
+  const agentBin = join(root, "credentials-agent-bin");
+  compileServiceFrontTestBin({
+    root,
+    outfile: rootBin,
+    policyPath,
+    secretValue,
+    workspace: folders,
+    hostUid: 0,
+  });
+  compileServiceFrontTestBin({
+    root,
+    outfile: agentBin,
+    policyPath,
+    secretValue,
+    workspace: folders,
+  });
+
+  const selfSwitch = "-DCRED_TEST_SERVICE_USER_SELF=1";
+  const frontBin = join(root, "credentials");
+  const pausingFrontBin = join(root, "credentials-pausing");
+  const agentFrontBin = join(root, "credentials-agent");
+  compileServiceFront({
+    repoRoot,
+    cwd: root,
+    outfile: frontBin,
+    targetBin: rootBin,
+    expectUid: uid,
+    testDefines: [selfSwitch],
+  });
+  compileServiceFront({
+    repoRoot,
+    cwd: root,
+    outfile: pausingFrontBin,
+    targetBin: rootBin,
+    expectUid: uid,
+    testDefines: [
+      selfSwitch,
+      `-DCRED_TEST_PAUSE_FOLDER="${folders.pauseFolder}"`,
+    ],
+  });
+  compileServiceFront({
+    repoRoot,
+    cwd: root,
+    outfile: agentFrontBin,
+    targetBin: agentBin,
+    expectUid: uid,
+    testDefines: [selfSwitch],
+  });
+
+  return {
+    root,
+    secretValue,
+    uid,
+    gid,
+    ...folders,
+    serverBin,
+    frontBin,
+    pausingFrontBin,
+    agentFrontBin,
+    reportPath,
+  };
+}
+
+export type FrontRun = {
+  readonly pid: number;
+  readonly exited: Promise<number>;
+  readonly standardOutput: Promise<string>;
+  readonly standardError: Promise<string>;
+  readonly hasExited: () => boolean;
+};
+
+export function startServiceFront(
+  workspace: Pick<ServiceFrontWorkspace, "root">,
+  frontBin: string,
+  label: string,
+): FrontRun {
+  const child = Bun.spawn(
+    [
+      join("/", "usr", "bin", "perl"),
+      "-MPOSIX",
+      "-e",
+      "POSIX::setsid(); exec @ARGV",
+      frontBin,
+      "service",
+      "launch",
+      "--label",
+      label,
+      "--json",
+    ],
+    {
+      cwd: workspace.root,
+      env: {},
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  let exited = false;
+  const exitCode = child.exited.then((code) => {
+    exited = true;
+    return code;
+  });
+  return {
+    pid: child.pid,
+    exited: exitCode,
+    standardOutput: new Response(child.stdout).text(),
+    standardError: new Response(child.stderr).text(),
+    hasExited: () => exited,
+  };
+}
+
+export async function stopServiceFront(run: FrontRun): Promise<number> {
+  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+    if (run.hasExited()) return await run.exited;
+    for (const target of [-run.pid, run.pid]) {
+      try {
+        process.kill(target, signal);
+        break;
+      } catch {
+        continue;
+      }
+    }
+    const waited = await waitForSettlementOrDeadline(run.exited, 5_000);
+    if (waited.kind === "settled") return waited.value;
+  }
+  throw new Error(
+    `Service front ${String(run.pid)} outlived SIGTERM and SIGKILL. Repair: stop process group ${String(run.pid)} by hand, then rerun the test.`,
+  );
+}
+
+export async function waitForPath(
+  path: string,
+  run: FrontRun,
+  what: string,
+): Promise<void> {
+  const appeared = waitForFileContent(path, eventTimeoutMilliseconds).then(
+    () => "appeared" as const,
+    () => "timed-out" as const,
+  );
+  const first = await Promise.race([appeared, run.exited]);
+  if (first === "appeared" || existsSync(path)) return;
+  const rerun = "Rerun this test file with bun run test <file>.";
+  if (first === "timed-out") {
+    throw new Error(
+      `${what} did not appear within ${String(eventTimeoutMilliseconds)} ms at ${path}. ${rerun}`,
+    );
+  }
+  throw new Error(
+    `The Service front exited ${String(first)} before ${what} appeared at ${path}. stderr: ${await run.standardError} ${rerun}`,
+  );
+}
+
+export function generateCanary(): string {
+  return `actest-canary-${randomBytes(12).toString("hex")}`;
+}
+
+export function removeServiceFrontWorkspace(
+  workspace: ServiceFrontWorkspace | undefined,
+): void {
+  if (workspace !== undefined && existsSync(workspace.root)) {
+    rmSync(workspace.root, { recursive: true, force: true });
+  }
+}

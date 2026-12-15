@@ -14,6 +14,17 @@ type AccessRuleFields = {
   readonly timeoutMs: number;
 };
 
+type ServiceRuleFields = {
+  readonly label: string;
+  readonly name: string;
+  readonly scope: string;
+  readonly reference: string;
+  readonly executable: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly variable: string;
+};
+
 type JsonPrimitive = string | number | boolean | null;
 type JsonValue =
   | JsonPrimitive
@@ -62,6 +73,25 @@ export function ruleDigest(rule: AccessRuleFields): string {
     reference: rule.reference,
     scope: rule.scope,
     timeoutMs: rule.timeoutMs,
+  });
+  return createHash("sha256")
+    .update(canonical, "utf8")
+    .digest("hex")
+    .slice(0, 12);
+}
+
+export function serviceRuleDigest(rule: ServiceRuleFields): string {
+  const canonical = canonicalize({
+    args: [...rule.args],
+    cwd: rule.cwd,
+    delivery: { kind: "env", variable: rule.variable },
+    executable: rule.executable,
+    formatVersion: 1,
+    kind: "service",
+    label: rule.label,
+    name: rule.name,
+    reference: rule.reference,
+    scope: rule.scope,
   });
   return createHash("sha256")
     .update(canonical, "utf8")

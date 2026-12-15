@@ -5,8 +5,8 @@ Terms owned by the Linux three-UID credential broker context (`src/broker/`). Co
 ## Language
 
 **Broker user**:
-Dedicated unprivileged Linux service user, disjoint from agents, **Runner user**, and `root`, running the **Credential broker** and owning its **Service-account token** and state folder; see also **Credential broker** and **Runner user**.
-_Avoid_: service user, broker account
+Dedicated unprivileged Linux account, disjoint from agents, **Runner user**, and `root`, running the **Credential broker** and owning its **Service-account token** and state folder; see also **Credential broker** and **Runner user**.
+_Avoid_: broker account; **Service user** (a different account)
 
 **Credential broker**:
 Privilege-separated Linux server running as **Broker user** that authenticates callers by **Peer credential**, validates **Root-owned** **Credential policy** and **Broker manifest**, executes approved programs as **Runner user**, and returns station JSON over the **Broker socket**; see also **Broker user**, **Broker manifest**, and **Broker socket**.
@@ -25,5 +25,5 @@ Linux kernel-verified caller identity (`pid`, `uid`, `gid`) from an accepted **B
 _Avoid_: peer uid, caller uid, ucred (in prose)
 
 **Runner user**:
-Unprivileged Linux user, disjoint from agents, **Broker user**, and `root`, running approved children with zero capabilities and empty supplementary groups; see also **Broker user** and **Credential broker**.
+Unprivileged Linux user, disjoint from agents, **Broker user**, and `root`, running approved children with zero capabilities and empty supplementary groups; see also **Broker user**, **Credential broker** and **Service user**.
 _Avoid_: child user, exec user, worker user

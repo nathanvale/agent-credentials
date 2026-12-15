@@ -30,6 +30,7 @@ Run `bun run start -- --help` to print the command list.
 - `credentials exec` runs an approved program with a secret from the credential policy.
 - `credentials ssh` authenticates an approved SSH command through an ephemeral signing socket.
 - `credentials pending` lists held and unresolved execution cases.
+- `credentials service launch` hands a Service rule's launch plan to the Service front that launchd started; only root runs it ([ADR 0006](/adr/0006-service-front)).
 
 ## Guides
 

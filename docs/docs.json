@@ -27,7 +27,8 @@
           "adr/0002-credential-broker",
           "adr/0003-native-launcher",
           "adr/0004-release-archive",
-          "adr/0005-web-session-handoff"
+          "adr/0005-web-session-handoff",
+          "adr/0006-service-front"
         ]
       }
     ]

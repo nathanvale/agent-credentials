@@ -29,6 +29,7 @@ export const checkCommandName = "credentials.check" as const;
 export const execCommandName = "credentials.exec" as const;
 export const pendingCommandName = "credentials.pending" as const;
 export const sshCommandName = "credentials.ssh" as const;
+export const serviceLaunchCommandName = "credentials.service.launch" as const;
 export function formatAdapterVerificationRefusal(adapterName: string): string {
   return `The ${adapterName} credential adapter failed verification. Repair: verify that the program required by ${adapterName} is installed, executable, and properly owned, then rerun.`;
 }
@@ -66,6 +67,15 @@ export const credentialCauses = {
     guidance: "handoff",
   },
   DOMAIN_CREDENTIALS_TIMED_OUT: {
+    outcome: "failed",
+    transactionState: "unknown",
+    failureClass: "domain",
+    exitCode: 3,
+    retryable: false,
+    guidance: "handoff",
+  },
+  DOMAIN_CREDENTIALS_SERVICE_NOT_ROOT: refusedNextRow,
+  DOMAIN_CREDENTIALS_SERVICE_HANDOFF_FAILED: {
     outcome: "failed",
     transactionState: "unknown",
     failureClass: "domain",

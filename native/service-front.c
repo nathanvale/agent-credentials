@@ -1,0 +1,264 @@
+#define _DARWIN_C_SOURCE
+#define __STDC_WANT_LIB_EXT1__ 1
+
+#include "service-front.h"
+
+#include "keychain-pipe-frame.h"
+#include "root-chain.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <limits.h>
+#include <pwd.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#ifdef CRED_TEST_PAUSE_FOLDER
+#include <stdio.h>
+#endif
+
+#define ANSWER_READY 0x10U
+#define ANSWER_FAILED 0x11U
+#define FRONT_EXIT 3
+#define ARGUMENT_CAPACITY 64U
+#define ENVIRONMENT_CAPACITY 8U
+
+static LaunchPlan launch_plan;
+
+LaunchPlan *service_front_plan(void) {
+  return &launch_plan;
+}
+
+#ifdef CRED_TEST_PAUSE_FOLDER
+/* Interface: Test builds only. A pause point is armed by a FIFO the test makes;
+ * the front marks the point reached, then blocks until the test writes. */
+static void pause_point(const char *name) {
+  char resume_path[PATH_MAX];
+  char reached_path[PATH_MAX];
+  int resume_limit = snprintf(resume_path, sizeof(resume_path), "%s/%s.resume", CRED_TEST_PAUSE_FOLDER, name);
+  int reached_limit = snprintf(reached_path, sizeof(reached_path), "%s/%s.reached", CRED_TEST_PAUSE_FOLDER, name);
+  if (resume_limit < 0 || reached_limit < 0 || (size_t)resume_limit >= sizeof(resume_path) ||
+      (size_t)reached_limit >= sizeof(reached_path) || access(resume_path, F_OK) != 0) {
+    return;
+  }
+  int reached_fd = open(reached_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (reached_fd >= 0) {
+    (void)root_chain_record_output(reached_fd, (const uint8_t *)name, strlen(name));
+    (void)close(reached_fd);
+  }
+  int resume_fd = open(resume_path, O_RDONLY | O_CLOEXEC);
+  if (resume_fd < 0) return;
+  uint8_t byte = 0U;
+  (void)read(resume_fd, &byte, 1U);
+  (void)close(resume_fd);
+}
+#else
+static void pause_point(const char *name) {
+  (void)name;
+}
+#endif
+
+static void answer_plan(int pipe_fd, uint8_t tag, const char *cause) {
+  size_t cause_limit = cause == NULL ? 0U : strlen(cause);
+  uint8_t header[5] = { tag, 0U, 0U, 0U, 0U };
+  keychain_pipe_record_limit(header + 1, (uint32_t)cause_limit);
+  if (root_chain_record_output(pipe_fd, header, sizeof(header)) && cause_limit > 0U) {
+    (void)root_chain_record_output(pipe_fd, (const uint8_t *)cause, cause_limit);
+  }
+}
+
+static const char *find_service_user(const LaunchPlan *plan, uid_t *uid, gid_t *gid) {
+#ifdef CRED_TEST_SERVICE_USER_SELF
+  (void)plan;
+  if (geteuid() == (uid_t)0U) return "test-user-switch-as-root";
+  *uid = getuid();
+  *gid = getgid();
+  return NULL;
+#else
+  if (geteuid() != (uid_t)0U) return "front-not-root";
+  const struct passwd *entry = getpwnam(plan->service_user);
+  if (entry == NULL || entry->pw_uid == (uid_t)0U) return "service-user-unknown";
+  *uid = entry->pw_uid;
+  *gid = entry->pw_gid;
+  return NULL;
+#endif
+}
+
+static int open_log(const LaunchPlan *plan) {
+  int fd = open(plan->log_path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0640);
+  if (fd < 0) return -1;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1U ||
+      fcntl(fd, F_SETFL, O_WRONLY | O_APPEND) != 0) {
+    (void)close(fd);
+    return -1;
+  }
+  return fd;
+}
+
+static int write_pid_file(const LaunchPlan *plan) {
+  int fd = open(plan->pid_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+  if (fd < 0) return -1;
+  uint8_t digits[24];
+  size_t used = sizeof(digits);
+  digits[--used] = (uint8_t)'\n';
+  uint64_t pid = (uint64_t)getpid();
+  do {
+    digits[--used] = (uint8_t)('0' + (pid % 10U));
+    pid /= 10U;
+  } while (pid > 0U && used > 0U);
+  if (!root_chain_record_output(fd, digits + used, sizeof(digits) - used)) {
+    (void)close(fd);
+    return -1;
+  }
+  return fd;
+}
+
+static bool switch_user(const LaunchPlan *plan, uid_t uid, gid_t gid) {
+#ifdef CRED_TEST_SERVICE_USER_SELF
+  (void)plan;
+#else
+  if (initgroups(plan->service_user, (int)gid) != 0) return false;
+#endif
+  if (setgid(gid) != 0 || setuid(uid) != 0) return false;
+  return getuid() == uid && geteuid() == uid && getgid() == gid && getegid() == gid &&
+         setuid((uid_t)0U) != 0;
+}
+
+static bool is_program(const char *path) {
+  struct stat st;
+  return stat(path, &st) == 0 && S_ISREG(st.st_mode) && access(path, X_OK) == 0;
+}
+
+static int reap_release(pid_t release_pid) {
+  int status = 0;
+  while (waitpid(release_pid, &status, 0) < 0) {
+    if (errno != EINTR) return FRONT_EXIT;
+  }
+  if (WIFEXITED(status)) return WEXITSTATUS(status);
+  return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 1;
+}
+
+static void record_failure(const char *cause) {
+  root_chain_record_cause("credentials: the Service front could not start the program (");
+  root_chain_record_cause(cause);
+  root_chain_record_cause("). Repair: fix what the cause names, then let launchd or systemd start the Service rule again.\n");
+}
+
+static int give_up(int pipe_fd, pid_t release_pid, int pid_fd, const char *cause) {
+  if (pipe_fd >= 0) {
+    answer_plan(pipe_fd, ANSWER_FAILED, cause);
+    (void)close(pipe_fd);
+  }
+  record_failure(cause);
+  if (pid_fd >= 0) (void)ftruncate(pid_fd, 0);
+  (void)memset_s(&launch_plan, sizeof(launch_plan), 0, sizeof(launch_plan));
+  if (release_pid > 0) (void)reap_release(release_pid);
+  return FRONT_EXIT;
+}
+
+/* Interface: ARGUMENT_CAPACITY and ENVIRONMENT_CAPACITY size this file's exec
+ * vectors. launch_plan_read owns the plan's real limits, which are no larger; a
+ * plan beyond a capacity is not started. */
+/* Platform: POSIX_SPAWN_SETEXEC replaces this process, so the program keeps the
+ * pid launchd watches; POSIX_SPAWN_CLOEXEC_DEFAULT closes every descriptor the
+ * file actions do not name, the Keychain pipe and log_fd itself included. With
+ * SETEXEC a dup2 action fails with EBADF when its source is close-on-exec, so
+ * log_fd loses that flag just before the spawn. */
+static void become_program(const LaunchPlan *plan, int log_fd) {
+  static char fixed_path[] = "PATH=/usr/bin:/bin";
+  char *arguments[ARGUMENT_CAPACITY + 2U];
+  char *environment[ENVIRONMENT_CAPACITY + 2U];
+  if (plan->argument_count > ARGUMENT_CAPACITY || plan->secret_count > ENVIRONMENT_CAPACITY ||
+      fcntl(log_fd, F_SETFD, 0) != 0) {
+    return;
+  }
+
+  size_t argument_used = 0U;
+  arguments[argument_used++] = (char *)(uintptr_t)plan->executable;
+  const char *argument = plan->arguments;
+  for (uint32_t index = 0U; index < plan->argument_count; index += 1U) {
+    arguments[argument_used++] = (char *)(uintptr_t)argument;
+    argument += strlen(argument) + 1U;
+  }
+  arguments[argument_used] = NULL;
+
+  size_t environment_used = 0U;
+  environment[environment_used++] = fixed_path;
+  const char *entry = plan->environment;
+  for (uint32_t index = 0U; index < plan->secret_count; index += 1U) {
+    environment[environment_used++] = (char *)(uintptr_t)entry;
+    entry += strlen(entry) + 1U;
+  }
+  environment[environment_used] = NULL;
+
+  posix_spawn_file_actions_t actions;
+  if (posix_spawn_file_actions_init(&actions) != 0) return;
+  posix_spawnattr_t attr;
+  if (posix_spawnattr_init(&attr) != 0) {
+    (void)posix_spawn_file_actions_destroy(&actions);
+    return;
+  }
+  sigset_t empty_mask;
+  sigemptyset(&empty_mask);
+  sigset_t all_signals;
+  sigfillset(&all_signals);
+  short flags = (short)(POSIX_SPAWN_SETEXEC | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF |
+                        POSIX_SPAWN_SETSIGMASK);
+  if (posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) == 0 &&
+      posix_spawn_file_actions_adddup2(&actions, log_fd, STDOUT_FILENO) == 0 &&
+      posix_spawn_file_actions_adddup2(&actions, log_fd, STDERR_FILENO) == 0 &&
+      posix_spawnattr_setsigmask(&attr, &empty_mask) == 0 &&
+      posix_spawnattr_setsigdefault(&attr, &all_signals) == 0 &&
+      posix_spawnattr_setflags(&attr, flags) == 0) {
+    pid_t unused_pid = 0;
+    (void)posix_spawn(&unused_pid, plan->executable, &actions, &attr, arguments, environment);
+  }
+  (void)posix_spawnattr_destroy(&attr);
+  (void)posix_spawn_file_actions_destroy(&actions);
+}
+
+int service_front_launch(int pipe_fd, pid_t release_pid) {
+  const LaunchPlan *plan = &launch_plan;
+  if (!plan->complete) {
+    (void)memset_s(&launch_plan, sizeof(launch_plan), 0, sizeof(launch_plan));
+    (void)close(pipe_fd);
+    return reap_release(release_pid);
+  }
+  pause_point("plan-read");
+  if (plan->refused) return give_up(pipe_fd, release_pid, -1, plan->cause);
+
+  uid_t uid = (uid_t)0U;
+  gid_t gid = (gid_t)0U;
+  const char *cause = find_service_user(plan, &uid, &gid);
+  if (cause != NULL) return give_up(pipe_fd, release_pid, -1, cause);
+  int log_fd = open_log(plan);
+  if (log_fd < 0) return give_up(pipe_fd, release_pid, -1, "log-unavailable");
+  int pid_fd = write_pid_file(plan);
+  if (pid_fd < 0) return give_up(pipe_fd, release_pid, -1, "pid-file-unavailable");
+  if (!switch_user(plan, uid, gid)) return give_up(pipe_fd, release_pid, pid_fd, "user-switch-failed");
+  if (chdir(plan->working_folder) != 0)
+    return give_up(pipe_fd, release_pid, pid_fd, "working-folder-unavailable");
+  if (!is_program(plan->executable)) return give_up(pipe_fd, release_pid, pid_fd, "executable-missing");
+
+  pause_point("before-ready");
+  sigset_t forwarded;
+  sigemptyset(&forwarded);
+  sigaddset(&forwarded, SIGTERM);
+  sigaddset(&forwarded, SIGHUP);
+  (void)sigprocmask(SIG_BLOCK, &forwarded, NULL);
+  answer_plan(pipe_fd, ANSWER_READY, NULL);
+  (void)close(pipe_fd);
+  if (reap_release(release_pid) != 0) return give_up(-1, 0, pid_fd, "release-build-failed");
+
+  pause_point("before-exec");
+  become_program(plan, log_fd);
+  return give_up(-1, 0, pid_fd, "exec-failed");
+}
