@@ -82,15 +82,12 @@ export function removeServiceAccounts(
   ]);
 }
 
-export function createServiceUser(
+function writeServiceUserRecord(
   cwd: string,
   userName: string,
-): { readonly uid: number; readonly gid: number } {
-  const [uid] = freeIdentities(1);
-  if (uid === undefined) {
-    throw new Error("freeIdentities returned fewer identities than asked.");
-  }
-  const gid = uid;
+  uid: number,
+  gid: number,
+): void {
   directoryRecord(cwd, join("/", "Groups", userName), {
     PrimaryGroupID: String(gid),
   });
@@ -101,6 +98,18 @@ export function createServiceUser(
     NFSHomeDirectory: join("/", "var", "empty"),
     IsHidden: "1",
   });
+}
+
+export function createServiceUser(
+  cwd: string,
+  userName: string,
+): { readonly uid: number; readonly gid: number } {
+  const [uid] = freeIdentities(1);
+  if (uid === undefined) {
+    throw new Error("freeIdentities returned fewer identities than asked.");
+  }
+  const gid = uid;
+  writeServiceUserRecord(cwd, userName, uid, gid);
   runQuietly([join("/", "usr", "bin", "dscacheutil"), "-flushcache"]);
   return { uid, gid };
 }
@@ -118,19 +127,10 @@ export function createServiceAccounts(
     throw new Error("freeIdentities returned fewer identities than asked.");
   }
   const serviceGid = serviceUid;
-  directoryRecord(cwd, join("/", "Groups", serviceUserName), {
-    PrimaryGroupID: String(serviceGid),
-  });
+  writeServiceUserRecord(cwd, serviceUserName, serviceUid, serviceGid);
   directoryRecord(cwd, join("/", "Groups", extraGroupName), {
     PrimaryGroupID: String(extraGid),
     GroupMembership: serviceUserName,
-  });
-  directoryRecord(cwd, join("/", "Users", serviceUserName), {
-    UniqueID: String(serviceUid),
-    PrimaryGroupID: String(serviceGid),
-    UserShell: join("/", "usr", "bin", "false"),
-    NFSHomeDirectory: join("/", "var", "empty"),
-    IsHidden: "1",
   });
   runQuietly([join("/", "usr", "bin", "dscacheutil"), "-flushcache"]);
   return { serviceUid, serviceGid, extraGid };
