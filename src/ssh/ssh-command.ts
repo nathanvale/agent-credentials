@@ -2,14 +2,13 @@ import type { ArgumentSchema, commonCauses } from "agent-cli-kernel";
 import {
   changing,
   emptyInput,
-  station,
   stationDefaults,
   unchangedEffects,
 } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
 import {
   type CredentialCommand,
-  credentialCauses,
+  credentialStation,
   pendingCommandName,
   sshCommandName,
 } from "../shared/credential-causes.ts";
@@ -133,7 +132,7 @@ export function buildSshCommand(
     heldLockCause: "DOMAIN_CREDENTIALS_HELD",
     unresolvedCaseCause: "DOMAIN_CREDENTIALS_UNRESOLVED",
     stations: [
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: sshCommandName,
         causeCode: completedCause,
@@ -142,7 +141,38 @@ export function buildSshCommand(
         repairAction: null,
         independentObservable: `${sshCommandName}:completed`,
       }),
-      station(credentialCauses, {
+      credentialStation({
+        ...stationDefaults,
+        commandIdentity: sshCommandName,
+        causeCode: "USAGE_CREDENTIALS_INVALID_LABEL",
+        trigger: "The --label value is not a valid secret label.",
+        guidance: {
+          next: {
+            kind: "instruction",
+            text: "pass-valid-label: pass a 1 to 64 character lowercase secret label of letters, digits, and hyphens starting with a letter or digit.",
+          },
+        },
+        repairAction:
+          "pass-valid-label: pass a 1 to 64 character lowercase secret label of letters, digits, and hyphens starting with a letter or digit, then rerun.",
+        independentObservable: `${sshCommandName}:invalid-label`,
+      }),
+      credentialStation({
+        ...stationDefaults,
+        commandIdentity: sshCommandName,
+        causeCode: "DOMAIN_CREDENTIALS_APPROVAL_DENIED",
+        trigger:
+          "Approval for this SSH execution was denied, lost, or unavailable.",
+        guidance: {
+          next: {
+            kind: "instruction",
+            text: "obtain-approval: obtain a valid approval grant or restore the approval add-on before rerunning.",
+          },
+        },
+        repairAction:
+          "obtain-approval: obtain a valid approval grant or verify the approval add-on state, then rerun.",
+        independentObservable: `${sshCommandName}:approval-denied`,
+      }),
+      credentialStation({
         ...stationDefaults,
         commandIdentity: sshCommandName,
         causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
@@ -157,7 +187,7 @@ export function buildSshCommand(
           "obtain-approval: ask the host owner to add an SSH access rule for this label and run outside its working folder.",
         independentObservable: `${sshCommandName}:unapproved`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: sshCommandName,
         causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
@@ -172,7 +202,7 @@ export function buildSshCommand(
           "repair-custody: fix the host credential policy file and rerun.",
         independentObservable: `${sshCommandName}:policy-invalid`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: sshCommandName,
         causeCode: "DOMAIN_CREDENTIALS_MISSING",
@@ -188,7 +218,7 @@ export function buildSshCommand(
           "provision-secret: create the missing SSH key secret in its secret scope and rerun.",
         independentObservable: `${sshCommandName}:missing`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: sshCommandName,
         causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
@@ -204,7 +234,7 @@ export function buildSshCommand(
           "repair-custody: verify the SSH key format, credential adapter, and state folder, then rerun.",
         independentObservable: `${sshCommandName}:unavailable`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: sshCommandName,
         causeCode: "DOMAIN_CREDENTIALS_TIMED_OUT",
@@ -217,7 +247,7 @@ export function buildSshCommand(
           "repair-custody: run credentials pending to inspect the timed-out SSH run and confirm its remote outcome before retrying.",
         independentObservable: `${sshCommandName}:timed-out`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: sshCommandName,
         causeCode: "DOMAIN_CREDENTIALS_HELD",
@@ -226,10 +256,11 @@ export function buildSshCommand(
         guidance: pendingHandoff(
           "Another run currently holds the lock for this SSH run.",
         ),
-        repairAction: "none",
+        repairAction:
+          "wait-for-lock: wait for the active SSH run to finish or run credentials pending to inspect it.",
         independentObservable: `${sshCommandName}:held`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: sshCommandName,
         causeCode: "DOMAIN_CREDENTIALS_UNRESOLVED",

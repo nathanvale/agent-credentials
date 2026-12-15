@@ -295,7 +295,8 @@ export async function seedWiderScopeUnresolvedCase(
         causeCode: "DOMAIN_CREDENTIALS_HELD",
         trigger: "Held.",
         guidance: handoff("Held."),
-        repairAction: "none",
+        repairAction:
+          "wait-for-lock: wait for the active run to finish or run credentials pending to inspect it.",
         independentObservable: `${execCommandName}:seed-held`,
       }),
       station(credentialCauses, {
@@ -313,7 +314,8 @@ export async function seedWiderScopeUnresolvedCase(
         causeCode: "DOMAIN_CREDENTIALS_TIMED_OUT",
         trigger: "Unconfirmed.",
         guidance: handoff("Unconfirmed."),
-        repairAction: "none",
+        repairAction:
+          "repair-custody: run credentials pending to inspect the timed-out run.",
         independentObservable: `${execCommandName}:seed-unknown`,
       }),
     ],

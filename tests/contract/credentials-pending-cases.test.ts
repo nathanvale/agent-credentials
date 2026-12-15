@@ -83,7 +83,8 @@ describe("credentials pending recovery, _HELD, SIGKILL supersede, and _UNRESOLVE
           result: {
             commandIdentity: "credentials.exec",
             causeCode: "DOMAIN_CREDENTIALS_HELD",
-            repairAction: "none",
+            repairAction:
+              "wait-for-lock: wait for the active run to finish or run credentials pending to inspect it.",
             handoff: {
               inspect: [{ kind: "command", command: "credentials.pending" }],
             },

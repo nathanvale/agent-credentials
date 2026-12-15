@@ -118,7 +118,8 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
         envelope: {
           result: {
             causeCode: "DOMAIN_CREDENTIALS_TIMED_OUT",
-            repairAction: "none",
+            repairAction:
+              "repair-custody: run credentials pending to inspect the timed-out run and confirm its outcome before retrying.",
           },
         },
       });

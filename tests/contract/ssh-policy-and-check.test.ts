@@ -196,7 +196,7 @@ describe("spec 5 check 1: SSH access rule policy, check --label, and --json scan
       "DOMAIN_CREDENTIALS_UNAPPROVED",
     );
     expect(await causeOf(ready, ["check", "--label", "not a label"])).toBe(
-      "DOMAIN_CREDENTIALS_UNAPPROVED",
+      "USAGE_CREDENTIALS_INVALID_LABEL",
     );
     expect(ready.readCount()).toBe(0);
 

@@ -181,7 +181,7 @@ function makeProbeHandoffStation(
         inspect: [{ kind: "instruction", text: "Inspect pending state." }],
       },
     },
-    repairAction: "none",
+    repairAction: "repair-custody: run credentials pending to inspect it.",
     independentObservable: `probe.ssh:${suffix}`,
   });
 }

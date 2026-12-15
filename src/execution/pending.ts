@@ -2,14 +2,13 @@ import type { commonCauses } from "agent-cli-kernel";
 import {
   command,
   emptyInput,
-  station,
   stationDefaults,
   unchangedEffects,
 } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
 import {
   type CredentialCommand,
-  credentialCauses,
+  credentialStation,
   pendingCommandName,
 } from "../shared/credential-causes.ts";
 
@@ -101,7 +100,7 @@ export function buildPendingCommand(
     input: emptyInput,
     capabilities: { diagnostics: true },
     stations: [
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: pendingCommandName,
         causeCode: unchangedCause,
@@ -115,7 +114,7 @@ export function buildPendingCommand(
         repairAction: null,
         independentObservable: `${pendingCommandName}:listed`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: pendingCommandName,
         causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",

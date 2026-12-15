@@ -262,26 +262,24 @@ describe("credentials check contract (spec check 3 and round 4 carried check)", 
       });
 
       rmSync(recordFile, { force: true });
-      for (const badLabel of [
-        "unknown-label",
-        "UpperCase",
-        "bad/slash",
-        "bad\x01ctrl",
-        "a".repeat(65),
-        opRef,
-      ]) {
+      const labelRefusals: readonly (readonly [string, number, string])[] = [
+        ["unknown-label", 3, "DOMAIN_CREDENTIALS_UNAPPROVED"],
+        ["UpperCase", 2, "USAGE_CREDENTIALS_INVALID_LABEL"],
+        ["bad/slash", 2, "USAGE_CREDENTIALS_INVALID_LABEL"],
+        ["bad\x01ctrl", 2, "USAGE_CREDENTIALS_INVALID_LABEL"],
+        ["a".repeat(65), 2, "USAGE_CREDENTIALS_INVALID_LABEL"],
+        [opRef, 2, "USAGE_CREDENTIALS_INVALID_LABEL"],
+      ];
+      for (const [badLabel, exitCode, causeCode] of labelRefusals) {
         const refused = await runInProcess(
           built.contract,
           built.setup,
         )(["check", "--label", badLabel, "--json"]);
         expect(refused).toMatchObject({
           kind: "envelope",
-          exitCode: 3,
+          exitCode,
           envelope: {
-            result: {
-              commandIdentity: "credentials.check",
-              causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
-            },
+            result: { commandIdentity: "credentials.check", causeCode },
           },
         });
       }

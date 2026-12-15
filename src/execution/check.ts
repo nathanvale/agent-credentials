@@ -2,7 +2,6 @@ import type { commonCauses, ProgramsCapability } from "agent-cli-kernel";
 import {
   command,
   emptyInput,
-  station,
   stationDefaults,
   unchangedEffects,
 } from "agent-cli-kernel";
@@ -15,7 +14,7 @@ import type {
 import {
   checkCommandName,
   type CredentialCommand,
-  credentialCauses,
+  credentialStation,
 } from "../shared/credential-causes.ts";
 import type {
   CredentialPolicy,
@@ -228,7 +227,7 @@ export function buildCheckCommand(
     },
     capabilities: { programs: true, diagnostics: true },
     stations: [
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: checkCommandName,
         causeCode: unchangedCause,
@@ -238,7 +237,22 @@ export function buildCheckCommand(
         repairAction: null,
         independentObservable: `${checkCommandName}:checked`,
       }),
-      station(credentialCauses, {
+      credentialStation({
+        ...stationDefaults,
+        commandIdentity: checkCommandName,
+        causeCode: "USAGE_CREDENTIALS_INVALID_LABEL",
+        trigger: "The --label value is not a valid secret label.",
+        guidance: {
+          next: {
+            kind: "instruction",
+            text: "pass-valid-label: pass a 1 to 64 character lowercase secret label of letters, digits, and hyphens starting with a letter or digit.",
+          },
+        },
+        repairAction:
+          "pass-valid-label: pass a 1 to 64 character lowercase secret label of letters, digits, and hyphens starting with a letter or digit, then rerun.",
+        independentObservable: `${checkCommandName}:invalid-label`,
+      }),
+      credentialStation({
         ...stationDefaults,
         commandIdentity: checkCommandName,
         causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
@@ -253,12 +267,12 @@ export function buildCheckCommand(
           "repair-custody: fix the host credential policy file and rerun.",
         independentObservable: `${checkCommandName}:policy-invalid`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: checkCommandName,
         causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
         trigger:
-          "The requested secret label is malformed or not approved by any access rule or SSH access rule.",
+          "The requested secret label is not approved by any access rule or SSH access rule.",
         guidance: {
           next: {
             kind: "instruction",
@@ -278,10 +292,11 @@ export function buildCheckCommand(
         return context.result(
           {
             commandIdentity: checkCommandName,
-            causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
+            causeCode: "USAGE_CREDENTIALS_INVALID_LABEL",
           },
           {
-            message: "The secret label is not valid.",
+            message:
+              "The --label value is not a valid secret label. Repair: pass a 1 to 64 character lowercase label of letters, digits, and hyphens starting with a letter or digit, then rerun.",
             data: null,
             effects: unchangedEffects,
           },

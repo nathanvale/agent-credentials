@@ -56,7 +56,8 @@ describe("credentials exec transaction refusals and pending fixture contracts", 
           result: {
             commandIdentity: "credentials.exec",
             causeCode: "DOMAIN_CREDENTIALS_HELD",
-            repairAction: "none",
+            repairAction:
+              "wait-for-lock: wait for the active run to finish or run credentials pending to inspect it.",
           },
         },
       });
@@ -101,7 +102,7 @@ describe("credentials exec transaction refusals and pending fixture contracts", 
           envelope: {
             result: {
               commandIdentity: "credentials.exec",
-              causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+              causeCode: "DOMAIN_CREDENTIALS_APPROVAL_DENIED",
             },
           },
         });

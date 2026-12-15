@@ -68,6 +68,38 @@ export function checkLaunchTarget(
   }
 }
 
+type ProgramOutcome =
+  | { readonly kind: "exited"; readonly exitCode: number }
+  | {
+      readonly kind: "signaled";
+      readonly signal: NodeJS.Signals | number;
+    }
+  | { readonly kind: "timed-out" }
+  | { readonly kind: "launch-unavailable" };
+
+export function readProgramOutcome(
+  result: ProgramResult,
+  signal: AbortSignal,
+): ProgramOutcome {
+  const details = programDetails(result);
+  if (signal.aborted || details?.timedOut === true) {
+    return { kind: "timed-out" };
+  }
+  if (details === undefined) {
+    return { kind: "launch-unavailable" };
+  }
+  if (!result.terminationConfirmed) {
+    return { kind: "timed-out" };
+  }
+  if (details.signal !== null) {
+    return { kind: "signaled", signal: details.signal };
+  }
+  if (result.exitCode !== null) {
+    return { kind: "exited", exitCode: result.exitCode };
+  }
+  return { kind: "launch-unavailable" };
+}
+
 export function checkProgramResult(
   result: ProgramResult,
   signal: AbortSignal,

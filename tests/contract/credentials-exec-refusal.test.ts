@@ -209,6 +209,13 @@ describe("credentials exec refusal contracts (spec check 2)", () => {
           "--one",
           "--json",
         ],
+      ];
+
+      for (const argv of refusalInvocations) {
+        await assertExecRefusedUnapproved(built, argv);
+      }
+
+      const malformedLabelInvocations: readonly (readonly string[])[] = [
         ["exec", "--label", "UpperCase", "--program", childA, "--json"],
         ["exec", "--label", "bad/slash", "--program", childA, "--json"],
         ["exec", "--label", "bad\x01ctrl", "--program", childA, "--json"],
@@ -216,8 +223,19 @@ describe("credentials exec refusal contracts (spec check 2)", () => {
         ["exec", "--label", opRef, "--program", childA, "--json"],
       ];
 
-      for (const argv of refusalInvocations) {
-        await assertExecRefusedUnapproved(built, argv);
+      for (const argv of malformedLabelInvocations) {
+        const result = await runInProcess(built.contract, built.setup)(argv);
+        expect(result).toMatchObject({
+          kind: "envelope",
+          exitCode: 2,
+          envelope: {
+            result: {
+              commandIdentity: "credentials.exec",
+              causeCode: "USAGE_CREDENTIALS_INVALID_LABEL",
+            },
+          },
+        });
+        expect(JSON.stringify(result)).toContain("pass-valid-label");
       }
 
       expect(readOpRecords(recordFile)).toEqual([]);

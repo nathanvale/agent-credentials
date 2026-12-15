@@ -2,14 +2,13 @@ import type { commonCauses } from "agent-cli-kernel";
 import {
   changing,
   emptyInput,
-  station,
   stationDefaults,
   unchangedEffects,
 } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
 import {
   type CredentialCommand,
-  credentialCauses,
+  credentialStation,
   execCommandName,
   pendingCommandName,
 } from "../shared/credential-causes.ts";
@@ -105,7 +104,7 @@ export function buildExecCommand(
     heldLockCause: "DOMAIN_CREDENTIALS_HELD",
     unresolvedCaseCause: "DOMAIN_CREDENTIALS_UNRESOLVED",
     stations: [
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: execCommandName,
         causeCode: completedCause,
@@ -114,7 +113,38 @@ export function buildExecCommand(
         repairAction: null,
         independentObservable: `${execCommandName}:completed`,
       }),
-      station(credentialCauses, {
+      credentialStation({
+        ...stationDefaults,
+        commandIdentity: execCommandName,
+        causeCode: "USAGE_CREDENTIALS_INVALID_LABEL",
+        trigger: "The --label value is not a valid secret label.",
+        guidance: {
+          next: {
+            kind: "instruction",
+            text: "pass-valid-label: pass a 1 to 64 character lowercase secret label of letters, digits, and hyphens starting with a letter or digit.",
+          },
+        },
+        repairAction:
+          "pass-valid-label: pass a 1 to 64 character lowercase secret label of letters, digits, and hyphens starting with a letter or digit, then rerun.",
+        independentObservable: `${execCommandName}:invalid-label`,
+      }),
+      credentialStation({
+        ...stationDefaults,
+        commandIdentity: execCommandName,
+        causeCode: "DOMAIN_CREDENTIALS_APPROVAL_DENIED",
+        trigger:
+          "Approval for this credential execution was denied, lost, or unavailable.",
+        guidance: {
+          next: {
+            kind: "instruction",
+            text: "obtain-approval: obtain a valid approval grant or restore the approval add-on before rerunning.",
+          },
+        },
+        repairAction:
+          "obtain-approval: obtain a valid approval grant or verify the approval add-on state, then rerun.",
+        independentObservable: `${execCommandName}:approval-denied`,
+      }),
+      credentialStation({
         ...stationDefaults,
         commandIdentity: execCommandName,
         causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
@@ -129,7 +159,7 @@ export function buildExecCommand(
           "obtain-approval: ask the host owner to add an access rule for this label, program, and arguments.",
         independentObservable: `${execCommandName}:unapproved`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: execCommandName,
         causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
@@ -144,7 +174,7 @@ export function buildExecCommand(
           "repair-custody: fix the host credential policy file and rerun.",
         independentObservable: `${execCommandName}:policy-invalid`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: execCommandName,
         causeCode: "DOMAIN_CREDENTIALS_MISSING",
@@ -160,7 +190,7 @@ export function buildExecCommand(
           "provision-secret: create the missing secret in its secret scope and rerun.",
         independentObservable: `${execCommandName}:missing`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: execCommandName,
         causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
@@ -176,18 +206,20 @@ export function buildExecCommand(
           "repair-custody: verify the credential adapter, its token source, and the state folder, then rerun.",
         independentObservable: `${execCommandName}:unavailable`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: execCommandName,
         causeCode: "DOMAIN_CREDENTIALS_CHILD_FAILED",
-        trigger: "The approved program exited with a non-zero exit code.",
+        trigger:
+          "The approved program exited with a non-zero exit code or was terminated by a signal.",
         guidance: pendingHandoff(
-          "The approved program exited with a non-zero exit code.",
+          "The approved program exited with a non-zero exit code or was terminated by a signal.",
         ),
-        repairAction: "none",
+        repairAction:
+          "inspect-child: run credentials pending to inspect the failed run, fix the approved program or its inputs, then rerun.",
         independentObservable: `${execCommandName}:child-failed`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: execCommandName,
         causeCode: "DOMAIN_CREDENTIALS_TIMED_OUT",
@@ -196,10 +228,11 @@ export function buildExecCommand(
         guidance: pendingHandoff(
           "The approved program timed out or did not confirm termination.",
         ),
-        repairAction: "none",
+        repairAction:
+          "repair-custody: run credentials pending to inspect the timed-out run and confirm its outcome before retrying.",
         independentObservable: `${execCommandName}:timed-out`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: execCommandName,
         causeCode: "DOMAIN_CREDENTIALS_HELD",
@@ -208,10 +241,11 @@ export function buildExecCommand(
         guidance: pendingHandoff(
           "Another run currently holds the lock for this access rule.",
         ),
-        repairAction: "none",
+        repairAction:
+          "wait-for-lock: wait for the active run to finish or run credentials pending to inspect it.",
         independentObservable: `${execCommandName}:held`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: execCommandName,
         causeCode: "DOMAIN_CREDENTIALS_UNRESOLVED",
@@ -265,7 +299,7 @@ export function buildExecCommand(
               transaction: execution.proof,
             },
           );
-        case "child-failed":
+        case "child-exited":
           return context.result(
             {
               commandIdentity: execCommandName,
@@ -273,6 +307,18 @@ export function buildExecCommand(
             },
             {
               message: `The approved program exited with code ${String(execution.exitCode)}.`,
+              data: null,
+              transaction: execution.proof,
+            },
+          );
+        case "child-signaled":
+          return context.result(
+            {
+              commandIdentity: execCommandName,
+              causeCode: "DOMAIN_CREDENTIALS_CHILD_FAILED",
+            },
+            {
+              message: `The approved program was terminated by signal ${String(execution.signal)}. Repair: inspect the failed run and fix the approved program or its inputs, then rerun.`,
               data: null,
               transaction: execution.proof,
             },
