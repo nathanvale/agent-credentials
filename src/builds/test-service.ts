@@ -15,6 +15,10 @@ type ServiceBuildSettings = {
   readonly serviceFolders?: ServiceFolders;
   readonly chainTop?: string;
   readonly ownerUidForPath?: (path: string, statUid: number) => number;
+  readonly readServiceUser?: () => Promise<{
+    readonly kind: "found";
+    readonly uid: number;
+  }>;
   readonly epochSeconds?: () => number;
 };
 
@@ -22,7 +26,7 @@ const wholeNumber = /^\d+$/;
 
 function readRootOwnedFolder(): Pick<
   ServiceBuildSettings,
-  "chainTop" | "ownerUidForPath"
+  "chainTop" | "ownerUidForPath" | "readServiceUser"
 > {
   if (typeof BUILD_ROOT_OWNED_FOLDER !== "string") return {};
   const folder = BUILD_ROOT_OWNED_FOLDER;
@@ -30,6 +34,7 @@ function readRootOwnedFolder(): Pick<
     chainTop: folder,
     ownerUidForPath: (path, statUid) =>
       path === folder || path.startsWith(`${folder}/`) ? 0 : statUid,
+    readServiceUser: () => Promise.resolve({ kind: "found", uid: 0 }),
   };
 }
 
@@ -50,15 +55,21 @@ function readServiceFolders(): Pick<ServiceBuildSettings, "serviceFolders"> {
   };
 }
 
-function readWholeNumber(raw: unknown): number | undefined {
-  if (typeof raw !== "string" || !wholeNumber.test(raw)) return undefined;
+function readWholeNumber(raw: string): number | undefined {
+  if (!wholeNumber.test(raw)) return undefined;
   const parsed = Number(raw);
   return Number.isSafeInteger(parsed) ? parsed : undefined;
 }
 
 export function readServiceBuildSettings(): ServiceBuildSettings {
-  const epochSeconds = readWholeNumber(BUILD_EPOCH_SECONDS);
-  const uid = readWholeNumber(BUILD_HOST_UID);
+  const epochSeconds =
+    typeof BUILD_EPOCH_SECONDS === "string"
+      ? readWholeNumber(BUILD_EPOCH_SECONDS)
+      : undefined;
+  const uid =
+    typeof BUILD_HOST_UID === "string"
+      ? readWholeNumber(BUILD_HOST_UID)
+      : undefined;
   return {
     ...readRootOwnedFolder(),
     ...readServiceFolders(),
