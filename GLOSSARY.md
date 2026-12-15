@@ -203,7 +203,7 @@ The **Native launcher** in its service mode: started by launchd or systemd as ro
 _Avoid_: service wrapper, final stage, handover hook
 
 **Launch plan**:
-The framed record `credentials service launch` returns to the **Service front** over the **Keychain pipe**: an outcome, the **Service user**, log file, executable, arguments, delivery names and secret values, closed by a count; the **Service front** answers it with a **Launch acknowledgement**.
+The framed record `credentials service launch` returns to the **Service front** over the **Keychain pipe**: an outcome, the **Service user**, log file, pid file, **Working folder**, executable, arguments, delivery names and secret values, closed by a count; the **Service front** answers it with a **Launch acknowledgement**.
 _Avoid_: launch spec, start plan, handoff payload
 
 **Launch acknowledgement**:

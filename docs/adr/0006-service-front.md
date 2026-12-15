@@ -24,7 +24,7 @@ launchd or systemd starts the **Native launcher** in its service mode, the **Ser
 2. **`credentials` decides, the front acts.** `credentials service launch` refuses unless its effective user is root (`DOMAIN_CREDENTIALS_SERVICE_NOT_ROOT`), reads the rule from the root-owned **Credential policy**, reads the secret, and returns one **Launch plan** over the **Keychain pipe**: an outcome, the **Service user**, log file, pid file, **Working folder**, executable, arguments, delivery names and secret values, closed by a count. The service file never names the user, so an edited service file cannot change it.
 3. **One recorded effect, acknowledged before it is journalled.** The handoff is the single recorded effect `service.handoff`. The **Service front** opens the log with append and no-follow, writes the pid file, switches user (`initgroups`, `setgid`, `setuid`, then verifies `getuid` and `geteuid`), enters the **Working folder** and checks the executable. Only then does it answer `ready`. Any earlier failure answers `failed` with its cause and exits non-zero, and `credentials` records no started **Service launch**.
 4. **The front becomes the server.** After `ready`, the front waits for the **Release build** to exit 0, then replaces itself with the server using `posix_spawn` with `POSIX_SPAWN_SETEXEC` and `POSIX_SPAWN_CLOEXEC_DEFAULT`. The server keeps the supervisor's process id, inherits no file descriptor 3, gets a fixed `PATH` plus its delivery variables, default signal dispositions and an empty signal mask, and writes to the opened log.
-5. **Secrets never touch argv or the front's own environment.** Secret values travel only inside **Launch plan** frames and are set only on the final exec. The front wipes its frame buffer with `memset_s` after each frame and wipes the plan on every failure path.
+5. **Secrets never touch argv or the front's own environment.** Secret values travel only inside **Launch plan** frames and are set only on the final exec. The front wipes its frame buffer with `memset_s` after each frame and wipes the plan on every path that does not become the server, a plan cut short included.
 
 ## Alternatives Rejected
 
@@ -37,7 +37,7 @@ launchd or systemd starts the **Native launcher** in its service mode, the **Ser
 - A non-root caller of `credentials service launch` is refused before any secret is read or anything is spawned.
 - The **Service front** answers `ready` only after the user switch is verified and the executable check passes, so a started **Service launch** is never journalled for a server that could not start.
 - No secret value appears in any process's argv, in the front's environment, in diagnostics, in command output or in the journal. A scan with compile-time pause points and a planted positive control proves it (`tests/contract/service-front-secret-scan.test.ts`).
-- Test-only compile-time defines (pause points, the self user switch) are refused at run time when the front runs as root, and a release-shaped build carries none of them.
+- A release-shaped build carries no test-only compile-time define: a test compares its bytes with a test build's. The self user switch define is also refused at run time when the front runs as root. A **Pause point** works as root, so the hosted root test can scan a real launch; only a test build has one.
 
 ## Consequences
 

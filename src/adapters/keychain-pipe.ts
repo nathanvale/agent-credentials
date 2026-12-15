@@ -86,7 +86,7 @@ type PipeStep =
   | { readonly ok: false; readonly reason: string };
 
 type KeychainPipeExchange = {
-  readonly frame: Uint8Array | undefined;
+  readonly frame: Uint8Array;
   readonly timeoutMilliseconds: number;
   readonly maxBodyBytes: number;
   readonly bodyTag: number;
@@ -221,14 +221,21 @@ function encodeRequestFrame(
 function requestOf(
   op: number,
   input: KeychainPipeRequest,
-): Omit<KeychainPipeExchange, "maxBodyBytes"> {
+): Omit<KeychainPipeExchange, "maxBodyBytes"> | undefined {
+  const frame = encodeRequestFrame(op, input.service, input.account);
+  if (frame === undefined) return undefined;
   return {
-    frame: encodeRequestFrame(op, input.service, input.account),
+    frame,
     timeoutMilliseconds: input.timeoutMilliseconds,
     bodyTag: keychainPipeTagReady,
     emptyTags: [keychainPipeTagMissing, keychainPipeTagUnavailable],
   };
 }
+
+const invalidRequest = {
+  kind: "unavailable",
+  reason: "keychain-pipe-invalid-request",
+} as const;
 
 function matchesGreeting(bytes: Uint8Array): boolean {
   if (bytes.length !== keychainPipeGreetingLength) return false;
@@ -358,9 +365,6 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
     input: KeychainPipeExchange,
   ): Promise<KeychainPipeResponse> => {
     const frame = input.frame;
-    if (frame === undefined) {
-      return { kind: "unavailable", reason: "keychain-pipe-invalid-request" };
-    }
     const deadlineMs = now() + input.timeoutMilliseconds;
     const adopted = await ensureAdopted(input.timeoutMilliseconds);
     if (!adopted.ok) {
@@ -437,8 +441,10 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
           input.maxBytes,
           keychainPipeOutputLimit,
         );
+        const request = requestOf(keychainPipeOpRead, input);
+        if (request === undefined) return invalidRequest;
         const response = await exchangeFrame({
-          ...requestOf(keychainPipeOpRead, input),
+          ...request,
           maxBodyBytes: effectiveMaxBytes,
         });
         if (response.kind === "unavailable") return response;
@@ -460,10 +466,9 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
 
     probeSecret: (input: KeychainPipeRequest): Promise<KeychainPipeReadiness> =>
       serialize(async (): Promise<KeychainPipeReadiness> => {
-        const response = await exchangeFrame({
-          ...requestOf(keychainPipeOpReadiness, input),
-          maxBodyBytes: 0,
-        });
+        const request = requestOf(keychainPipeOpReadiness, input);
+        if (request === undefined) return invalidRequest;
+        const response = await exchangeFrame({ ...request, maxBodyBytes: 0 });
         if (response.kind === "unavailable") return response;
         if (response.tag === keychainPipeTagMissing) return { kind: "missing" };
         if (response.tag === keychainPipeTagUnavailable) {

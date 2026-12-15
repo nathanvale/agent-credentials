@@ -2,11 +2,11 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import {
   nativeLauncherSources,
@@ -27,10 +27,13 @@ export const frontLabel = {
   noWorkingFolder: "actest-no-working-folder",
   linkedLog: "actest-linked-log",
   blockedPid: "actest-blocked-pid",
+  linkedPid: "actest-linked-pid",
+  twiceLinkedLog: "actest-twice-linked-log",
+  pipeLog: "actest-pipe-log",
+  missingSecret: "actest-missing-secret",
 } as const;
 
 export const frontDeliveryVariable = "ACTEST_SERVER_KEY";
-export const frontSecretValue = "actest-canary-secret-4be19d7c02a6";
 export const frontServerArguments = ["--mode", "two words"] as const;
 export const pausePointNames = [
   "plan-read",
@@ -42,6 +45,7 @@ const eventTimeoutMilliseconds = 30_000;
 
 export type ServiceFrontWorkspace = {
   readonly root: string;
+  readonly secretValue: string;
   readonly uid: number;
   readonly gid: number;
   readonly stateRoot: string;
@@ -55,27 +59,6 @@ export type ServiceFrontWorkspace = {
   readonly pausingFrontBin: string;
   readonly agentFrontBin: string;
   readonly reportPath: (label: string) => string;
-};
-
-type ServerReport = {
-  readonly pid: number;
-  readonly uid: number;
-  readonly euid: number;
-  readonly gid: number;
-  readonly egid: number;
-  readonly groups: readonly number[];
-  readonly workingFolder: string;
-  readonly argv: readonly string[];
-  readonly environmentNames: readonly string[];
-  readonly path: string;
-  readonly secretPresent: boolean;
-  readonly secretLength: number;
-  readonly secretHash: string;
-  readonly openDescriptors: readonly number[];
-  readonly standardOutputAppends: boolean;
-  readonly blockedSignals: readonly number[];
-  readonly ignoredSignals: readonly number[];
-  readonly parentPid: number;
 };
 
 export function mustRun(command: readonly string[], cwd: string): void {
@@ -133,6 +116,7 @@ export function compileReleaseShapedBin(options: {
   readonly root: string;
   readonly outfile: string;
   readonly policyPath: string;
+  readonly secretValue: string;
   readonly workspace: Pick<
     ServiceFrontWorkspace,
     "stateRoot" | "diagnosticsHome" | "logFolder" | "runFolder"
@@ -146,7 +130,7 @@ export function compileReleaseShapedBin(options: {
     stateRoot: options.workspace.stateRoot,
     opPath: join("/", "bin", "false"),
     opSha256: "0".repeat(64),
-    keychainSecretValue: frontSecretValue,
+    keychainSecretValue: options.secretValue,
     extraDefines: {
       BUILD_DIAGNOSTICS_HOME: options.workspace.diagnosticsHome,
       BUILD_SERVICE_LOG_FOLDER: options.workspace.logFolder,
@@ -208,6 +192,7 @@ export function servicePolicyOf(
   return {
     scopes: {
       "actest-scope": { adapter: "keychain", service: "actest.service" },
+      "actest-memory": { adapter: "in-memory-test" },
     },
     rules: [],
     serviceRules,
@@ -219,8 +204,12 @@ export function setupServiceFrontWorkspace(
 ): ServiceFrontWorkspace {
   const root = realpathSync(testFolder("ac8-service-front-"));
   chmodSync(root, 0o700);
-  const uid = process.getuid?.() ?? 0;
-  const gid = process.getgid?.() ?? 0;
+  const uid = process.getuid?.();
+  const gid = process.getgid?.();
+  if (uid === undefined || gid === undefined) {
+    throw new Error("The Service front tests need a POSIX user and group.");
+  }
+  const secretValue = generateCanary();
   const folders = {
     stateRoot: join(root, "state"),
     diagnosticsHome: join(root, "diagnostics-home"),
@@ -266,6 +255,13 @@ export function setupServiceFrontWorkspace(
       }),
       serviceRuleOf(placement, frontLabel.linkedLog),
       serviceRuleOf(placement, frontLabel.blockedPid),
+      serviceRuleOf(placement, frontLabel.linkedPid),
+      serviceRuleOf(placement, frontLabel.twiceLinkedLog),
+      serviceRuleOf(placement, frontLabel.pipeLog),
+      serviceRuleOf(placement, frontLabel.missingSecret, {
+        scope: "actest-memory",
+        reference: "memory://actest-memory/absent-key",
+      }),
     ]),
   );
 
@@ -275,6 +271,7 @@ export function setupServiceFrontWorkspace(
     root,
     outfile: rootBin,
     policyPath,
+    secretValue,
     workspace: folders,
     hostUid: 0,
   });
@@ -282,6 +279,7 @@ export function setupServiceFrontWorkspace(
     root,
     outfile: agentBin,
     policyPath,
+    secretValue,
     workspace: folders,
   });
 
@@ -319,6 +317,7 @@ export function setupServiceFrontWorkspace(
 
   return {
     root,
+    secretValue,
     uid,
     gid,
     ...folders,
@@ -380,16 +379,21 @@ export function startServiceFront(
 
 export async function stopServiceFront(run: FrontRun): Promise<number> {
   for (const signal of ["SIGTERM", "SIGKILL"] as const) {
-    if (run.hasExited()) break;
-    try {
-      process.kill(-run.pid, signal);
-    } catch {
-      break;
+    if (run.hasExited()) return await run.exited;
+    for (const target of [-run.pid, run.pid]) {
+      try {
+        process.kill(target, signal);
+        break;
+      } catch {
+        continue;
+      }
     }
     const waited = await waitForSettlementOrDeadline(run.exited, 5_000);
-    if (waited.kind === "settled") break;
+    if (waited.kind === "settled") return waited.value;
   }
-  return await run.exited;
+  throw new Error(
+    `Service front ${String(run.pid)} outlived SIGTERM and SIGKILL. Repair: stop process group ${String(run.pid)} by hand, then rerun the test.`,
+  );
 }
 
 export async function waitForPath(
@@ -403,7 +407,7 @@ export async function waitForPath(
   );
   const first = await Promise.race([appeared, run.exited]);
   if (first === "appeared" || existsSync(path)) return;
-  const rerun = "Rerun: bun run test tests/contract/service-front.test.ts";
+  const rerun = "Rerun this test file with bun run test <file>.";
   if (first === "timed-out") {
     throw new Error(
       `${what} did not appear within ${String(eventTimeoutMilliseconds)} ms at ${path}. ${rerun}`,
@@ -414,69 +418,8 @@ export async function waitForPath(
   );
 }
 
-function readReport(value: unknown, path: string): ServerReport {
-  const fields = new Map<string, unknown>(
-    typeof value === "object" && value !== null ? Object.entries(value) : [],
-  );
-  const lacking = (key: string): Error =>
-    new Error(`The server's report at ${path} lacks a usable ${key}.`);
-  const numberOf = (key: string): number => {
-    const field = fields.get(key);
-    if (typeof field !== "number") throw lacking(key);
-    return field;
-  };
-  const textOf = (key: string): string => {
-    const field = fields.get(key);
-    if (typeof field !== "string") throw lacking(key);
-    return field;
-  };
-  const listOf = (key: string): readonly unknown[] => {
-    const field: unknown = fields.get(key);
-    if (!Array.isArray(field)) throw lacking(key);
-    return field;
-  };
-  return {
-    pid: numberOf("pid"),
-    uid: numberOf("uid"),
-    euid: numberOf("euid"),
-    gid: numberOf("gid"),
-    egid: numberOf("egid"),
-    groups: listOf("groups").map(Number),
-    workingFolder: textOf("workingFolder"),
-    argv: listOf("argv").map(String),
-    environmentNames: listOf("environmentNames").map(String),
-    path: textOf("path"),
-    secretPresent: fields.get("secretPresent") === true,
-    secretLength: numberOf("secretLength"),
-    secretHash: textOf("secretHash"),
-    openDescriptors: listOf("openDescriptors").map(Number),
-    standardOutputAppends: fields.get("standardOutputAppends") === true,
-    blockedSignals: listOf("blockedSignals").map(Number),
-    ignoredSignals: listOf("ignoredSignals").map(Number),
-    parentPid: numberOf("parentPid"),
-  };
-}
-
-export function readServerReportAt(path: string): ServerReport {
-  return readReport(JSON.parse(readFileSync(path, "utf8")), path);
-}
-
-export async function readServerReport(
-  workspace: ServiceFrontWorkspace,
-  label: string,
-  run: FrontRun,
-): Promise<ServerReport> {
-  const path = workspace.reportPath(label);
-  await waitForPath(path, run, "the server's report");
-  return readServerReportAt(path);
-}
-
-export function fnv1a64(text: string): string {
-  let hash = 14695981039346656037n;
-  for (const byte of Buffer.from(text, "utf8")) {
-    hash = ((hash ^ BigInt(byte)) * 1099511628211n) & 0xffffffffffffffffn;
-  }
-  return hash.toString(16).padStart(16, "0");
+export function generateCanary(): string {
+  return `actest-canary-${randomBytes(12).toString("hex")}`;
 }
 
 export function removeServiceFrontWorkspace(

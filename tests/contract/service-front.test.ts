@@ -1,7 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
+  closeSync,
+  constants,
   existsSync,
+  linkSync,
   mkdirSync,
+  openSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -11,18 +15,17 @@ import { join } from "node:path";
 import { runBuildRelease } from "../../scripts/build-release.ts";
 import { checkSecretZeroization } from "../../scripts/native-source-scan.ts";
 import {
-  fnv1a64,
   frontDeliveryVariable,
   frontLabel,
-  frontSecretValue,
   frontServerArguments,
-  readServerReport,
+  mustRun,
   removeServiceFrontWorkspace,
   type ServiceFrontWorkspace,
   setupServiceFrontWorkspace,
   startServiceFront,
   stopServiceFront,
 } from "../support/service-front-fixtures.ts";
+import { fnv1a64, readServerReport } from "../support/service-front-report.ts";
 import {
   readJournalEntries,
   startedServiceLaunches,
@@ -33,16 +36,26 @@ const repoRoot = join(import.meta.dir, "../..");
 const runsAsRoot = process.getuid?.() === 0;
 const fixedServicePath = [join("/", "usr", "bin"), join("/", "bin")].join(":");
 
-function resultOf(standardOutput: string): Readonly<Record<string, unknown>> {
+function envelopeOf(standardOutput: string): {
+  readonly message: string;
+  readonly result: Readonly<Record<string, unknown>>;
+} {
   const parsed: unknown = JSON.parse(standardOutput);
-  const result: unknown =
-    typeof parsed === "object" && parsed !== null
-      ? Object.entries(parsed).find(([key]) => key === "result")?.[1]
-      : undefined;
+  const fields = new Map<string, unknown>(
+    typeof parsed === "object" && parsed !== null ? Object.entries(parsed) : [],
+  );
+  const result = fields.get("result");
   if (typeof result !== "object" || result === null) {
     throw new Error(`No result in the command's output: ${standardOutput}`);
   }
-  return Object.fromEntries(Object.entries(result));
+  return {
+    message: String(fields.get("message")),
+    result: Object.fromEntries(Object.entries(result)),
+  };
+}
+
+function resultOf(standardOutput: string): Readonly<Record<string, unknown>> {
+  return envelopeOf(standardOutput).result;
 }
 
 describe.if(process.platform === "darwin" && !runsAsRoot)(
@@ -90,21 +103,24 @@ describe.if(process.platform === "darwin" && !runsAsRoot)(
           environmentNames: ["PATH", frontDeliveryVariable],
           path: fixedServicePath,
           secretPresent: true,
-          secretLength: Buffer.byteLength(frontSecretValue),
-          secretHash: fnv1a64(frontSecretValue),
+          secretLength: Buffer.byteLength(ws.secretValue),
+          secretHash: fnv1a64(ws.secretValue),
           openDescriptors: [0, 1, 2],
           standardOutputAppends: true,
           blockedSignals: [],
           ignoredSignals: [],
-          parentPid: report.parentPid,
+          parentPid: process.pid,
         });
+        expect([...report.groups].sort()).toEqual(
+          [...new Set(process.getgroups?.() ?? [])].sort(),
+        );
         expect(readFileSync(pidFile, "utf8")).toBe(`${String(run.pid)}\n`);
         const output = await run.standardOutput;
         expect(resultOf(output)).toMatchObject({
           causeCode: "SUCCESS_COMPLETED",
           data: { label, serviceUser: `_ac-${label}` },
         });
-        expect(output).not.toContain(frontSecretValue);
+        expect(output).not.toContain(ws.secretValue);
         expect(await run.standardError).toBe("");
         expect(startedServiceLaunches(ws.stateRoot)).toHaveLength(
           startedBefore + 1,
@@ -130,53 +146,133 @@ describe.if(process.platform === "darwin" && !runsAsRoot)(
       );
     }, 60_000);
 
-    test.each([
-      [frontLabel.noExecutable, "executable-missing"],
-      [frontLabel.noWorkingFolder, "working-folder-unavailable"],
-      [frontLabel.linkedLog, "log-unavailable"],
-      [frontLabel.blockedPid, "pid-file-unavailable"],
-    ] as const)(
-      "a front that cannot start %s answers failed (%s), exits non-zero, and no started launch is journalled",
-      async (label, cause) => {
+    const refusedStarts: readonly (readonly [
+      string,
+      string,
+      (ws: ServiceFrontWorkspace, label: string) => () => void,
+    ])[] = [
+      [frontLabel.noExecutable, "executable-missing", () => () => undefined],
+      [
+        frontLabel.noWorkingFolder,
+        "working-folder-unavailable",
+        () => () => undefined,
+      ],
+      [
+        frontLabel.linkedLog,
+        "log-unavailable",
+        (ws, label) => {
+          const target = join(ws.root, "linked-log-target");
+          writeFileSync(target, "");
+          symlinkSync(target, join(ws.logFolder, `${label}.log`));
+          return () => {
+            expect(readFileSync(target, "utf8")).toBe("");
+          };
+        },
+      ],
+      [
+        frontLabel.twiceLinkedLog,
+        "log-unavailable",
+        (ws, label) => {
+          const log = join(ws.logFolder, `${label}.log`);
+          writeFileSync(log, "");
+          linkSync(log, join(ws.root, "second-name-for-the-log"));
+          return () => {
+            expect(readFileSync(log, "utf8")).toBe("");
+          };
+        },
+      ],
+      [
+        frontLabel.pipeLog,
+        "log-unavailable",
+        (ws, label) => {
+          const log = join(ws.logFolder, `${label}.log`);
+          mustRun([join("/", "usr", "bin", "mkfifo"), log], ws.root);
+          const reader = openSync(log, constants.O_RDWR);
+          return () => {
+            closeSync(reader);
+          };
+        },
+      ],
+      [
+        frontLabel.blockedPid,
+        "pid-file-unavailable",
+        (ws, label) => {
+          mkdirSync(join(ws.runFolder, `${label}.pid`), { recursive: true });
+          return () => undefined;
+        },
+      ],
+      [
+        frontLabel.linkedPid,
+        "pid-file-unavailable",
+        (ws, label) => {
+          const target = join(ws.root, "linked-pid-target");
+          writeFileSync(target, "untouched");
+          symlinkSync(target, join(ws.runFolder, `${label}.pid`));
+          return () => {
+            expect(readFileSync(target, "utf8")).toBe("untouched");
+          };
+        },
+      ],
+    ];
+
+    test.each(refusedStarts)(
+      "a front that cannot start %s answers failed (%s) over the pipe, exits non-zero, and no started launch is journalled",
+      async (label, cause, plant) => {
         const ws = requireWorkspace();
-        const logFile = join(ws.logFolder, `${label}.log`);
         const pidFile = join(ws.runFolder, `${label}.pid`);
-        const linkTarget = join(ws.root, "link-target.log");
-        if (label === frontLabel.linkedLog) {
-          writeFileSync(linkTarget, "");
-          symlinkSync(linkTarget, logFile);
-        }
-        if (label === frontLabel.blockedPid) {
-          mkdirSync(pidFile, { recursive: true });
-        }
+        const check = plant(ws, label);
         const startedBefore = startedServiceLaunches(ws.stateRoot).length;
 
         const run = startServiceFront(ws, ws.frontBin, label);
-        const exitCode = await run.exited;
-        expect(exitCode).toBe(3);
-        const result = resultOf(await run.standardOutput);
-        expect(result).toMatchObject({
-          causeCode: "DOMAIN_CREDENTIALS_SERVICE_HANDOFF_FAILED",
-          outcome: "failed",
-          transactionState: "unknown",
-        });
-        const standardError = await run.standardError;
-        expect(standardError).toContain(`(${cause})`);
-        expect(standardError).toContain("Repair:");
-        expect(standardError).not.toContain(frontSecretValue);
-        expect(existsSync(ws.reportPath(label))).toBe(false);
-        expect(startedServiceLaunches(ws.stateRoot)).toHaveLength(
-          startedBefore,
-        );
-        if (label === frontLabel.linkedLog) {
-          expect(readFileSync(linkTarget, "utf8")).toBe("");
-        }
-        if (label !== frontLabel.blockedPid && existsSync(pidFile)) {
-          expect(readFileSync(pidFile, "utf8")).toBe("");
+        try {
+          expect(await run.exited).toBe(3);
+          const envelope = envelopeOf(await run.standardOutput);
+          expect(envelope.result).toMatchObject({
+            causeCode: "DOMAIN_CREDENTIALS_SERVICE_HANDOFF_FAILED",
+            outcome: "failed",
+            transactionState: "unknown",
+          });
+          expect(envelope.message).toContain(
+            `could not start the program (${cause})`,
+          );
+          const standardError = await run.standardError;
+          expect(standardError).toContain(`(${cause})`);
+          expect(standardError).toContain("Repair:");
+          expect(standardError).not.toContain(ws.secretValue);
+          expect(existsSync(ws.reportPath(label))).toBe(false);
+          expect(startedServiceLaunches(ws.stateRoot)).toHaveLength(
+            startedBefore,
+          );
+          if (cause !== "pid-file-unavailable" && existsSync(pidFile)) {
+            expect(readFileSync(pidFile, "utf8")).toBe("");
+          }
+          check();
+        } finally {
+          await stopServiceFront(run);
         }
       },
       60_000,
     );
+
+    test("a missing secret reaches the front as a refused outcome: it answers failed (secret-missing), starts nothing and the command reports the secret missing", async () => {
+      const ws = requireWorkspace();
+      const label = frontLabel.missingSecret;
+      const run = startServiceFront(ws, ws.frontBin, label);
+      try {
+        expect(await run.exited).toBe(3);
+        expect(resultOf(await run.standardOutput)).toMatchObject({
+          causeCode: "DOMAIN_CREDENTIALS_MISSING",
+          outcome: "refused",
+          transactionState: "unchanged",
+        });
+        expect(await run.standardError).toContain("(secret-missing)");
+        expect(existsSync(ws.reportPath(label))).toBe(false);
+        expect(existsSync(join(ws.logFolder, `${label}.log`))).toBe(false);
+        expect(existsSync(join(ws.runFolder, `${label}.pid`))).toBe(false);
+      } finally {
+        await stopServiceFront(run);
+      }
+    }, 60_000);
 
     test("a non-root caller of the real binaries is refused with DOMAIN_CREDENTIALS_SERVICE_NOT_ROOT and nothing is started, logged or journalled", async () => {
       const ws = requireWorkspace();
@@ -189,7 +285,11 @@ describe.if(process.platform === "darwin" && !runsAsRoot)(
       const journalBefore = readJournalEntries(ws.stateRoot).length;
 
       const run = startServiceFront(ws, ws.agentFrontBin, label);
-      expect(await run.exited).toBe(3);
+      try {
+        expect(await run.exited).toBe(3);
+      } finally {
+        await stopServiceFront(run);
+      }
       expect(resultOf(await run.standardOutput)).toMatchObject({
         causeCode: "DOMAIN_CREDENTIALS_SERVICE_NOT_ROOT",
         outcome: "refused",
@@ -198,6 +298,7 @@ describe.if(process.platform === "darwin" && !runsAsRoot)(
       expect(String(resultOf(await run.standardOutput).repairAction)).toContain(
         "run-as-root",
       );
+      expect(await run.standardError).toBe("");
       expect(existsSync(ws.reportPath(label))).toBe(false);
       expect(existsSync(logFile) ? readFileSync(logFile, "utf8") : "").toBe(
         logBefore,

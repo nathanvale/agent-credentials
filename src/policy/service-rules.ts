@@ -3,7 +3,10 @@ import type {
   SecretScopeSettings,
 } from "../shared/credential-adapter.ts";
 import type { ServiceRule } from "../shared/credential-policy.ts";
-import { readServiceUser } from "../shared/launch-plan.ts";
+import {
+  checkLaunchPlanLimits,
+  readServiceUser,
+} from "../shared/launch-plan.ts";
 import {
   checkRecordKeys,
   readAbsolutePath,
@@ -73,7 +76,8 @@ function readSingleServiceRule(
     executable === undefined ||
     args === undefined ||
     workingFolder === undefined ||
-    variable === undefined
+    variable === undefined ||
+    checkLaunchPlanLimits({ executable, workingFolder, args }) !== undefined
   ) {
     return undefined;
   }

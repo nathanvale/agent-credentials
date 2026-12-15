@@ -125,6 +125,7 @@ export async function runServiceLaunchCommand(options: {
   readonly serviceFront?: ServiceFrontSeam;
   readonly secrets?: ReadonlyMap<string, string>;
   readonly argv?: readonly string[];
+  readonly defaultFoldersOn?: NodeJS.Platform;
 }): Promise<ServiceLaunchRun> {
   const { workspace } = options;
   let secretReads = 0;
@@ -149,10 +150,14 @@ export async function runServiceLaunchCommand(options: {
     ...(options.serviceFront === undefined
       ? {}
       : { serviceFront: options.serviceFront }),
-    serviceFolders: {
-      log: requireAbsolutePath(workspace.logFolder, "log"),
-      run: requireAbsolutePath(workspace.runFolder, "run"),
-    },
+    ...(options.defaultFoldersOn === undefined
+      ? {
+          serviceFolders: {
+            log: requireAbsolutePath(workspace.logFolder, "log"),
+            run: requireAbsolutePath(workspace.runFolder, "run"),
+          },
+        }
+      : { platform: options.defaultFoldersOn }),
   });
   const ran = await runInProcess(
     built.contract,

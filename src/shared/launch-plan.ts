@@ -42,10 +42,6 @@ export type LaunchRefusalCause =
   | "secret-unavailable"
   | "plan-over-limit";
 
-type LaunchOutcome =
-  | { readonly kind: "start"; readonly plan: LaunchPlan }
-  | { readonly kind: "refused"; readonly cause: LaunchRefusalCause };
-
 export type LaunchAcknowledgement =
   | { readonly kind: "ready" }
   | { readonly kind: "failed"; readonly cause: string }
@@ -115,16 +111,12 @@ function utf8(text: string): Uint8Array {
 
 type FieldBody = readonly [number, Uint8Array];
 
+type PathField = readonly [number, AbsolutePath];
+
 function pathRefusal(
-  plan: LaunchPlan,
+  paths: readonly PathField[],
   bodies: FieldBody[],
 ): LaunchPlanRefusal | undefined {
-  const paths = [
-    [field.log, plan.logFile],
-    [field.pid, plan.pidFile],
-    [field.workingFolder, plan.workingFolder],
-    [field.executable, plan.executable],
-  ] as const;
   for (const [pathField, path] of paths) {
     const body = utf8(path.value);
     if (body.includes(0)) return "text-holds-nul";
@@ -180,10 +172,34 @@ function startBodies(plan: LaunchPlan): FieldBodies {
     [field.serviceUser, utf8(plan.serviceUser.value)],
   ];
   const reason =
-    pathRefusal(plan, bodies) ??
+    pathRefusal(
+      [
+        [field.log, plan.logFile],
+        [field.pid, plan.pidFile],
+        [field.workingFolder, plan.workingFolder],
+        [field.executable, plan.executable],
+      ],
+      bodies,
+    ) ??
     argumentRefusal(plan.args, bodies) ??
     deliveryRefusal(plan.deliveries, bodies);
   return reason === undefined ? { ok: true, bodies } : { ok: false, reason };
+}
+
+export function checkLaunchPlanLimits(rule: {
+  readonly executable: AbsolutePath;
+  readonly workingFolder: AbsolutePath;
+  readonly args: readonly string[];
+}): LaunchPlanRefusal | undefined {
+  return (
+    pathRefusal(
+      [
+        [field.workingFolder, rule.workingFolder],
+        [field.executable, rule.executable],
+      ],
+      [],
+    ) ?? argumentRefusal(rule.args, [])
+  );
 }
 
 function writeFrames(bodies: readonly FieldBody[]): LaunchPlanFrames {
@@ -207,28 +223,19 @@ function writeFrames(bodies: readonly FieldBody[]): LaunchPlanFrames {
   return { [launchPlanFramesBrand]: "LaunchPlanFrames", bytes: frames };
 }
 
-export function buildLaunchPlanFrames(
-  outcome: LaunchOutcome,
-): LaunchPlanEncoding {
-  switch (outcome.kind) {
-    case "refused":
-      return {
-        ok: true,
-        frames: writeFrames([
-          [
-            field.outcome,
-            Buffer.concat([Uint8Array.of(outcomeRefused), utf8(outcome.cause)]),
-          ],
-        ]),
-      };
-    case "start": {
-      const fields = startBodies(outcome.plan);
-      if (!fields.ok) return fields;
-      return { ok: true, frames: writeFrames(fields.bodies) };
-    }
-    default: {
-      const unhandled: never = outcome;
-      return unhandled;
-    }
-  }
+export function buildLaunchPlanFrames(plan: LaunchPlan): LaunchPlanEncoding {
+  const fields = startBodies(plan);
+  if (!fields.ok) return fields;
+  return { ok: true, frames: writeFrames(fields.bodies) };
+}
+
+export function buildRefusalFrames(
+  cause: LaunchRefusalCause,
+): LaunchPlanFrames {
+  return writeFrames([
+    [
+      field.outcome,
+      Buffer.concat([Uint8Array.of(outcomeRefused), utf8(cause)]),
+    ],
+  ]);
 }

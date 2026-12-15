@@ -362,7 +362,7 @@ function compiledServiceOverrides(): Pick<
   "uid" | "environment" | "serviceFolders"
 > {
   return {
-    ...(typeof BUILD_HOST_UID === "string"
+    ...(typeof BUILD_HOST_UID === "string" && /^\d+$/.test(BUILD_HOST_UID)
       ? { uid: Number(BUILD_HOST_UID) }
       : {}),
     ...(typeof BUILD_DIAGNOSTICS_HOME === "string"

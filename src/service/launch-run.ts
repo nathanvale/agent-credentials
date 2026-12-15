@@ -7,6 +7,7 @@ import type {
 import type { stateAddon } from "agent-cli-kernel/addons/state";
 import type {
   CredentialAdapter,
+  SecretRead,
   SecretScopeSettings,
 } from "../shared/credential-adapter.ts";
 import { serviceLaunchCommandName } from "../shared/credential-causes.ts";
@@ -20,6 +21,7 @@ import {
 import type { BuildSettings, ServiceFolders } from "../shared/host-seam.ts";
 import {
   buildLaunchPlanFrames,
+  buildRefusalFrames,
   type LaunchAcknowledgement,
   type LaunchPlanRefusal,
   type LaunchRefusalCause,
@@ -78,7 +80,10 @@ type ServiceLaunchOutcome =
 
 type LaunchStep =
   | { readonly kind: "not-reached" }
-  | { readonly kind: "refused"; readonly cause: LaunchRefusalCause }
+  | {
+      readonly kind: "refused";
+      readonly cause: Exclude<LaunchRefusalCause, "plan-over-limit">;
+    }
   | { readonly kind: "plan-refused"; readonly reason: LaunchPlanRefusal }
   | {
       readonly kind: "acknowledged";
@@ -168,7 +173,8 @@ export async function matchServiceLaunch(
     return {
       ok: false,
       causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
-      message: "No Service rule holds this label.",
+      message:
+        "No Service rule holds this label. Repair: ask the host owner to add a Service rule for this label to the credential policy.",
     };
 
   if (settings.serviceFront === undefined)
@@ -199,12 +205,21 @@ export async function matchServiceLaunch(
   };
 }
 
-async function handOffRefusal(
-  serviceFront: ServiceFrontSeam,
-  cause: LaunchRefusalCause,
-): Promise<void> {
-  const refused = buildLaunchPlanFrames({ kind: "refused", cause });
-  if (refused.ok) await serviceFront.handOff(refused.frames);
+function refusalOf(
+  secretRead: SecretRead,
+): Exclude<LaunchRefusalCause, "plan-over-limit"> | undefined {
+  switch (secretRead.kind) {
+    case "secret":
+      return undefined;
+    case "missing":
+      return "secret-missing";
+    case "unavailable":
+      return "secret-unavailable";
+    default: {
+      const unhandled: never = secretRead;
+      return unhandled;
+    }
+  }
 }
 
 function describeFailedHandoff(acknowledgement: LaunchAcknowledgement): string {
@@ -239,18 +254,20 @@ function describeLaunchStep(
         ? {
             kind: "unchanged",
             causeCode: "DOMAIN_CREDENTIALS_MISSING",
-            message: "The referenced secret item is missing.",
+            message:
+              "The referenced secret item is missing. Repair: create the secret in its secret scope, then let launchd or systemd start the Service rule again.",
           }
         : {
             kind: "unchanged",
             causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-            message: "The credential adapter could not read the secret.",
+            message:
+              "The credential adapter could not read the secret. Repair: verify the credential adapter and its token source, then let launchd or systemd start the Service rule again.",
           };
     case "plan-refused":
       return {
         kind: "unchanged",
         causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message: `The launch plan does not fit its frame limits (${step.reason}). Repair: shorten the Service rule's arguments or secret, then start it again.`,
+        message: `The launch plan does not fit its frame limits (${step.reason}). Repair: store a secret of 1 byte to 48 KiB with no NUL byte, then let launchd or systemd start the Service rule again.`,
       };
     case "acknowledged":
       return proof.transactionState === "completed"
@@ -299,40 +316,35 @@ export async function runServiceLaunch(
         prepared.scopeSettings,
         context.programs,
       );
-      if (secretRead.kind !== "secret") {
-        const cause =
-          secretRead.kind === "missing"
-            ? "secret-missing"
-            : "secret-unavailable";
-        await handOffRefusal(serviceFront, cause);
-        step = { kind: "refused", cause };
+      const refusal = refusalOf(secretRead);
+      if (refusal !== undefined) {
+        await serviceFront.handOff(buildRefusalFrames(refusal));
+        step = { kind: "refused", cause: refusal };
         return;
       }
+      if (secretRead.kind !== "secret") return;
       const built = buildLaunchPlanFrames({
-        kind: "start",
-        plan: {
-          serviceUser: rule.serviceUser,
-          logFile: requireAbsolutePath(
-            join(folders.log.value, `${rule.label.value}.log`),
-            "serviceLogFile",
-          ),
-          pidFile: requireAbsolutePath(
-            join(folders.run.value, `${rule.label.value}.pid`),
-            "servicePidFile",
-          ),
-          workingFolder: rule.workingFolder,
-          executable: rule.executable,
-          args: rule.args,
-          deliveries: [
-            {
-              variable: rule.delivery.variable,
-              value: secretRead.secret.consume(),
-            },
-          ],
-        },
+        serviceUser: rule.serviceUser,
+        logFile: requireAbsolutePath(
+          join(folders.log.value, `${rule.label.value}.log`),
+          "serviceLogFile",
+        ),
+        pidFile: requireAbsolutePath(
+          join(folders.run.value, `${rule.label.value}.pid`),
+          "servicePidFile",
+        ),
+        workingFolder: rule.workingFolder,
+        executable: rule.executable,
+        args: rule.args,
+        deliveries: [
+          {
+            variable: rule.delivery.variable,
+            value: secretRead.secret.consume(),
+          },
+        ],
       });
       if (!built.ok) {
-        await handOffRefusal(serviceFront, "plan-over-limit");
+        await serviceFront.handOff(buildRefusalFrames("plan-over-limit"));
         step = { kind: "plan-refused", reason: built.reason };
         return;
       }

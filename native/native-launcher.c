@@ -390,10 +390,7 @@ int main(int argc, char **argv) {
       ? service_front_plan()
       : NULL;
   serve_keychain_pipe(fds[0], keychain_pipe_command_limit(safe_argc, (const char *const *)safe_argv), plan);
-  if (plan != NULL && plan->complete) {
-    g_child_pid = 0;
-    return service_front_launch(fds[0], child_pid);
-  }
+  if (plan != NULL) return service_front_launch(fds[0], child_pid);
   (void)close(fds[0]);
 
   int wait_status = 0;

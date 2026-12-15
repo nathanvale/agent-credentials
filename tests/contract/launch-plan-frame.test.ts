@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import {
   buildLaunchPlanFrames,
+  buildRefusalFrames,
   type LaunchPlan,
   readServiceUser,
 } from "../../src/shared/launch-plan.ts";
@@ -103,7 +104,7 @@ describe.skipIf(cCompiler === null)(
       harness?.remove();
     });
 
-    test("the front reads back every generated plan field for field", () => {
+    test("the front's parser reads back every generated plan field for field", () => {
       const random = seededRandomness(propertySeed);
       const plans = Array.from({ length: 150 }, () =>
         generateRawLaunchPlan(random),
@@ -113,20 +114,17 @@ describe.skipIf(cCompiler === null)(
       expect(lines).toEqual(plans.map(expectedStartLine));
     });
 
-    test("the front reads back what buildLaunchPlanFrames writes, for generated plans and for a refused outcome", () => {
+    test("the front's parser reads back what buildLaunchPlanFrames and buildRefusalFrames write, for generated plans and a refused outcome", () => {
       const random = seededRandomness(propertySeed + 1);
       const generated = Array.from({ length: 100 }, () => textPlan(random));
-      const wires = generated.map(({ plan }) =>
-        buildLaunchPlanFrames({ kind: "start", plan }),
-      );
-      const refused = buildLaunchPlanFrames({
-        kind: "refused",
-        cause: "secret-missing",
-      });
-      const payloads = [...wires, refused].map((wire) => {
+      const payloads = generated.map(({ plan }) => {
+        const wire = buildLaunchPlanFrames(plan);
         if (!wire.ok) throw new Error(`Encoding refused: ${wire.reason}`);
         return splitWireFrames(wire.frames.bytes);
       });
+      payloads.push(
+        splitWireFrames(buildRefusalFrames("secret-missing").bytes),
+      );
       expect(requireHarness().parsePayloads(payloads)).toEqual([
         ...generated.map(({ raw }) => expectedStartLine(raw)),
         expectedRefusedOutcomeLine("secret-missing"),
@@ -134,7 +132,7 @@ describe.skipIf(cCompiler === null)(
     });
 
     test.each(launchPlanMutations)(
-      "the front refuses a generated plan with $name",
+      "the front's parser refuses a generated plan with $name",
       ({ apply }) => {
         const random = seededRandomness(propertySeed + 2);
         const cases = Array.from({ length: 40 }, () =>
@@ -362,6 +360,11 @@ describe("buildLaunchPlanFrames refuses a plan the Service front would refuse", 
     ],
     ["an argument holding a NUL", { args: ["a\0b"] }, "text-holds-nul"],
     [
+      "arguments whose text passes 16384 bytes",
+      { args: Array.from({ length: 4 }, () => "a".repeat(4_096)) },
+      "argument-over-limit",
+    ],
+    [
       "a secret over 48 KiB",
       { deliveries: [{ ...delivery, value: "s".repeat(49_153) }] as const },
       "secret-over-limit",
@@ -389,21 +392,38 @@ describe("buildLaunchPlanFrames refuses a plan the Service front would refuse", 
       "path-over-limit",
     ],
   ] as const)("%s", (_title, change, reason) => {
-    expect(
-      buildLaunchPlanFrames({ kind: "start", plan: { ...base, ...change } }),
-    ).toEqual({ ok: false, reason });
+    expect(buildLaunchPlanFrames({ ...base, ...change })).toEqual({
+      ok: false,
+      reason,
+    });
   });
 
-  test("a secret of exactly 48 KiB and an argument of exactly 4096 bytes are encoded", () => {
-    const encoded = buildLaunchPlanFrames({
-      kind: "start",
-      plan: {
-        ...base,
-        args: ["a".repeat(4096)],
-        deliveries: [{ ...delivery, value: "s".repeat(49_152) }],
+  test.each([
+    [
+      "a secret of exactly 48 KiB and an argument of exactly 4096 bytes",
+      {
+        args: ["a".repeat(4_096)],
+        deliveries: [{ ...delivery, value: "s".repeat(49_152) }] as const,
       },
-    });
-    expect(encoded.ok).toBe(true);
+    ],
+    ["exactly 64 arguments", { args: Array.from({ length: 64 }, () => "a") }],
+    [
+      "argument text of exactly 16384 bytes",
+      {
+        args: [
+          ...Array.from({ length: 3 }, () => "a".repeat(4_096)),
+          "a".repeat(16_384 - 3 * 4_097 - 1),
+        ],
+      },
+    ],
+    [
+      "a path of exactly 1023 bytes",
+      {
+        executable: requireAbsolutePath(`/${"e".repeat(1_022)}`, "executable"),
+      },
+    ],
+  ] as const)("%s is encoded", (_title, change) => {
+    expect(buildLaunchPlanFrames({ ...base, ...change }).ok).toBe(true);
   });
 
   test("a label over 28 characters gets no Service user", () => {

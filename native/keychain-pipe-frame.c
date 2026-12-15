@@ -206,6 +206,12 @@ uint32_t keychain_pipe_command_limit(
   return 0U;
 }
 
+_Static_assert(
+    KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT != KEYCHAIN_PIPE_EXEC_LIMIT &&
+        KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT != KEYCHAIN_PIPE_READINESS_LIMIT &&
+        KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT != 0U,
+    "the service launch route is told apart by its own limit");
+
 bool keychain_pipe_service_launch(
     int argument_count,
     const char *const *arguments) {

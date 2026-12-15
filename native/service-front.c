@@ -27,8 +27,8 @@
 #define ANSWER_READY 0x10U
 #define ANSWER_FAILED 0x11U
 #define FRONT_EXIT 3
-#define ARGUMENT_COUNT_LIMIT 64U
-#define SECRET_COUNT_LIMIT 8U
+#define ARGUMENT_CAPACITY 64U
+#define ENVIRONMENT_CAPACITY 8U
 
 static LaunchPlan launch_plan;
 
@@ -37,7 +37,7 @@ LaunchPlan *service_front_plan(void) {
 }
 
 #ifdef CRED_TEST_PAUSE_FOLDER
-/* Platform: Test builds only. A pause point is armed by a FIFO the test makes;
+/* Interface: Test builds only. A pause point is armed by a FIFO the test makes;
  * the front marks the point reached, then blocks until the test writes. */
 static void pause_point(const char *name) {
   char resume_path[PATH_MAX];
@@ -92,10 +92,11 @@ static const char *find_service_user(const LaunchPlan *plan, uid_t *uid, gid_t *
 }
 
 static int open_log(const LaunchPlan *plan) {
-  int fd = open(plan->log_path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0640);
+  int fd = open(plan->log_path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0640);
   if (fd < 0) return -1;
   struct stat st;
-  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1U) {
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1U ||
+      fcntl(fd, F_SETFL, O_WRONLY | O_APPEND) != 0) {
     (void)close(fd);
     return -1;
   }
@@ -139,9 +140,10 @@ static bool is_program(const char *path) {
 static int reap_release(pid_t release_pid) {
   int status = 0;
   while (waitpid(release_pid, &status, 0) < 0) {
-    if (errno != EINTR) return -1;
+    if (errno != EINTR) return FRONT_EXIT;
   }
-  return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  if (WIFEXITED(status)) return WEXITSTATUS(status);
+  return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 1;
 }
 
 static void record_failure(const char *cause) {
@@ -162,6 +164,9 @@ static int give_up(int pipe_fd, pid_t release_pid, int pid_fd, const char *cause
   return FRONT_EXIT;
 }
 
+/* Interface: ARGUMENT_CAPACITY and ENVIRONMENT_CAPACITY size this file's exec
+ * vectors. launch_plan_read owns the plan's real limits, which are no larger; a
+ * plan beyond a capacity is not started. */
 /* Platform: POSIX_SPAWN_SETEXEC replaces this process, so the program keeps the
  * pid launchd watches; POSIX_SPAWN_CLOEXEC_DEFAULT closes every descriptor the
  * file actions do not name, the Keychain pipe and log_fd itself included. With
@@ -169,9 +174,9 @@ static int give_up(int pipe_fd, pid_t release_pid, int pid_fd, const char *cause
  * log_fd loses that flag just before the spawn. */
 static void become_program(const LaunchPlan *plan, int log_fd) {
   static char fixed_path[] = "PATH=/usr/bin:/bin";
-  char *arguments[ARGUMENT_COUNT_LIMIT + 2U];
-  char *environment[SECRET_COUNT_LIMIT + 2U];
-  if (plan->argument_count > ARGUMENT_COUNT_LIMIT || plan->secret_count > SECRET_COUNT_LIMIT ||
+  char *arguments[ARGUMENT_CAPACITY + 2U];
+  char *environment[ENVIRONMENT_CAPACITY + 2U];
+  if (plan->argument_count > ARGUMENT_CAPACITY || plan->secret_count > ENVIRONMENT_CAPACITY ||
       fcntl(log_fd, F_SETFD, 0) != 0) {
     return;
   }
@@ -222,6 +227,11 @@ static void become_program(const LaunchPlan *plan, int log_fd) {
 
 int service_front_launch(int pipe_fd, pid_t release_pid) {
   const LaunchPlan *plan = &launch_plan;
+  if (!plan->complete) {
+    (void)memset_s(&launch_plan, sizeof(launch_plan), 0, sizeof(launch_plan));
+    (void)close(pipe_fd);
+    return reap_release(release_pid);
+  }
   pause_point("plan-read");
   if (plan->refused) return give_up(pipe_fd, release_pid, -1, plan->cause);
 

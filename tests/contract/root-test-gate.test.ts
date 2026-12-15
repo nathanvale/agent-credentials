@@ -207,31 +207,31 @@ describe("root-coverage gate: what a root job must have run", () => {
     }
   });
 
-  test("the gate script, run by a user who is not root, exits 1 and names the cause and its repair", () => {
-    const folder = testFolder("ac8-root-gate-");
-    try {
-      const ledger = join(folder, "ledger.jsonl");
-      writeFileSync(ledger, ledgerOf([everyPlatformTitle]));
-      const ran = Bun.spawnSync(
-        [
-          process.execPath,
-          join(repoRoot, "scripts", "root-test-gate.ts"),
-          "--ledger",
-          ledger,
-        ],
-        { cwd: repoRoot, stdout: "pipe", stderr: "pipe", timeout: 30_000 },
-      );
-      const isRoot = process.getuid?.() === 0;
-      expect(ran.exitCode).toBe(isRoot ? 0 : 1);
-      expect(ran.stdout.toString()).toBe("");
-      if (!isRoot) {
+  test.skipIf(process.getuid?.() === 0)(
+    "the gate script, run by a user who is not root, exits 1 and names the cause and its repair",
+    () => {
+      const folder = testFolder("ac8-root-gate-");
+      try {
+        const ledger = join(folder, "ledger.jsonl");
+        writeFileSync(ledger, ledgerOf([everyPlatformTitle]));
+        const ran = Bun.spawnSync(
+          [
+            process.execPath,
+            join(repoRoot, "scripts", "root-test-gate.ts"),
+            "--ledger",
+            ledger,
+          ],
+          { cwd: repoRoot, stdout: "pipe", stderr: "pipe", timeout: 30_000 },
+        );
+        expect(ran.exitCode).toBe(1);
+        expect(ran.stdout.toString()).toBe("");
         expect(ran.stderr.toString()).toContain("not root");
         expect(ran.stderr.toString()).toContain("Repair:");
+      } finally {
+        rmSync(folder, { recursive: true, force: true });
       }
-    } finally {
-      rmSync(folder, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 });
 
 describe("root-coverage gate: this repository's root tests and the jobs that run them", () => {

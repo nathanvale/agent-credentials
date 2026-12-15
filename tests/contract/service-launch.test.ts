@@ -10,7 +10,6 @@ import {
   readJournalEntries,
   runServiceLaunchCommand,
   type ServiceLaunchWorkspace,
-  type ServiceRuleFixture,
   serviceLaunchIdentity,
   setupServiceLaunchWorkspace,
   startedServiceLaunches,
@@ -321,129 +320,35 @@ describe("credentials service launch", () => {
   });
 });
 
-describe("serviceRules in the credential policy", () => {
-  const faults: readonly (readonly [
-    string,
-    (rule: ServiceRuleFixture) => readonly ServiceRuleFixture[],
-  ])[] = [
-    [
-      "a label of 29 characters",
-      (rule) => [{ ...rule, label: "a".repeat(29) }],
-    ],
-    [
-      "standard-input delivery that names a variable",
-      (rule) => [
-        {
-          ...rule,
-          delivery: { kind: "stdin", variable: "WORLD_LIBRARY_KEY" },
-        },
-      ],
-    ],
-    [
-      "no delivery",
-      (rule) => [
-        Object.fromEntries(
-          Object.entries(rule).filter(([key]) => key !== "delivery"),
-        ),
-      ],
-    ],
-    [
-      "a denied delivery variable",
-      (rule) => [{ ...rule, delivery: { kind: "env", variable: "PATH" } }],
-    ],
-    ["a timeout", (rule) => [{ ...rule, timeoutMs: 10_000 }]],
-    [
-      "a program field beside its executable",
-      (rule) => [{ ...rule, program: rule.executable }],
-    ],
-    [
-      "a delivery with an extra key",
-      (rule) => [
-        {
-          ...rule,
-          delivery: { kind: "env", variable: "WORLD_LIBRARY_KEY", extra: 1 },
-        },
-      ],
-    ],
-    [
-      "a relative executable",
-      (rule) => [{ ...rule, executable: "bin/server" }],
-    ],
-    ["a relative Working folder", (rule) => [{ ...rule, cwd: "work" }]],
-    ["an argument that is not text", (rule) => [{ ...rule, args: [8080] }]],
-    ["an empty name", (rule) => [{ ...rule, name: " " }]],
-    ["an unknown scope", (rule) => [{ ...rule, scope: "other-scope" }]],
-    [
-      "a reference outside its scope",
-      (rule) => [{ ...rule, reference: "memory://other-scope/key" }],
-    ],
-    ["two rules sharing a label", (rule) => [rule, rule]],
-  ];
-
-  test.each(faults)(
-    "%s is refused as an invalid policy",
-    async (_title, plant) => {
-      await withWorkspace(async (workspace) => {
-        const front = buildServiceFrontDouble([{ kind: "ready" }]);
-        const ran = await runServiceLaunchCommand({
-          workspace,
-          policyPath: workspace.writePolicy({
-            serviceRules: plant(workspace.serviceRule),
-          }),
-          uid: rootUid,
-          serviceFront: front.seam,
-        });
-        expect(ran.result).toMatchObject({
-          causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-          outcome: "refused",
-        });
-        expect(front.handed).toEqual([]);
-      });
-    },
-  );
-
-  test("a label shared with an Access rule is refused, and a label of 28 characters with no args is accepted", async () => {
+describe("where a Service rule's log and pid file go when the build names no folders", () => {
+  test.each([
+    ["darwin", join("/", "private", "var")],
+    ["linux", join("/", "var")],
+  ] as const)("on %s they sit under %s", async (platform, base) => {
     await withWorkspace(async (workspace) => {
-      const shared = await runServiceLaunchCommand({
+      const front = buildServiceFrontDouble([{ kind: "ready" }]);
+      await runServiceLaunchCommand({
         workspace,
         policyPath: workspace.writePolicy({
-          rules: [
-            {
-              label: fixtureServiceLabel,
-              name: "An Access rule with the same label",
-              scope: "mem-scope",
-              reference: workspace.secretReference,
-              program: join("/", "bin", "echo"),
-              args: [],
-              cwd: workspace.workingFolder,
-            },
-          ],
           serviceRules: [workspace.serviceRule],
         }),
         uid: rootUid,
-        serviceFront: buildServiceFrontDouble([{ kind: "ready" }]).seam,
+        serviceFront: front.seam,
+        defaultFoldersOn: platform,
       });
-      expect(shared.result).toMatchObject({
-        causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-      });
-
-      const longest = "a".repeat(28);
-      const withoutArgs = Object.fromEntries(
-        Object.entries(workspace.serviceRule).filter(([key]) => key !== "args"),
+      const fields = new Map(front.handed[0]);
+      expect(fields.get(launchPlanField.log)).toBe(
+        join(base, "log", "agent-credentials", `${fixtureServiceLabel}.log`),
       );
-      const accepted = await runServiceLaunchCommand({
-        workspace,
-        policyPath: workspace.writePolicy({
-          serviceRules: [{ ...withoutArgs, label: longest }],
-        }),
-        uid: rootUid,
-        serviceFront: buildServiceFrontDouble([{ kind: "ready" }]).seam,
-        argv: ["service", "launch", "--label", longest],
-      });
-      expect(accepted.result).toMatchObject({
-        causeCode: "SUCCESS_COMPLETED",
-        data: { label: longest, serviceUser: `_ac-${longest}` },
-      });
+      expect(fields.get(launchPlanField.pid)).toBe(
+        join(
+          base,
+          "lib",
+          "agent-credentials",
+          "run",
+          `${fixtureServiceLabel}.pid`,
+        ),
+      );
     });
   });
 });

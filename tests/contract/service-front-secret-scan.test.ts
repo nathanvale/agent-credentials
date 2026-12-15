@@ -3,21 +3,21 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   childPidsOf,
+  filesUnder,
   scanForSecret,
   type SecretSink,
 } from "../support/secret-scan.ts";
 import {
-  fnv1a64,
   frontLabel,
-  frontSecretValue,
+  generateCanary,
   pausePointNames,
-  readServerReport,
   removeServiceFrontWorkspace,
   type ServiceFrontWorkspace,
   setupServiceFrontWorkspace,
   startServiceFront,
   stopServiceFront,
 } from "../support/service-front-fixtures.ts";
+import { fnv1a64, readServerReport } from "../support/service-front-report.ts";
 import {
   buildPauseControl,
   compileSecretHolder,
@@ -26,6 +26,7 @@ import { testFolder } from "../support/test-folder.ts";
 
 const repoRoot = join(import.meta.dir, "../..");
 const runsAsRoot = process.getuid?.() === 0;
+const plantedSecret = generateCanary();
 
 function fileSinks(workspace: ServiceFrontWorkspace): SecretSink[] {
   return [
@@ -36,7 +37,7 @@ function fileSinks(workspace: ServiceFrontWorkspace): SecretSink[] {
     },
     {
       kind: "files",
-      name: "journal and refused markers",
+      name: "journal and service state",
       roots: [workspace.stateRoot, workspace.runFolder],
     },
     { kind: "files", name: "logs", roots: [workspace.logFolder] },
@@ -79,23 +80,23 @@ describe.if(process.platform === "darwin")(
     });
 
     test("a secret planted on a process's argv is found, and gone once the process is", async () => {
-      const held = holdProcess([holder, frontSecretValue], {});
+      const held = holdProcess([holder, plantedSecret], {});
       try {
-        expect(scanForSecret(frontSecretValue, [{ kind: "argv" }])).toEqual([
+        expect(scanForSecret(plantedSecret, [{ kind: "argv" }])).toEqual([
           { sink: "argv", where: `pid ${String(held.pid)}` },
         ]);
       } finally {
         await held.stop();
       }
-      expect(scanForSecret(frontSecretValue, [{ kind: "argv" }])).toEqual([]);
+      expect(scanForSecret(plantedSecret, [{ kind: "argv" }])).toEqual([]);
     });
 
     test("a secret planted in a hardened, restricted process's environment is found, and a clean process is clean", async () => {
-      const held = holdProcess([holder], { PLANTED: frontSecretValue });
+      const held = holdProcess([holder], { PLANTED: plantedSecret });
       const clean = holdProcess([holder], { PLANTED: "nothing-secret" });
       try {
         expect(
-          scanForSecret(frontSecretValue, [
+          scanForSecret(plantedSecret, [
             { kind: "environment", pids: [clean.pid, held.pid] },
           ]),
         ).toEqual([{ sink: "environment", where: `pid ${String(held.pid)}` }]);
@@ -109,10 +110,10 @@ describe.if(process.platform === "darwin")(
 
 describe("secret scanner positive controls on files and output", () => {
   test.each([
-    ["as written", frontSecretValue],
-    ["as hex", Buffer.from(frontSecretValue).toString("hex")],
-    ["as base64", Buffer.from(frontSecretValue).toString("base64")],
-  ])(
+    ["as written", plantedSecret],
+    ["as hex", Buffer.from(plantedSecret).toString("hex")],
+    ["as base64", Buffer.from(plantedSecret).toString("base64")],
+  ] as const)(
     "a secret planted in a log file %s is found, and a clean folder is clean",
     (_title, planted) => {
       const root = testFolder("ac8-scan-control-");
@@ -121,10 +122,10 @@ describe("secret scanner positive controls on files and output", () => {
         mkdirSync(logs, { recursive: true });
         writeFileSync(join(logs, "clean.log"), "nothing to see\n");
         const sink: SecretSink = { kind: "files", name: "logs", roots: [root] };
-        expect(scanForSecret(frontSecretValue, [sink])).toEqual([]);
+        expect(scanForSecret(plantedSecret, [sink])).toEqual([]);
         const leaked = join(logs, "server.log");
         writeFileSync(leaked, `started with key ${planted} ok\n`);
-        expect(scanForSecret(frontSecretValue, [sink])).toEqual([
+        expect(scanForSecret(plantedSecret, [sink])).toEqual([
           { sink: "logs", where: leaked },
         ]);
       } finally {
@@ -140,11 +141,11 @@ describe("secret scanner positive controls on files and output", () => {
       text,
     });
     expect(
-      scanForSecret(frontSecretValue, [sinkOf('{"message":"started"}')]),
+      scanForSecret(plantedSecret, [sinkOf('{"message":"started"}')]),
     ).toEqual([]);
     expect(
-      scanForSecret(frontSecretValue, [
-        sinkOf(`{"message":"started with ${frontSecretValue}"}`),
+      scanForSecret(plantedSecret, [
+        sinkOf(`{"message":"started with ${plantedSecret}"}`),
       ]),
     ).toEqual([{ sink: "status output", where: "text" }]);
   });
@@ -169,7 +170,7 @@ describe.if(process.platform === "darwin" && !runsAsRoot)(
       removeServiceFrontWorkspace(workspace);
     });
 
-    test("no argv, front environment, diagnostics, journal, marker, command output or log holds the secret at any pause point, and the server alone receives it", async () => {
+    test("no argv, front environment, diagnostics, journal, service state, command output or log holds the secret at any pause point, and the server alone receives it", async () => {
       if (workspace === undefined) throw new Error("No workspace was built.");
       const ws = workspace;
       const label = frontLabel.starts;
@@ -181,7 +182,7 @@ describe.if(process.platform === "darwin" && !runsAsRoot)(
           await pause.reached(name, run);
           const watched = [run.pid, ...childPidsOf(run.pid)];
           expect(
-            scanForSecret(frontSecretValue, [
+            scanForSecret(ws.secretValue, [
               { kind: "argv" },
               { kind: "environment", pids: watched },
               ...fileSinks(ws),
@@ -193,15 +194,18 @@ describe.if(process.platform === "darwin" && !runsAsRoot)(
           pause.resume(name);
         }
         const report = await readServerReport(ws, label, run);
-        expect(report.secretHash).toBe(fnv1a64(frontSecretValue));
+        expect(report.secretHash).toBe(fnv1a64(ws.secretValue));
         expect(
-          scanForSecret(frontSecretValue, [
+          scanForSecret(ws.secretValue, [
             { kind: "environment", pids: [run.pid] },
           ]),
         ).toEqual([{ sink: "environment", where: `pid ${String(run.pid)}` }]);
         const output = `${await run.standardOutput}${await run.standardError}`;
+        expect(filesUnder(ws.diagnosticsHome).length).toBeGreaterThan(0);
+        expect(filesUnder(ws.stateRoot).length).toBeGreaterThan(0);
+        expect(filesUnder(ws.logFolder).length).toBeGreaterThan(0);
         expect(
-          scanForSecret(frontSecretValue, [
+          scanForSecret(ws.secretValue, [
             { kind: "argv" },
             { kind: "text", name: "status output", text: output },
             ...fileSinks(ws),

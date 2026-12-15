@@ -13,6 +13,7 @@ import { waitForFileContent } from "./execution-timeout-fixtures.ts";
 import {
   compileReleaseShapedBin,
   compileServiceFront,
+  generateCanary,
   mustRun,
   serviceRuleOf,
   servicePolicyOf,
@@ -37,6 +38,7 @@ const groupRecord = join("/", "Groups", serviceUserName);
 const extraGroupRecord = join("/", "Groups", extraGroupName);
 
 export type LaunchdWorkspace = {
+  readonly secretValue: string;
   readonly stateRoot: string;
   readonly diagnosticsHome: string;
   readonly logFolder: string;
@@ -71,8 +73,19 @@ function runQuietly(command: readonly string[]): string {
 
 function takenIdentities(kind: "Users" | "Groups"): Set<number> {
   const key = kind === "Users" ? "UniqueID" : "PrimaryGroupID";
+  const listed = Bun.spawnSync([directoryTool, ".", "-list", `/${kind}`, key], {
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 30_000,
+  });
+  if (listed.exitCode !== 0 || listed.stdout.length === 0) {
+    throw new Error(
+      `dscl could not list ${kind} (exit ${String(listed.exitCode)}), so no free identity can be chosen safely. Repair: run dscl . -list /${kind} ${key} by hand, then rerun.`,
+    );
+  }
   return new Set(
-    runQuietly([directoryTool, ".", "-list", `/${kind}`, key])
+    listed.stdout
+      .toString()
       .split("\n")
       .map((line) => Number(line.trim().split(/\s+/).at(-1)))
       .filter((identity) => Number.isInteger(identity)),
@@ -190,10 +203,12 @@ export function setupLaunchdWorkspace(repoRoot: string): LaunchdWorkspace {
     ),
   );
   const releaseBin = join(base, "bin", "credentials-bin");
+  const secretValue = generateCanary();
   compileReleaseShapedBin({
     root: base,
     outfile: releaseBin,
     policyPath,
+    secretValue,
     workspace: folders,
   });
   compileServiceFront({
@@ -207,6 +222,7 @@ export function setupLaunchdWorkspace(repoRoot: string): LaunchdWorkspace {
 
   return {
     ...folders,
+    secretValue,
     serverBin,
     serviceUid,
     serviceGid,

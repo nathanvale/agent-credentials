@@ -4,12 +4,13 @@ import { join } from "node:path";
 import { rootTest } from "../support/root-test.ts";
 import { childPidsOf, scanForSecret } from "../support/secret-scan.ts";
 import {
-  fnv1a64,
   frontDeliveryVariable,
-  frontSecretValue,
   frontServerArguments,
-  readServerReportAt,
 } from "../support/service-front-fixtures.ts";
+import {
+  fnv1a64,
+  readServerReportAt,
+} from "../support/service-front-report.ts";
 import { buildPauseControl } from "../support/service-front-pause.ts";
 import {
   buildServiceFrontDouble,
@@ -92,7 +93,7 @@ describe("credentials service launch as real root", () => {
           const watched = [frontPid, ...childPidsOf(frontPid)];
           expect(watched.length).toBeGreaterThanOrEqual(2);
           expect(
-            scanForSecret(frontSecretValue, [
+            scanForSecret(ws.secretValue, [
               { kind: "argv" },
               { kind: "environment", pids: watched },
               {
@@ -102,7 +103,7 @@ describe("credentials service launch as real root", () => {
               },
               {
                 kind: "files",
-                name: "journal and refused markers",
+                name: "journal and service state",
                 roots: [ws.stateRoot, ws.runFolder],
               },
               { kind: "files", name: "logs", roots: [ws.logFolder] },
@@ -134,8 +135,8 @@ describe("credentials service launch as real root", () => {
             environmentNames: ["PATH", frontDeliveryVariable],
             path: fixedServicePath,
             secretPresent: true,
-            secretLength: Buffer.byteLength(frontSecretValue),
-            secretHash: fnv1a64(frontSecretValue),
+            secretLength: Buffer.byteLength(ws.secretValue),
+            secretHash: fnv1a64(ws.secretValue),
             openDescriptors: [0, 1, 2],
             standardOutputAppends: true,
             blockedSignals: [],
@@ -152,7 +153,7 @@ describe("credentials service launch as real root", () => {
           const output = readFileSync(ws.launchdOutput(label), "utf8");
           expect(output).toContain('"causeCode":"SUCCESS_COMPLETED"');
           expect(
-            scanForSecret(frontSecretValue, [
+            scanForSecret(ws.secretValue, [
               { kind: "argv" },
               { kind: "text", name: "status output", text: output },
               { kind: "files", name: "logs", roots: [ws.logFolder] },
@@ -178,14 +179,6 @@ describe("credentials service launch as real root", () => {
       await withLaunchdWorkspace(async (ws) => {
         const label = launchdLabel.noUser;
         startLaunchdJob(ws, label);
-        const standardError = await waitForLaunchdFile(
-          ws,
-          label,
-          ws.launchdError(label),
-          "the Service front's failure line",
-        );
-        expect(standardError).toContain("(service-user-unknown)");
-        expect(standardError).toContain("Repair:");
         const output = await waitForLaunchdFile(
           ws,
           label,
@@ -195,6 +188,12 @@ describe("credentials service launch as real root", () => {
         expect(output).toContain(
           '"causeCode":"DOMAIN_CREDENTIALS_SERVICE_HANDOFF_FAILED"',
         );
+        expect(output).toContain(
+          "could not start the program (service-user-unknown)",
+        );
+        const standardError = readFileSync(ws.launchdError(label), "utf8");
+        expect(standardError).toContain("(service-user-unknown)");
+        expect(standardError).toContain("Repair:");
         expect(startedServiceLaunches(ws.stateRoot)).toEqual([]);
         expect(existsSync(ws.reportPath(label))).toBe(false);
         expect(existsSync(join(ws.runFolder, `${label}.pid`))).toBe(false);

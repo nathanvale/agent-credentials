@@ -8,17 +8,18 @@ const launchReadyTag = 0x10;
 const launchFailedTag = 0x11;
 const causeLimitBytes = 64;
 const causePattern = /^[a-z0-9-]{1,64}$/;
-const handoffTimeoutMilliseconds = 30_000;
+const defaultHandoffMilliseconds = 30_000;
 
 export function buildPipeServiceFront(
   pipe: Pick<KeychainPipe, "handOff" | "close">,
+  handoffMilliseconds: number = defaultHandoffMilliseconds,
 ): ServiceFrontSeam {
   return {
     handOff: async (frames): Promise<LaunchAcknowledgement> => {
       try {
         const response = await pipe.handOff({
           frame: frames.bytes,
-          timeoutMilliseconds: handoffTimeoutMilliseconds,
+          timeoutMilliseconds: handoffMilliseconds,
           maxBodyBytes: causeLimitBytes,
           bodyTag: launchFailedTag,
           emptyTags: [launchReadyTag],

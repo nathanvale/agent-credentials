@@ -40,7 +40,11 @@ function processList(args: readonly string[]): Buffer[] {
     stderr: "pipe",
     timeout: processListTimeoutMilliseconds,
   });
-  if (ran.exitCode !== 0 && ran.stdout.length === 0) return [];
+  if (ran.exitedDueToTimeout === true) {
+    throw new Error(
+      `ps ${args.join(" ")} timed out after ${String(processListTimeoutMilliseconds)} ms, so the scan saw nothing. Rerun the test.`,
+    );
+  }
   const lines: Buffer[] = [];
   let start = 0;
   const output = Buffer.from(ran.stdout);
@@ -58,7 +62,11 @@ function pidOfLine(line: Buffer): string {
 }
 
 function scanArgv(needles: readonly Buffer[]): SecretFinding[] {
-  return processList(["-axww", "-o", "pid=,args="])
+  const lines = processList(["-axww", "-o", "pid=,args="]);
+  if (lines.length === 0) {
+    throw new Error("ps listed no process, so the argv scan saw nothing.");
+  }
+  return lines
     .filter((line) => holdsSecret(line, needles))
     .map((line) => ({ sink: "argv", where: `pid ${pidOfLine(line)}` }));
 }
@@ -67,14 +75,26 @@ function scanEnvironment(
   pids: readonly number[],
   needles: readonly Buffer[],
 ): SecretFinding[] {
-  return pids.flatMap((pid) =>
-    processList(["eww", "-o", "pid=,command=", "-p", String(pid)])
+  return pids.flatMap((pid) => {
+    const lines = processList([
+      "eww",
+      "-o",
+      "pid=,command=",
+      "-p",
+      String(pid),
+    ]);
+    if (lines.length === 0) {
+      throw new Error(
+        `Process ${String(pid)} was gone before its environment could be scanned.`,
+      );
+    }
+    return lines
       .filter((line) => holdsSecret(line, needles))
-      .map(() => ({ sink: "environment", where: `pid ${String(pid)}` })),
-  );
+      .map(() => ({ sink: "environment", where: `pid ${String(pid)}` }));
+  });
 }
 
-function filesUnder(root: string): string[] {
+export function filesUnder(root: string): string[] {
   if (!existsSync(root)) return [];
   const stat = lstatSync(root);
   if (stat.isFile()) return [root];
