@@ -1,8 +1,8 @@
 import { describe, expect } from "bun:test";
-import { chmodSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { rootTest } from "../support/root-test.ts";
-import { childPidsOf, scanForSecret } from "../support/secret-scan.ts";
+import { scanForSecret } from "../support/secret-scan.ts";
 import {
   frontDeliveryVariable,
   frontServerArguments,
@@ -11,7 +11,6 @@ import {
   fnv1a64,
   readServerReportAt,
 } from "../support/service-front-report.ts";
-import { buildPauseControl } from "../support/service-front-pause.ts";
 import {
   buildServiceFrontDouble,
   runServiceLaunchCommand,
@@ -33,8 +32,8 @@ const fixedServicePath = [join("/", "usr", "bin"), join("/", "bin")].join(":");
 async function withLaunchdWorkspace(
   body: (workspace: LaunchdWorkspace) => Promise<void>,
 ): Promise<void> {
-  const workspace = setupLaunchdWorkspace(repoRoot);
   try {
+    const workspace = await setupLaunchdWorkspace(repoRoot);
     await body(workspace);
   } finally {
     sweepLaunchdWorkspace();
@@ -76,97 +75,76 @@ describe("credentials service launch as real root", () => {
     async () => {
       await withLaunchdWorkspace(async (ws) => {
         const label = launchdLabel.starts;
-        const pause = buildPauseControl(ws.pauseFolder);
-        pause.arm("before-ready");
-        chmodSync(join(ws.pauseFolder, "before-ready.resume"), 0o666);
-        try {
-          startLaunchdJob(ws, label);
-          await waitForLaunchdFile(
-            ws,
-            label,
-            join(ws.pauseFolder, "before-ready.reached"),
-            "pause point before-ready",
-          );
-          const pidFile = join(ws.runFolder, `${label}.pid`);
-          const frontPid = Number(readFileSync(pidFile, "utf8").trim());
-          expect(frontPid).toBeGreaterThan(1);
-          const watched = [frontPid, ...childPidsOf(frontPid)];
-          expect(watched.length).toBeGreaterThanOrEqual(2);
-          expect(
-            scanForSecret(ws.secretValue, [
-              { kind: "argv" },
-              { kind: "environment", pids: watched },
-              {
-                kind: "files",
-                name: "diagnostics",
-                roots: [ws.diagnosticsHome],
-              },
-              {
-                kind: "files",
-                name: "journal and service state",
-                roots: [ws.stateRoot, ws.runFolder],
-              },
-              { kind: "files", name: "logs", roots: [ws.logFolder] },
-            ]),
-          ).toEqual([]);
-          pause.resume("before-ready");
+        const frontBytes = readFileSync(ws.frontBin);
+        expect(frontBytes.includes(".resume")).toBe(false);
+        expect(frontBytes.includes("test-user-switch-as-root")).toBe(false);
+        expect(frontBytes.includes("front-not-root")).toBe(true);
+        expect(readFileSync(ws.releaseBin).includes(ws.secretValue)).toBe(
+          false,
+        );
 
-          await waitForLaunchdFile(
-            ws,
-            label,
+        startLaunchdJob(ws, label);
+        await waitForLaunchdFile(
+          ws,
+          label,
+          ws.reportPath(label),
+          "the server's report",
+        );
+        const pidFile = join(ws.runFolder, `${label}.pid`);
+        const frontPid = Number(readFileSync(pidFile, "utf8").trim());
+        expect(frontPid).toBeGreaterThan(1);
+        const report = readServerReportAt(ws.reportPath(label));
+        expect({ ...report, groups: [] }).toEqual({
+          pid: frontPid,
+          uid: ws.serviceUid,
+          euid: ws.serviceUid,
+          gid: ws.serviceGid,
+          egid: ws.serviceGid,
+          groups: [],
+          workingFolder: ws.workingFolder,
+          argv: [
+            ws.serverBin,
             ws.reportPath(label),
-            "the server's report",
-          );
-          const report = readServerReportAt(ws.reportPath(label));
-          expect({ ...report, groups: [] }).toEqual({
-            pid: frontPid,
-            uid: ws.serviceUid,
-            euid: ws.serviceUid,
-            gid: ws.serviceGid,
-            egid: ws.serviceGid,
-            groups: [],
-            workingFolder: ws.workingFolder,
-            argv: [
-              ws.serverBin,
-              ws.reportPath(label),
-              frontDeliveryVariable,
-              ...frontServerArguments,
-            ],
-            environmentNames: ["PATH", frontDeliveryVariable],
-            path: fixedServicePath,
-            secretPresent: true,
-            secretLength: Buffer.byteLength(ws.secretValue),
-            secretHash: fnv1a64(ws.secretValue),
-            openDescriptors: [0, 1, 2],
-            standardOutputAppends: true,
-            blockedSignals: [],
-            ignoredSignals: [],
-            parentPid: 1,
-          });
-          expect(report.groups).toContain(ws.serviceGid);
-          expect(report.groups).toContain(ws.extraGid);
-          expect(report.groups).not.toContain(0);
-          expect(readFileSync(join(ws.logFolder, `${label}.log`), "utf8")).toBe(
-            "SERVER_STANDARD_OUTPUT_LINE\nSERVER_STANDARD_ERROR_LINE\n",
-          );
-          expect(startedServiceLaunches(ws.stateRoot)).toHaveLength(1);
-          const output = readFileSync(ws.launchdOutput(label), "utf8");
-          expect(output).toContain('"causeCode":"SUCCESS_COMPLETED"');
-          expect(
-            scanForSecret(ws.secretValue, [
-              { kind: "argv" },
-              { kind: "text", name: "status output", text: output },
-              { kind: "files", name: "logs", roots: [ws.logFolder] },
-              {
-                kind: "files",
-                name: "journal and diagnostics",
-                roots: [ws.stateRoot, ws.runFolder, ws.diagnosticsHome],
-              },
-            ]),
-          ).toEqual([]);
-        } finally {
-          pause.release();
-        }
+            frontDeliveryVariable,
+            ...frontServerArguments,
+          ],
+          environmentNames: ["PATH", frontDeliveryVariable],
+          path: fixedServicePath,
+          secretPresent: true,
+          secretLength: Buffer.byteLength(ws.secretValue),
+          secretHash: fnv1a64(ws.secretValue),
+          openDescriptors: [0, 1, 2],
+          standardOutputAppends: true,
+          blockedSignals: [],
+          ignoredSignals: [],
+          parentPid: 1,
+        });
+        expect(report.groups).toContain(ws.serviceGid);
+        expect(report.groups).toContain(ws.extraGid);
+        expect(report.groups).not.toContain(0);
+        expect(readFileSync(join(ws.logFolder, `${label}.log`), "utf8")).toBe(
+          "SERVER_STANDARD_OUTPUT_LINE\nSERVER_STANDARD_ERROR_LINE\n",
+        );
+        expect(startedServiceLaunches(ws.stateRoot)).toHaveLength(1);
+        const output = await waitForLaunchdFile(
+          ws,
+          label,
+          ws.launchdOutput(label),
+          "the launch command's result",
+        );
+        expect(output).toContain('"causeCode":"SUCCESS_COMPLETED"');
+        expect(
+          scanForSecret(ws.secretValue, [
+            { kind: "argv" },
+            { kind: "text", name: "status output", text: output },
+            { kind: "files", name: "logs", roots: [ws.logFolder] },
+            {
+              kind: "files",
+              name: "journal and service state",
+              roots: [ws.stateRoot, ws.runFolder],
+            },
+          ]),
+        ).toEqual([]);
       });
     },
     240_000,

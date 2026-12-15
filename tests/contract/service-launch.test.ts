@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { launchPlanField } from "../support/launch-plan-fixtures.ts";
 import {
@@ -293,7 +293,7 @@ describe("credentials service launch", () => {
             name: "An Access rule",
             scope: "mem-scope",
             reference: workspace.secretReference,
-            program: join("/", "bin", "echo"),
+            program: realpathSync(join("/", "bin", "echo")),
             args: [],
             cwd: workspace.workingFolder,
           },

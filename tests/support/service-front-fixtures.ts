@@ -75,7 +75,7 @@ export function mustRun(command: readonly string[], cwd: string): void {
   }
 }
 
-export function compileServiceFront(options: {
+function compileServiceFront(options: {
   readonly repoRoot: string;
   readonly cwd: string;
   readonly outfile: string;
@@ -112,7 +112,7 @@ export function compileServiceFront(options: {
   );
 }
 
-export function compileReleaseShapedBin(options: {
+function compileServiceFrontTestBin(options: {
   readonly root: string;
   readonly outfile: string;
   readonly policyPath: string;
@@ -186,7 +186,7 @@ export function serviceRuleOf(
   };
 }
 
-export function servicePolicyOf(
+function servicePolicyOf(
   serviceRules: readonly Readonly<Record<string, unknown>>[],
 ): unknown {
   return {
@@ -267,7 +267,7 @@ export function setupServiceFrontWorkspace(
 
   const rootBin = join(root, "credentials-bin");
   const agentBin = join(root, "credentials-agent-bin");
-  compileReleaseShapedBin({
+  compileServiceFrontTestBin({
     root,
     outfile: rootBin,
     policyPath,
@@ -275,7 +275,7 @@ export function setupServiceFrontWorkspace(
     workspace: folders,
     hostUid: 0,
   });
-  compileReleaseShapedBin({
+  compileServiceFrontTestBin({
     root,
     outfile: agentBin,
     policyPath,

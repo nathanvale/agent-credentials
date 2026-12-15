@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import ts from "typescript";
 import { runBuildRelease } from "../../scripts/build-release.ts";
 import { checkSecretZeroization } from "../../scripts/native-source-scan.ts";
 import {
@@ -59,7 +60,7 @@ function resultOf(standardOutput: string): Readonly<Record<string, unknown>> {
 }
 
 describe.if(process.platform === "darwin" && !runsAsRoot)(
-  "Service front hand-off with release-shaped binaries",
+  "Service front hand-off",
   () => {
     let workspace: ServiceFrontWorkspace | undefined;
 
@@ -338,6 +339,68 @@ describe.if(process.platform === "darwin" && !runsAsRoot)(
 );
 
 describe("Service front source gates", () => {
+  const forbiddenLaunchdHelpers = [
+    "compileTestBinary",
+    "compileServiceFront",
+    "compileReleaseShapedBin",
+    "buildPauseControl",
+  ] as const;
+
+  const forbiddenLaunchdTokens = [
+    "CRED_TEST_PAUSE_FOLDER",
+    "CRED_TEST_SERVICE_USER_SELF",
+    "CRED_TEST_KEYCHAIN_PATH",
+    "BUILD_KEYCHAIN_SECRET_VALUE",
+    "in-memory-test",
+  ] as const;
+
+  function findTestOnlyLaunchdWiring(
+    sourceText: string,
+    options: { readonly requireReleaseBuild: boolean },
+  ): string[] {
+    const sourceFile = ts.createSourceFile(
+      "launchd-fixture.ts",
+      sourceText,
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const findings: string[] = [];
+    let callsRunBuildRelease = false;
+
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === "runBuildRelease"
+      ) {
+        callsRunBuildRelease = true;
+      }
+      if (ts.isIdentifier(node)) {
+        for (const helper of forbiddenLaunchdHelpers) {
+          if (node.text === helper) findings.push(`helper:${helper}`);
+        }
+      }
+      if (
+        ts.isStringLiteral(node) ||
+        ts.isNoSubstitutionTemplateLiteral(node) ||
+        ts.isTemplateHead(node) ||
+        ts.isTemplateMiddle(node) ||
+        ts.isTemplateTail(node)
+      ) {
+        for (const token of forbiddenLaunchdTokens) {
+          if (node.text.includes(token)) findings.push(`token:${token}`);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+
+    if (options.requireReleaseBuild && !callsRunBuildRelease) {
+      findings.push("missing:runBuildRelease");
+    }
+    return [...new Set(findings)].sort();
+  }
+
   test("native/service-front.c wipes its launch plan with memset_s, and the gate notices when the wipe is gone", () => {
     const source = readFileSync(
       join(repoRoot, "native", "service-front.c"),
@@ -351,5 +414,74 @@ describe("Service front source gates", () => {
     );
     expect(withoutWipe).not.toBe(source);
     expect(checkSecretZeroization(withoutWipe, "launch_plan")).toBe(false);
+  });
+
+  test("launchd root fixture uses build:release with zero test-only defines or baked-in secrets, and each seeded fault fails", () => {
+    const cleanSource =
+      'import { runBuildRelease } from "../../scripts/build-release.ts";\nawait runBuildRelease(["--out-dir", "/tmp/out"], "/repo");\n';
+    expect(
+      findTestOnlyLaunchdWiring(cleanSource, { requireReleaseBuild: true }),
+    ).toEqual([]);
+    expect(
+      findTestOnlyLaunchdWiring("export const empty = 1;\n", {
+        requireReleaseBuild: true,
+      }),
+    ).toEqual(["missing:runBuildRelease"]);
+
+    for (const helper of forbiddenLaunchdHelpers) {
+      expect(
+        findTestOnlyLaunchdWiring(`${cleanSource}${helper}();\n`, {
+          requireReleaseBuild: true,
+        }),
+      ).toEqual([`helper:${helper}`]);
+    }
+    for (const token of forbiddenLaunchdTokens) {
+      expect(
+        findTestOnlyLaunchdWiring(
+          `${cleanSource}const flag = \`-D${token}=\${value}\`;\n`,
+          { requireReleaseBuild: true },
+        ),
+      ).toEqual([`token:${token}`]);
+    }
+
+    const launchdFixtureSource = readFileSync(
+      join(repoRoot, "tests", "support", "service-launch-root-fixtures.ts"),
+      "utf8",
+    );
+    expect(
+      findTestOnlyLaunchdWiring(launchdFixtureSource, {
+        requireReleaseBuild: true,
+      }),
+    ).toEqual([]);
+
+    const launchdTestSource = readFileSync(
+      join(repoRoot, "tests", "contract", "service-launch-root.test.ts"),
+      "utf8",
+    );
+    expect(
+      findTestOnlyLaunchdWiring(launchdTestSource, {
+        requireReleaseBuild: false,
+      }),
+    ).toEqual([]);
+
+    const frontFixtureSource = readFileSync(
+      join(repoRoot, "tests", "support", "service-front-fixtures.ts"),
+      "utf8",
+    );
+    const frontFixtureAst = ts.createSourceFile(
+      "service-front-fixtures.ts",
+      frontFixtureSource,
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const claimsReleaseShaped: string[] = [];
+    const checkFrontNames = (node: ts.Node): void => {
+      if (ts.isIdentifier(node) && node.text === "compileReleaseShapedBin") {
+        claimsReleaseShaped.push(node.text);
+      }
+      ts.forEachChild(node, checkFrontNames);
+    };
+    checkFrontNames(frontFixtureAst);
+    expect(claimsReleaseShaped).toEqual([]);
   });
 });
