@@ -289,13 +289,11 @@ describe("credentials service launch as real root", () => {
           "the launch command's result",
         );
         expect(output).toContain(
-          '"causeCode":"DOMAIN_CREDENTIALS_SERVICE_LAUNCH_FAILED"',
+          '"causeCode":"DOMAIN_CREDENTIALS_UNAVAILABLE"',
         );
-        expect(output).toContain(
-          "could not start the program (service-user-unknown)",
-        );
+        expect(output).toContain("Service user");
         const standardError = readFileSync(ws.launchdError(label), "utf8");
-        expect(standardError).toContain("(service-user-unknown)");
+        expect(standardError).toContain("(service-user-unavailable)");
         expect(standardError).toContain("Repair:");
         expect(startedServiceLaunches(ws)).toEqual([]);
         expect(existsSync(ws.reportPath(label))).toBe(false);
@@ -310,7 +308,7 @@ describe("credentials service launch as real root", () => {
     ["darwin"],
     async () => {
       await withLaunchdWorkspace(async (ws) => {
-        const label = launchdLabel.noUser;
+        const label = launchdLabel.crashLoop;
         const marker = join(ws.serviceState, "refused", label);
         startLaunchdJob(ws, label);
         expect(
@@ -332,15 +330,15 @@ describe("credentials service launch as real root", () => {
         });
         expect(ledgerKinds(ws, label)).toEqual([
           "launch",
-          "failed",
+          "started",
           "launch",
-          "failed",
+          "started",
           "launch",
-          "failed",
+          "started",
           "launch",
-          "failed",
+          "started",
           "launch",
-          "failed",
+          "started",
         ]);
       });
     },

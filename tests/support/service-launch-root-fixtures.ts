@@ -23,6 +23,7 @@ import {
 import { serverProbeSource } from "./service-front-sources.ts";
 import {
   createServiceAccounts,
+  createServiceUser,
   extraGroupName,
   removeServiceAccounts,
 } from "./service-launch-root-accounts.ts";
@@ -30,6 +31,7 @@ import {
 export const launchdLabel = {
   starts: "actest-launchd",
   noUser: "actest-no-user",
+  crashLoop: "actest-crash-loop",
   missingKey: "actest-missing-key",
 } as const;
 
@@ -43,6 +45,13 @@ const systemKeychainPath = join("/", "Library", "Keychains", "System.keychain");
 const keychainService = "actest.service";
 const keychainAccount = "server-key";
 const serviceUserName = `_ac-${launchdLabel.starts}`;
+const crashLoopUserName = `_ac-${launchdLabel.crashLoop}`;
+const missingKeyUserName = `_ac-${launchdLabel.missingKey}`;
+const managedServiceUsers = [
+  serviceUserName,
+  crashLoopUserName,
+  missingKeyUserName,
+] as const;
 const stateOwnedMark = ".actest-created";
 
 export type LaunchdWorkspace = {
@@ -237,7 +246,7 @@ export function sweepLaunchdWorkspace(): void {
   stopLaunchdJobs();
   removeTestTrustAnchor();
   removeTestKeychainItem();
-  removeServiceAccounts(serviceUserName);
+  removeServiceAccounts(managedServiceUsers);
   if (existsSync(join(serviceFolders.state.value, stateOwnedMark))) {
     rmSync(serviceFolders.state.value, { recursive: true, force: true });
   }
@@ -261,17 +270,23 @@ export async function setupLaunchdWorkspace(
   sweepLaunchdWorkspace();
   makeFolder(base, 0o755);
   const accounts = createServiceAccounts(base, serviceUserName);
+  const crashLoopAccount = createServiceUser(base, crashLoopUserName);
+  const missingKeyAccount = createServiceUser(base, missingKeyUserName);
 
   const workingFolder = join(base, "work");
+  const crashLoopWorkingFolder = join(base, "work-crash-loop");
+  const missingKeyWorkingFolder = join(base, "work-missing-key");
   const binFolder = join(base, "bin");
   const launchdLogsFolder = join(base, "launchd-logs");
   makeFolder(binFolder, 0o755);
   makeFolder(join(base, "server"), 0o755);
-  makeFolder(launchdLogsFolder, 0o755);
+  makeFolder(launchdLogsFolder, 0o1777);
   makeFolder(serviceFolders.log.value, 0o755);
   makeFolder(serviceFolders.run.value, 0o700);
   prepareServiceStateParent();
   makeFolder(workingFolder, 0o750, accounts.serviceUid);
+  makeFolder(crashLoopWorkingFolder, 0o750, crashLoopAccount.uid);
+  makeFolder(missingKeyWorkingFolder, 0o750, missingKeyAccount.uid);
   makeFolder(join(base, "reports"), 0o755, accounts.serviceUid);
 
   const serverSource = join(base, "server-probe.c");
@@ -293,15 +308,32 @@ export async function setupLaunchdWorkspace(
     serviceRules: [
       serviceRuleOf(placement, launchdLabel.starts),
       serviceRuleOf(placement, launchdLabel.noUser),
-      serviceRuleOf(placement, launchdLabel.missingKey, {
-        secrets: [
-          {
-            scope: "actest-scope",
-            reference: `keychain://${keychainService}/absent-key`,
-            delivery: { kind: "env", variable: "ACTEST_ABSENT_KEY" },
-          },
-        ],
-      }),
+      serviceRuleOf(
+        {
+          serverBin: join("/", "usr", "bin", "false"),
+          reportPath,
+          workingFolder: crashLoopWorkingFolder,
+        },
+        launchdLabel.crashLoop,
+        { args: [] },
+      ),
+      serviceRuleOf(
+        {
+          serverBin,
+          reportPath,
+          workingFolder: missingKeyWorkingFolder,
+        },
+        launchdLabel.missingKey,
+        {
+          secrets: [
+            {
+              scope: "actest-scope",
+              reference: `keychain://${keychainService}/absent-key`,
+              delivery: { kind: "env", variable: "ACTEST_ABSENT_KEY" },
+            },
+          ],
+        },
+      ),
     ],
   });
   chownSync(policyFolder, 0, 0);
