@@ -10,14 +10,12 @@ import {
   type CredentialAdapter,
   type SecretScopeSettings,
 } from "../shared/credential-adapter.ts";
-import {
-  execCommandName,
-  formatAdapterVerificationRefusal,
-} from "../shared/credential-causes.ts";
+import { execCommandName } from "../shared/credential-causes.ts";
 import {
   type AccessRule,
+  checkScopeAdapter,
   type CredentialPolicySeam,
-  matchScopeAdapter,
+  readPolicyForLabel,
 } from "../shared/credential-policy.ts";
 import {
   type BuildSettings,
@@ -120,17 +118,16 @@ export async function matchExecRule(
         "The --label value is not a valid secret label. Repair: pass a 1 to 64 character lowercase label of letters, digits, and hyphens starting with a letter or digit, then rerun.",
     };
 
-  const loaded = policySeam.read(settings.policyPath);
-  if (!loaded.ok)
-    return {
-      ok: false,
-      causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-      message: "The host credential policy is invalid.",
-    };
+  const policyRead = readPolicyForLabel(
+    policySeam,
+    settings.policyPath,
+    label.value,
+  );
+  if (!policyRead.ok) return policyRead;
 
   const rule = policySeam.match(
-    loaded.policy,
-    label,
+    policyRead.policy,
+    policyRead.label,
     input["--program"],
     input["--arg"] ?? [],
   );
@@ -168,28 +165,20 @@ export async function matchExecRule(
       };
   }
 
-  const resolvedAdapter = matchScopeAdapter(
-    loaded.policy,
+  const checked = await checkScopeAdapter(
+    policyRead.policy,
     rule.scope,
     settings.adapters,
+    programs,
+    "access rule",
   );
-  if (resolvedAdapter === undefined)
-    return {
-      ok: false,
-      causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-      message: "The access rule's credential adapter is not registered.",
-    };
-  const { scopeSettings, adapter } = resolvedAdapter;
-
-  const verified = await adapter.verify(programs);
-  if (!verified.ok)
-    return {
-      ok: false,
-      causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-      message: formatAdapterVerificationRefusal(adapter.name),
-    };
-
-  return { ok: true, rule, scopeSettings, adapter };
+  if (!checked.ok) return checked;
+  return {
+    ok: true,
+    rule,
+    scopeSettings: checked.scopeSettings,
+    adapter: checked.adapter,
+  };
 }
 
 function prepareSecretDelivery(

@@ -1,20 +1,24 @@
+import type { ProgramsCapability } from "agent-cli-kernel";
 import type {
   AdapterRegistry,
   CredentialAdapter,
   SecretScopeSettings,
 } from "./credential-adapter.ts";
-import type {
-  AbsolutePath,
-  Milliseconds,
-  RuleDigest,
-  SafeEnvVarName,
-  SecretLabel,
-  SecretReference,
-  SecretScope,
-  SshHost,
-  SshHostKey,
-  SshHostService,
-  SshUser,
+import { formatAdapterVerificationRefusal } from "./credential-causes.ts";
+import type { ServiceUser } from "./launch-plan.ts";
+import {
+  type AbsolutePath,
+  type Milliseconds,
+  readSecretLabel,
+  type RuleDigest,
+  type SafeEnvVarName,
+  type SecretLabel,
+  type SecretReference,
+  type SecretScope,
+  type SshHost,
+  type SshHostKey,
+  type SshHostService,
+  type SshUser,
 } from "./secret-references.ts";
 
 export type SecretDelivery =
@@ -48,10 +52,24 @@ export type SshAccessRule = {
   readonly timeoutMs: Milliseconds;
 };
 
+export type ServiceRule = {
+  readonly label: SecretLabel;
+  readonly name: string;
+  readonly scope: SecretScope;
+  readonly reference: SecretReference;
+  readonly serviceUser: ServiceUser;
+  readonly executable: AbsolutePath;
+  readonly args: readonly string[];
+  readonly workingFolder: AbsolutePath;
+  readonly delivery: Extract<SecretDelivery, { readonly kind: "env" }>;
+  readonly digest: RuleDigest;
+};
+
 export type CredentialPolicy = {
   readonly scopes: ReadonlyMap<string, SecretScopeSettings>;
   readonly rules: readonly AccessRule[];
   readonly sshRules: readonly SshAccessRule[];
+  readonly serviceRules: readonly ServiceRule[];
 };
 
 export type CredentialPolicyRead =
@@ -81,6 +99,13 @@ export type CredentialPolicySeam = {
   ) => TripwireCheck;
 };
 
+export function matchServiceRule(
+  policy: CredentialPolicy,
+  label: SecretLabel,
+): ServiceRule | undefined {
+  return policy.serviceRules.find((rule) => rule.label.value === label.value);
+}
+
 export function matchScopeAdapter(
   policy: CredentialPolicy,
   scope: SecretScope,
@@ -96,4 +121,78 @@ export function matchScopeAdapter(
   const adapter = adapters.get(scopeSettings.adapter);
   if (adapter === undefined) return undefined;
   return { scopeSettings, adapter };
+}
+
+type LabelPolicyRead =
+  | {
+      readonly ok: true;
+      readonly label: SecretLabel;
+      readonly policy: CredentialPolicy;
+    }
+  | {
+      readonly ok: false;
+      readonly causeCode:
+        | "DOMAIN_CREDENTIALS_UNAPPROVED"
+        | "DOMAIN_CREDENTIALS_POLICY_INVALID";
+      readonly message: string;
+    };
+
+export function readPolicyForLabel(
+  policySeam: Pick<CredentialPolicySeam, "read">,
+  policyPath: AbsolutePath,
+  rawLabel: string,
+): LabelPolicyRead {
+  const label = readSecretLabel(rawLabel);
+  if (label === undefined)
+    return {
+      ok: false,
+      causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
+      message: "The secret label is not valid.",
+    };
+  const loaded = policySeam.read(policyPath);
+  if (!loaded.ok)
+    return {
+      ok: false,
+      causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
+      message: "The host credential policy is invalid.",
+    };
+  return { ok: true, label, policy: loaded.policy };
+}
+
+type ScopeAdapterCheck =
+  | {
+      readonly ok: true;
+      readonly scopeSettings: SecretScopeSettings;
+      readonly adapter: CredentialAdapter;
+    }
+  | {
+      readonly ok: false;
+      readonly causeCode:
+        | "DOMAIN_CREDENTIALS_POLICY_INVALID"
+        | "DOMAIN_CREDENTIALS_UNAVAILABLE";
+      readonly message: string;
+    };
+
+export async function checkScopeAdapter(
+  policy: CredentialPolicy,
+  scope: SecretScope,
+  adapters: AdapterRegistry,
+  programs: ProgramsCapability,
+  ruleKind: "access rule" | "Service rule",
+): Promise<ScopeAdapterCheck> {
+  const resolved = matchScopeAdapter(policy, scope, adapters);
+  if (resolved === undefined)
+    return {
+      ok: false,
+      causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
+      message: `The ${ruleKind}'s credential adapter is not registered.`,
+    };
+  const verified = await resolved.adapter.verify(programs);
+  if (!verified.ok)
+    return {
+      ok: false,
+      causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+      message: formatAdapterVerificationRefusal(resolved.adapter.name),
+    };
+  return { ok: true, ...resolved };
 }

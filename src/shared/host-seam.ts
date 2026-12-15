@@ -8,6 +8,7 @@ import type {
 } from "agent-cli-kernel";
 import { programDetails } from "agent-cli-kernel/addons/programs";
 import type { AdapterRegistry } from "./credential-adapter.ts";
+import type { ServiceFrontSeam } from "./launch-plan.ts";
 import {
   type AbsolutePath,
   type PolicyDigest,
@@ -36,6 +37,13 @@ export type BuildSettings = {
   readonly runnerUser?: { readonly uid: number; readonly gid: number };
   readonly programsAddon?: RunAddon<ProgramsCapability>;
   readonly shutdownSignal?: AbortSignal;
+  readonly serviceFront?: ServiceFrontSeam;
+  readonly serviceFolders?: ServiceFolders;
+};
+
+export type ServiceFolders = {
+  readonly log: AbsolutePath;
+  readonly run: AbsolutePath;
 };
 
 export function buildChildEnvironment(

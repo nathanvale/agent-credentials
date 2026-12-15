@@ -93,7 +93,7 @@ function isMacosRunner(runsOn: unknown): boolean {
   );
 }
 
-function extractShellCommands(run: string): readonly string[] {
+export function extractShellCommands(run: string): readonly string[] {
   const commands: string[] = [];
   let current = "";
   for (const rawLine of run.split("\n")) {

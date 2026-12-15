@@ -3,8 +3,10 @@ import { dirname, join } from "node:path";
 import { buildDesktopAppAdapter } from "../adapters/desktop-app-adapter.ts";
 import { buildInMemoryTestAdapter } from "../adapters/in-memory-test-adapter.ts";
 import { buildKeychainAdapter } from "../adapters/keychain-adapter.ts";
+import { sharedKeychainPipe } from "../adapters/keychain-pipe.ts";
 import { buildSha256Verifier } from "../adapters/one-password-cli.ts";
 import { buildServiceAccountAdapter } from "../adapters/service-account-adapter.ts";
+import { buildPipeServiceFront } from "../adapters/service-front-pipe.ts";
 import { type CredentialsCli, credentialsCli } from "../commands.ts";
 import { readTrustAnchor } from "../policy/trust-anchor.ts";
 import type {
@@ -15,7 +17,12 @@ import type {
   ReadKeychainSecret,
 } from "../shared/credential-adapter.ts";
 import type { CredentialPolicySeam } from "../shared/credential-policy.ts";
-import { buildHostSeam, type HostSeam } from "../shared/host-seam.ts";
+import {
+  buildHostSeam,
+  type HostSeam,
+  type ServiceFolders,
+} from "../shared/host-seam.ts";
+import type { ServiceFrontSeam } from "../shared/launch-plan.ts";
 import {
   type Milliseconds,
   type PolicyDigest,
@@ -38,6 +45,10 @@ declare const BUILD_KEYCHAIN_SECRET_VALUE: string | undefined;
 declare const BUILD_KEYCHAIN_RECORD_FILE: string | undefined;
 declare const BUILD_CHAIN_TOP: string | undefined;
 declare const BUILD_PLATFORM: string | undefined;
+declare const BUILD_HOST_UID: string | undefined;
+declare const BUILD_DIAGNOSTICS_HOME: string | undefined;
+declare const BUILD_SERVICE_LOG_FOLDER: string | undefined;
+declare const BUILD_SERVICE_RUN_FOLDER: string | undefined;
 
 type TestBuildHostOptions = {
   readonly userHome?: string;
@@ -79,6 +90,8 @@ type TestBuildSettings = TestBuildHostOptions &
     readonly stateRoot: string;
     readonly opPath: string;
     readonly expectedPolicyDigest?: PolicyDigest;
+    readonly serviceFront?: ServiceFrontSeam;
+    readonly serviceFolders?: ServiceFolders;
   };
 
 type TestTrustAnchorBuildSettings = TestBuildHostOptions &
@@ -243,6 +256,12 @@ export function testBuild(settings: TestBuildSettings): CredentialsCli {
       ...(settings.expectedPolicyDigest === undefined
         ? {}
         : { expectedPolicyDigest: settings.expectedPolicyDigest }),
+      ...(settings.serviceFront === undefined
+        ? {}
+        : { serviceFront: settings.serviceFront }),
+      ...(settings.serviceFolders === undefined
+        ? {}
+        : { serviceFolders: settings.serviceFolders }),
     },
     buildTestPolicyOverrides(settings),
   );
@@ -338,6 +357,38 @@ function compiledPlatformOverride():
   return parsed === undefined ? {} : { platform: parsed };
 }
 
+function compiledServiceOverrides(): Pick<
+  TestBuildSettings,
+  "uid" | "environment" | "serviceFolders"
+> {
+  return {
+    ...(typeof BUILD_HOST_UID === "string" && /^\d+$/.test(BUILD_HOST_UID)
+      ? { uid: Number(BUILD_HOST_UID) }
+      : {}),
+    ...(typeof BUILD_DIAGNOSTICS_HOME === "string"
+      ? { environment: { XDG_STATE_HOME: BUILD_DIAGNOSTICS_HOME } }
+      : {}),
+    ...(typeof BUILD_SERVICE_LOG_FOLDER === "string" &&
+    typeof BUILD_SERVICE_RUN_FOLDER === "string"
+      ? {
+          serviceFolders: {
+            log: requireAbsolutePath(BUILD_SERVICE_LOG_FOLDER, "log"),
+            run: requireAbsolutePath(BUILD_SERVICE_RUN_FOLDER, "run"),
+          },
+        }
+      : {}),
+  };
+}
+
+async function adoptServiceFront(): Promise<
+  Pick<TestBuildSettings, "serviceFront">
+> {
+  const pipe = sharedKeychainPipe();
+  return (await pipe.adopt())
+    ? { serviceFront: buildPipeServiceFront(pipe) }
+    : {};
+}
+
 function compiledTestSettings(): TestBuildSettings {
   const host = buildHostSeam();
   const policyPath =
@@ -377,6 +428,7 @@ function compiledTestSettings(): TestBuildSettings {
         }
       : {}),
     ...buildCompiledOptionalOverrides(),
+    ...compiledServiceOverrides(),
   };
 }
 
@@ -417,6 +469,9 @@ if (import.meta.main) {
       ),
     );
   } else {
-    await runBuild(() => testBuild(compiledTestSettings()));
+    const serviceFront = await adoptServiceFront();
+    await runBuild(() =>
+      testBuild({ ...compiledTestSettings(), ...serviceFront }),
+    );
   }
 }

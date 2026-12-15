@@ -71,10 +71,21 @@ function commentProblems(root: string, files: readonly string[]): string[] {
   return problems;
 }
 
-const secretHandlingNativeFiles = new Set([
-  "native/native-launcher.c",
-  "native/keychain-provisioner.c",
+const secretHandlingNativeFiles: ReadonlyMap<string, string> = new Map([
+  ["native/native-launcher.c", "secret_buffer"],
+  ["native/keychain-provisioner.c", "secret_buffer"],
+  ["native/service-front.c", "launch_plan"],
 ]);
+
+export function nativeLauncherSources(root: string): string[] {
+  return [
+    "root-chain.c",
+    "keychain-pipe-frame.c",
+    "launch-plan-frame.c",
+    "service-front.c",
+    "native-launcher.c",
+  ].map((name) => join(root, "native", name));
+}
 
 function secretZeroizationProblems(
   root: string,
@@ -83,11 +94,12 @@ function secretZeroizationProblems(
   const problems: string[] = [];
   for (const file of files) {
     const displayPath = relative(root, file);
-    if (!secretHandlingNativeFiles.has(displayPath)) continue;
+    const buffer = secretHandlingNativeFiles.get(displayPath);
+    if (buffer === undefined) continue;
     const source = readFileSync(file, "utf8");
-    if (!checkSecretZeroization(source)) {
+    if (!checkSecretZeroization(source, buffer)) {
       problems.push(
-        `${displayPath} is missing #define __STDC_WANT_LIB_EXT1__ 1 or an active memset_s(secret_buffer, ...) call. Repair: define __STDC_WANT_LIB_EXT1__ 1 before <string.h> and wipe secret_buffer with memset_s in active code, then rerun bun run check:native.`,
+        `${displayPath} is missing #define __STDC_WANT_LIB_EXT1__ 1 or an active memset_s(${buffer}, ...) call. Repair: define __STDC_WANT_LIB_EXT1__ 1 before <string.h> and wipe ${buffer} with memset_s in active code, then rerun bun run check:native.`,
       );
     }
   }
@@ -196,6 +208,7 @@ function compileAndAnalyzeDarwin(
 ): string[] {
   const rootChainSource = join(root, "native", "root-chain.c");
   const launcherSource = join(root, "native", "native-launcher.c");
+  const serviceFrontSource = join(root, "native", "service-front.c");
   const provisionerSource = join(root, "native", "keychain-provisioner.c");
   const sharedSources = existsSync(rootChainSource) ? [rootChainSource] : [];
   const targetDefine =
@@ -224,14 +237,28 @@ function compileAndAnalyzeDarwin(
         ...openSsfC17Flags,
         restrictFlag,
         targetDefine,
-        ...sharedSources,
-        frameSource,
-        launcherSource,
+        ...(existsSync(serviceFrontSource)
+          ? nativeLauncherSources(root)
+          : [...sharedSources, frameSource, launcherSource]),
         "-o",
         join(tempDir, "native-launcher"),
       ],
       analyzeFlags: [targetDefine],
       plistPath: join(tempDir, "native-launcher.plist"),
+    },
+    {
+      source: serviceFrontSource,
+      label: "native/service-front.c",
+      compileCommand: [
+        ccPath,
+        ...openSsfC17Flags,
+        "-c",
+        serviceFrontSource,
+        "-o",
+        join(tempDir, "service-front.o"),
+      ],
+      analyzeFlags: [],
+      plistPath: join(tempDir, "service-front.plist"),
     },
     {
       source: provisionerSource,
@@ -270,36 +297,39 @@ function compileAndAnalyzeProblems(
   const problems: string[] = [];
   const tempDir = mkdtempSync(join(tmpdir(), "ac-check-native-"));
   try {
-    const compileFrame = runCompilerCommand(
-      [
-        ccPath,
-        ...openSsfC17Flags,
-        "-c",
-        frameSource,
-        "-o",
-        join(tempDir, "keychain-pipe-frame.o"),
-      ],
-      root,
-      "check:native compile native/keychain-pipe-frame.c",
-    );
-    if (compileFrame !== undefined) problems.push(compileFrame);
-    if (clangPath !== null) {
-      const analyzeFrame = runCompilerCommand(
+    for (const name of ["keychain-pipe-frame", "launch-plan-frame"]) {
+      const source = join(root, "native", `${name}.c`);
+      if (!existsSync(source)) continue;
+      const compiled = runCompilerCommand(
+        [
+          ccPath,
+          ...openSsfC17Flags,
+          "-c",
+          source,
+          "-o",
+          join(tempDir, `${name}.o`),
+        ],
+        root,
+        `check:native compile native/${name}.c`,
+      );
+      if (compiled !== undefined) problems.push(compiled);
+      if (clangPath === null) continue;
+      const analyzed = runCompilerCommand(
         [
           clangPath,
           "-std=c17",
           "--analyze",
           "-Xanalyzer",
           "-analyzer-output=text",
-          frameSource,
+          source,
           "-o",
-          join(tempDir, "keychain-pipe-frame.plist"),
+          join(tempDir, `${name}.plist`),
         ],
         root,
-        "check:native clang --analyze native/keychain-pipe-frame.c",
+        `check:native clang --analyze native/${name}.c`,
         true,
       );
-      if (analyzeFrame !== undefined) problems.push(analyzeFrame);
+      if (analyzed !== undefined) problems.push(analyzed);
     }
     if (platform === "darwin") {
       problems.push(

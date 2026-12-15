@@ -148,6 +148,7 @@ uint32_t keychain_pipe_command_limit(
     return 0U;
   }
   const char *subcommand = NULL;
+  const char *subcommand_action = NULL;
   bool deadline_seen = false;
   for (int index = 1; index < argument_count; index += 1) {
     const char *token = arguments[index];
@@ -186,6 +187,7 @@ uint32_t keychain_pipe_command_limit(
         return 0U;
       }
       subcommand = token;
+      subcommand_action = index + 1 < argument_count ? arguments[index + 1] : NULL;
     }
   }
   if (subcommand == NULL) {
@@ -197,7 +199,24 @@ uint32_t keychain_pipe_command_limit(
   if (strcmp(subcommand, "check") == 0) {
     return KEYCHAIN_PIPE_READINESS_LIMIT;
   }
+  if (strcmp(subcommand, "service") == 0 && subcommand_action != NULL &&
+      strcmp(subcommand_action, "launch") == 0) {
+    return KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT;
+  }
   return 0U;
+}
+
+_Static_assert(
+    KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT != KEYCHAIN_PIPE_EXEC_LIMIT &&
+        KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT != KEYCHAIN_PIPE_READINESS_LIMIT &&
+        KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT != 0U,
+    "the service launch route is told apart by its own limit");
+
+bool keychain_pipe_service_launch(
+    int argument_count,
+    const char *const *arguments) {
+  return keychain_pipe_command_limit(argument_count, arguments) ==
+         KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT;
 }
 
 uint32_t keychain_pipe_read_limit(const uint8_t source[4]) {

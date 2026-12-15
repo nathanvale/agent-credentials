@@ -298,6 +298,7 @@ export function compileTestBinary(options: {
   readonly keychainRecordFile?: string;
   readonly allowAutoloadBunfig?: boolean;
   readonly allowAutoloadDotenv?: boolean;
+  readonly extraDefines?: Readonly<Record<string, string>>;
 }): { readonly exitCode: number; readonly stderr: string } {
   const args: string[] = [process.execPath, "build", "--compile"];
   if (options.allowAutoloadBunfig !== true) {
@@ -335,6 +336,9 @@ export function compileTestBinary(options: {
       "--define",
       `BUILD_KEYCHAIN_RECORD_FILE=${JSON.stringify(options.keychainRecordFile)}`,
     );
+  }
+  for (const [name, value] of Object.entries(options.extraDefines ?? {})) {
+    args.push("--define", `${name}=${JSON.stringify(value)}`);
   }
   args.push(
     options.entryFile ?? join(repoRoot, "src/builds/test.ts"),

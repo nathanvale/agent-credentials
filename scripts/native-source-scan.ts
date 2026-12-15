@@ -366,7 +366,10 @@ function partitionPreprocessorBlocks(code: string): PreprocessorScan {
   };
 }
 
-export function checkSecretZeroization(source: string): boolean {
+export function checkSecretZeroization(
+  source: string,
+  buffer = "secret_buffer",
+): boolean {
   const singleSpace = scanCSource(source).withoutStringsSingleSpace;
   const scanned = partitionPreprocessorBlocks(joinCLineSplices(singleSpace));
   if (!scanned.ok) return false;
@@ -383,10 +386,9 @@ export function checkSecretZeroization(source: string): boolean {
     /^[ \t]*(?:#|%:)[ \t]*undef[ \t]+__STDC_WANT_LIB_EXT1__\b/m.test(
       scanned.possiblyActive,
     );
-  const hasSecretBufferWipe =
-    /\bmemset_s\s*\(\s*secret_buffer\s*,\s*sizeof\s*\(\s*secret_buffer\s*\)\s*,\s*0\s*,\s*sizeof\s*\(\s*secret_buffer\s*\)\s*\)/.test(
-      scanned.definitelyActive,
-    );
+  const size = `sizeof\\s*\\(\\s*${buffer}\\s*\\)`;
+  const wipe = `\\bmemset_s\\s*\\(\\s*&?\\s*${buffer}\\s*,\\s*${size}\\s*,\\s*0\\s*,\\s*${size}\\s*\\)`;
+  const hasSecretBufferWipe = new RegExp(wipe).test(scanned.definitelyActive);
   return hasAnnexKDefine && !hasAnnexKUndef && hasSecretBufferWipe;
 }
 

@@ -44,13 +44,14 @@ import {
 } from "./root-chain.ts";
 import { checkCallerFolderTripwirePath, ruleDigest } from "./rules.ts";
 import { readSecretScopes } from "./secret-scopes.ts";
+import { readServiceRules } from "./service-rules.ts";
 import {
   matchSecretReference,
   matchSshAccessRule,
   readSshAccessRules,
 } from "./ssh-access-rules.ts";
 
-const rootKeys = new Set(["scopes", "rules", "sshRules"]);
+const rootKeys = new Set(["scopes", "rules", "sshRules", "serviceRules"]);
 const stdinDeliveryKeys = new Set(["kind"]);
 const envDeliveryKeys = new Set(["kind", "variable"]);
 const ruleKeys = new Set([
@@ -386,12 +387,23 @@ export function readCredentialPolicy(
     return { ok: false, reason: "policy-ssh-rule-invalid" };
   }
 
+  const serviceRules = readServiceRules(
+    root.get("serviceRules"),
+    scopes,
+    adapters,
+    seenLabels,
+  );
+  if (serviceRules === undefined) {
+    return { ok: false, reason: "policy-service-rule-invalid" };
+  }
+
   return {
     ok: true,
     policy: Object.freeze({
       scopes,
       rules: Object.freeze(rules),
       sshRules,
+      serviceRules,
     }),
   };
 }

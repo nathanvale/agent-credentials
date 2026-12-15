@@ -23,7 +23,9 @@ const forbiddenCharacters = /[–—\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const negationWords = /\b(?:never|not|no|don't|avoid|without)\b/i;
 const readOnlyHeading = "Inspect (read-only)";
 const deliveryHeading = "Deliver secrets (external)";
+const serviceHeading = "Run services (root only)";
 const groupOfEveryRoute = {
+  "service,launch": serviceHeading,
   check: readOnlyHeading,
   pending: readOnlyHeading,
   exec: deliveryHeading,
@@ -148,6 +150,7 @@ describe("credentials help: summary, Agent start block, Help groups, and version
     expect(declared.groups).toEqual(groupOfEveryRoute);
     expectHelpLine(readOnlyHeading, 64);
     expectHelpLine(deliveryHeading, 64);
+    expectHelpLine(serviceHeading, 64);
   });
 
   test("the buildCliContract discovery contract reports the package.json version", async () => {
