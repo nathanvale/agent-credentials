@@ -20,10 +20,10 @@ import {
   readProgramOutcome,
 } from "../shared/host-seam.ts";
 import {
-  type DeliveredSecretSet,
+  type DeliveredSecrets,
   formatSecretBindingFailure,
   readSecretBindings,
-} from "../shared/secret-bindings-reader.ts";
+} from "../shared/read-secret-bindings.ts";
 import {
   readSecretLabel,
   type SafeEnvVarName,
@@ -31,8 +31,8 @@ import {
 import {
   type ExecRunOutcome,
   type ExecRunState,
-  mapTransactionRefusal,
-  resolveExecRunOutcome,
+  mapExecRunOutcome,
+  mapStateRefusal,
 } from "./exec-outcome.ts";
 
 const childOutputLimitBytes = 4_096;
@@ -142,7 +142,7 @@ export async function matchExecRule(
 }
 
 function prepareSecretDeliveries(
-  secrets: DeliveredSecretSet,
+  secrets: DeliveredSecrets,
   userHome: BuildSettings["host"]["userHome"],
 ): {
   readonly stdinBytes: Uint8Array | undefined;
@@ -309,8 +309,8 @@ export async function runExecRule(
   );
 
   if (outcome.kind !== "ran") {
-    return mapTransactionRefusal(outcome);
+    return mapStateRefusal(outcome);
   }
 
-  return resolveExecRunOutcome(runState, outcome.proof);
+  return mapExecRunOutcome(runState, outcome.proof);
 }

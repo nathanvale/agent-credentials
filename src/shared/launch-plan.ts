@@ -1,4 +1,4 @@
-import { maxSecretBindingsPerRule } from "./credential-policy.ts";
+import { secretBindingLimit } from "./credential-policy.ts";
 import type {
   AbsolutePath,
   SafeEnvVarName,
@@ -103,7 +103,7 @@ const pathLimitBytes = 1_023;
 const argumentLimitBytes = 4_096;
 const argumentCountLimit = 64;
 const argumentTextLimitBytes = 16_384;
-const secretCountLimit = maxSecretBindingsPerRule;
+const secretCountLimit = secretBindingLimit;
 const secretLimitBytes = 48 * 1_024;
 
 function utf8(text: string): Uint8Array {

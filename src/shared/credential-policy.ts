@@ -24,7 +24,7 @@ import {
 
 const secretPositionBrand: unique symbol = Symbol("SecretPosition");
 
-export const maxSecretBindingsPerRule = 8;
+export const secretBindingLimit = 8;
 
 export type SecretPosition = {
   readonly [secretPositionBrand]: "SecretPosition";
@@ -36,7 +36,7 @@ export function readSecretPosition(raw: unknown): SecretPosition | undefined {
     typeof raw !== "number" ||
     !Number.isSafeInteger(raw) ||
     raw < 0 ||
-    raw >= maxSecretBindingsPerRule
+    raw >= secretBindingLimit
   ) {
     return undefined;
   }
@@ -59,7 +59,7 @@ type EnvSecretDelivery = {
 
 export type SecretDelivery = StdinSecretDelivery | EnvSecretDelivery;
 
-export type StdinSecretBinding = {
+export type StandardInputSecretBinding = {
   readonly position: SecretPosition;
   readonly scope: SecretScope;
   readonly reference: SecretReference;
@@ -73,22 +73,22 @@ export type EnvSecretBinding = {
   readonly delivery: EnvSecretDelivery;
 };
 
-export type SecretBinding = StdinSecretBinding | EnvSecretBinding;
+export type SecretBinding = StandardInputSecretBinding | EnvSecretBinding;
 
-export type EnvOnlySecretBindings = {
+export type EnvSecretBindings = {
   readonly kind: "env-only";
   readonly env: readonly [EnvSecretBinding, ...EnvSecretBinding[]];
 };
 
 type StdinAndEnvSecretBindings = {
   readonly kind: "stdin-and-env";
-  readonly stdin: StdinSecretBinding;
+  readonly stdin: StandardInputSecretBinding;
   readonly env: readonly EnvSecretBinding[];
 };
 
-export type SecretBindings = EnvOnlySecretBindings | StdinAndEnvSecretBindings;
+export type SecretBindings = EnvSecretBindings | StdinAndEnvSecretBindings;
 
-export function orderedSecretBindings(
+export function readRuleSecretBindings(
   bindings: SecretBindings,
 ): readonly [SecretBinding, ...SecretBinding[]] {
   switch (bindings.kind) {
@@ -157,11 +157,11 @@ export type ServiceRule = {
   readonly executable: AbsolutePath;
   readonly args: readonly string[];
   readonly workingFolder: AbsolutePath;
-  readonly secrets: EnvOnlySecretBindings;
+  readonly secrets: EnvSecretBindings;
   readonly digest: RuleDigest;
 };
 
-export type FoundRule =
+type RuleMatch =
   | { readonly kind: "access"; readonly rule: AccessRule }
   | { readonly kind: "ssh-access"; readonly rule: SshAccessRule }
   | { readonly kind: "service"; readonly rule: ServiceRule }
@@ -174,11 +174,7 @@ export type CredentialPolicy = {
   readonly serviceRules: readonly ServiceRule[];
 };
 
-type CredentialPolicySection =
-  | "scopes"
-  | "rules"
-  | "sshRules"
-  | "serviceRules";
+type CredentialPolicySection = "scopes" | "rules" | "sshRules" | "serviceRules";
 
 export type CredentialPolicyFailure =
   | {
@@ -232,10 +228,10 @@ export type CredentialPolicySeam = {
   ) => TripwireCheck;
 };
 
-export function findRuleByLabel(
+export function matchRuleLabel(
   policy: CredentialPolicy,
   label: SecretLabel,
-): FoundRule {
+): RuleMatch {
   const accessRule = policy.rules.find(
     (rule) => rule.label.value === label.value,
   );
@@ -257,7 +253,7 @@ export function findRuleByLabel(
   return { kind: "not-found" };
 }
 
-export function matchesInvocation(
+export function matchInvocation(
   rule: AccessRule,
   invocation: {
     readonly program: string;
@@ -349,7 +345,7 @@ export async function checkRuleAdapters(
   const scopeNames: string[] = [];
   const seenScopes = new Set<string>();
 
-  for (const binding of orderedSecretBindings(bindings)) {
+  for (const binding of readRuleSecretBindings(bindings)) {
     const resolved = matchScopeAdapter(policy, binding.scope, adapters);
     if (resolved === undefined) {
       return {

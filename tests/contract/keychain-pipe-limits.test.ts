@@ -3,11 +3,11 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   buildKeychainPipe,
-  type KeychainPipeRoute,
-  keychainPipeRouteLimits,
-  resolveKeychainPipeRoute,
+  type KeychainPipeCommand,
+  keychainPipeCommandLimits,
+  readKeychainPipeCommand,
 } from "../../src/adapters/keychain-pipe.ts";
-import { maxSecretBindingsPerRule } from "../../src/shared/credential-policy.ts";
+import { secretBindingLimit } from "../../src/shared/credential-policy.ts";
 import { openSsfC17Flags } from "../../scripts/check-native.ts";
 import { testFolder } from "../support/test-folder.ts";
 
@@ -24,7 +24,7 @@ function readDefineU32(filePath: string, macroName: string): number {
   return Number.parseInt(match[1], 10);
 }
 
-function buildPipeDouble(options: { readonly route: KeychainPipeRoute }) {
+function buildPipeDouble(options: { readonly command: KeychainPipeCommand }) {
   const greeting = Buffer.from("ACLP0001", "ascii");
   let readQueue = Buffer.from(greeting);
   let sentFrames = 0;
@@ -32,7 +32,7 @@ function buildPipeDouble(options: { readonly route: KeychainPipeRoute }) {
   const pipe = buildKeychainPipe({
     platform: "darwin",
     fd: 3,
-    route: options.route,
+    command: options.command,
     isSocketFd: () => true,
     readFd: (_fd, buffer, offset, length) => {
       if (readQueue.length === 0) return Promise.resolve(0);
@@ -93,50 +93,45 @@ describe("keychain pipe route budgets contract", () => {
       "SECRET_COUNT_LIMIT",
     );
 
-    expect(maxSecretBindingsPerRule).toBe(8);
-    expect(cExecLimit).toBe(maxSecretBindingsPerRule);
-    expect(cServiceLaunchLimit).toBe(maxSecretBindingsPerRule);
-    expect(cSecretCountLimit).toBe(maxSecretBindingsPerRule);
+    expect(secretBindingLimit).toBe(8);
+    expect(cExecLimit).toBe(secretBindingLimit);
+    expect(cServiceLaunchLimit).toBe(secretBindingLimit);
+    expect(cSecretCountLimit).toBe(secretBindingLimit);
     expect(cSshLimit).toBe(1);
 
-    expect(cExecLimit).toBe(keychainPipeRouteLimits.exec.readLimit);
-    expect(cTokenLimit).toBe(keychainPipeRouteLimits.exec.tokenLimit);
-    expect(keychainPipeRouteLimits.exec.readinessLimit).toBe(0);
-    expect(keychainPipeRouteLimits.exec.allowLaunchPlan).toBe(false);
+    expect(cExecLimit).toBe(keychainPipeCommandLimits.exec.readLimit);
+    expect(cTokenLimit).toBe(keychainPipeCommandLimits.exec.tokenLimit);
+    expect(keychainPipeCommandLimits.exec.readinessLimit).toBe(0);
+    expect(keychainPipeCommandLimits.exec.allowLaunchPlan).toBe(false);
 
     expect(cServiceLaunchLimit).toBe(
-      keychainPipeRouteLimits["service-launch"].readLimit,
+      keychainPipeCommandLimits["service-launch"].readLimit,
     );
     expect(cTokenLimit).toBe(
-      keychainPipeRouteLimits["service-launch"].tokenLimit,
+      keychainPipeCommandLimits["service-launch"].tokenLimit,
     );
-    expect(keychainPipeRouteLimits["service-launch"].readinessLimit).toBe(0);
-    expect(keychainPipeRouteLimits["service-launch"].allowLaunchPlan).toBe(
+    expect(keychainPipeCommandLimits["service-launch"].readinessLimit).toBe(0);
+    expect(keychainPipeCommandLimits["service-launch"].allowLaunchPlan).toBe(
       true,
     );
 
-    expect(cSshLimit).toBe(keychainPipeRouteLimits.ssh.readLimit);
-    expect(keychainPipeRouteLimits.ssh.tokenLimit).toBe(1);
-    expect(keychainPipeRouteLimits.ssh.readinessLimit).toBe(0);
-    expect(keychainPipeRouteLimits.ssh.allowLaunchPlan).toBe(false);
-    for (const route of [
-      "check",
-      "service-plan",
-      "service-status",
-      "service-install",
-    ] as const) {
-      expect(keychainPipeRouteLimits[route]).toEqual({
-        readLimit: 0,
-        tokenLimit: cReadinessTokenLimit,
-        readinessLimit: cReadinessLimit,
-        allowLaunchPlan: false,
-      });
-    }
+    expect(cSshLimit).toBe(keychainPipeCommandLimits.ssh.readLimit);
+    expect(keychainPipeCommandLimits.ssh.tokenLimit).toBe(1);
+    expect(keychainPipeCommandLimits.ssh.readinessLimit).toBe(0);
+    expect(keychainPipeCommandLimits.ssh.allowLaunchPlan).toBe(false);
+    expect(keychainPipeCommandLimits.readiness.readLimit).toBe(0);
+    expect(cReadinessTokenLimit).toBe(
+      keychainPipeCommandLimits.readiness.tokenLimit,
+    );
+    expect(cReadinessLimit).toBe(
+      keychainPipeCommandLimits.readiness.readinessLimit,
+    );
+    expect(keychainPipeCommandLimits.readiness.allowLaunchPlan).toBe(false);
   });
 
   test("TypeScript keychain pipe enforces 8 vs 9 value reads on exec/service-launch and refuses value reads on check/plan/status/install", async () => {
-    for (const route of ["exec", "service-launch"] as const) {
-      const { pipe } = buildPipeDouble({ route });
+    for (const command of ["exec", "service-launch"] as const) {
+      const { pipe } = buildPipeDouble({ command });
       for (let index = 0; index < 8; index += 1) {
         const read = await pipe.readSecret({
           service: "svc",
@@ -158,13 +153,15 @@ describe("keychain pipe route budgets contract", () => {
       });
     }
 
-    for (const route of [
-      "check",
-      "service-plan",
-      "service-status",
-      "service-install",
+    for (const argv of [
+      ["check", "--label", "a"],
+      ["service", "plan", "--label", "a"],
+      ["service", "status"],
+      ["service", "install", "--label", "a"],
     ] as const) {
-      const { pipe, sentFrames } = buildPipeDouble({ route });
+      const command = readKeychainPipeCommand(argv);
+      expect(command).toBe("readiness");
+      const { pipe, sentFrames } = buildPipeDouble({ command });
       const token = await pipe.readToken({
         service: "svc",
         account: "token",
@@ -193,24 +190,24 @@ describe("keychain pipe route budgets contract", () => {
     }
   });
 
-  test("resolveKeychainPipeRoute distinguishes every route including service subcommands", () => {
-    expect(resolveKeychainPipeRoute(["exec", "--label", "a"])).toBe("exec");
-    expect(resolveKeychainPipeRoute(["ssh", "--label", "a"])).toBe("ssh");
-    expect(resolveKeychainPipeRoute(["check", "--label", "a"])).toBe("check");
-    expect(
-      resolveKeychainPipeRoute(["service", "launch", "--label", "a"]),
-    ).toBe("service-launch");
-    expect(resolveKeychainPipeRoute(["service", "plan", "--label", "a"])).toBe(
-      "service-plan",
+  test("readKeychainPipeCommand distinguishes every command including service subcommands", () => {
+    expect(readKeychainPipeCommand(["exec", "--label", "a"])).toBe("exec");
+    expect(readKeychainPipeCommand(["ssh", "--label", "a"])).toBe("ssh");
+    expect(readKeychainPipeCommand(["check", "--label", "a"])).toBe(
+      "readiness",
     );
-    expect(resolveKeychainPipeRoute(["service", "status"])).toBe(
-      "service-status",
+    expect(readKeychainPipeCommand(["service", "launch", "--label", "a"])).toBe(
+      "service-launch",
     );
+    expect(readKeychainPipeCommand(["service", "plan", "--label", "a"])).toBe(
+      "readiness",
+    );
+    expect(readKeychainPipeCommand(["service", "status"])).toBe("readiness");
     expect(
-      resolveKeychainPipeRoute(["service", "install", "--label", "a"]),
-    ).toBe("service-install");
-    expect(resolveKeychainPipeRoute(["pending"])).toBe("none");
-    expect(resolveKeychainPipeRoute(["--help"])).toBe("none");
+      readKeychainPipeCommand(["service", "install", "--label", "a"]),
+    ).toBe("readiness");
+    expect(readKeychainPipeCommand(["pending"])).toBe("none");
+    expect(readKeychainPipeCommand(["--help"])).toBe("none");
   });
 
   test.skipIf(cCompiler === null)(
@@ -255,7 +252,7 @@ int main(void) {
 
   KeychainPipeLimits ssh_l = keychain_pipe_command_limits(4, ssh_args);
   assert(ssh_l.command == KEYCHAIN_PIPE_COMMAND_SSH);
-  assert(ssh_l.read_limit == KEYCHAIN_PIPE_SSH_LIMIT);
+  assert(ssh_l.read_limit == 1U);
   assert(ssh_l.token_limit == 1U);
   assert(ssh_l.readiness_limit == 0U);
   assert(!ssh_l.allow_launch_plan);

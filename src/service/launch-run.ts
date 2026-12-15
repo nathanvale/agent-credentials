@@ -14,7 +14,7 @@ import {
   checkRuleAdapters,
   type CredentialPolicy,
   type CredentialPolicySeam,
-  findRuleByLabel,
+  matchRuleLabel,
   readPolicyForLabel,
   type ServiceRule,
 } from "../shared/credential-policy.ts";
@@ -30,7 +30,7 @@ import {
 import {
   formatSecretBindingFailure,
   readSecretBindings,
-} from "../shared/secret-bindings-reader.ts";
+} from "../shared/read-secret-bindings.ts";
 import {
   readMilliseconds,
   requireAbsolutePath,
@@ -182,7 +182,7 @@ export async function matchServiceLaunch(
   );
   if (!policyRead.ok) return policyRead;
 
-  const found = findRuleByLabel(policyRead.policy, policyRead.label);
+  const found = matchRuleLabel(policyRead.policy, policyRead.label);
   let rule: ServiceRule;
   switch (found.kind) {
     case "service":

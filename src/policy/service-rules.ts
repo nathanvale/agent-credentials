@@ -19,7 +19,7 @@ import {
 } from "../shared/secret-references.ts";
 import { serviceRuleDigest } from "./rules.ts";
 import {
-  detectLegacySecretField,
+  readRuleSecretField,
   readServiceSecretBindings,
 } from "./secret-bindings.ts";
 
@@ -79,7 +79,7 @@ function readSingleServiceRule(
   }
   const rawLabel = fields.get("label");
   const labelText = typeof rawLabel === "string" ? rawLabel : undefined;
-  const legacyField = detectLegacySecretField(fields);
+  const legacyField = readRuleSecretField(fields);
   if (legacyField !== undefined) {
     return serviceRuleFailure(
       labelText,

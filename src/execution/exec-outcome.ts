@@ -3,7 +3,7 @@ import type { stateAddon } from "agent-cli-kernel/addons/state";
 
 type StateAddonInstance = ReturnType<typeof stateAddon>;
 
-export type PreSpawnFailure =
+type PreSpawnFailure =
   | { readonly kind: "missing"; readonly message: string }
   | { readonly kind: "unavailable"; readonly message: string }
   | { readonly kind: "launch-unavailable"; readonly message: string };
@@ -55,7 +55,7 @@ export type ExecRunOutcome =
       readonly proof: TransactionProof;
     };
 
-export function mapTransactionRefusal(
+export function mapStateRefusal(
   outcome: Exclude<
     Awaited<ReturnType<StateAddonInstance["transaction"]>>,
     { readonly kind: "ran" }
@@ -142,7 +142,7 @@ function mapPreSpawnFailure(
   }
 }
 
-export function resolveExecRunOutcome(
+export function mapExecRunOutcome(
   runState: ExecRunState,
   proof: TransactionProof,
 ): ExecRunOutcome {

@@ -7,10 +7,10 @@ import type {
 } from "../shared/credential-adapter.ts";
 import {
   type CredentialPolicy,
-  findRuleByLabel,
   formatSecretDelivery,
   formatSecretPosition,
-  orderedSecretBindings,
+  readRuleSecretBindings,
+  matchRuleLabel,
 } from "../shared/credential-policy.ts";
 import { type BuildSettings, checkLaunchTarget } from "../shared/host-seam.ts";
 import type {
@@ -79,7 +79,7 @@ function clearAdapterTokenCaches(settings: BuildSettings): void {
   }
 }
 
-export async function checkAllScopes(
+export async function checkPolicyScopes(
   policy: CredentialPolicy,
   settings: BuildSettings,
   programs: ProgramsCapability,
@@ -130,11 +130,11 @@ function resolveLabelTarget(
   policy: CredentialPolicy,
   label: SecretLabel,
 ): LabelTarget | undefined {
-  const found = findRuleByLabel(policy, label);
+  const found = matchRuleLabel(policy, label);
   switch (found.kind) {
     case "access":
     case "service": {
-      const [first, ...rest] = orderedSecretBindings(found.rule.secrets).map(
+      const [first, ...rest] = readRuleSecretBindings(found.rule.secrets).map(
         (binding): LabelKeyTarget => ({
           position: Number(formatSecretPosition(binding.position)),
           delivery: formatSecretDelivery(binding.delivery),
@@ -217,7 +217,7 @@ function summarizeLabelKeys(
   };
 }
 
-export async function checkSingleLabel(input: {
+export async function checkSecretLabel(input: {
   readonly label: SecretLabel;
   readonly policy: CredentialPolicy;
   readonly settings: BuildSettings;
@@ -231,7 +231,7 @@ export async function checkSingleLabel(input: {
         ok: false,
         causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
         message:
-          "No access rule, SSH access rule, or Service rule approves this secret label.",
+          "No access rule, SSH access rule, or Service rule approves this secret label. Repair: ask the host owner to add a rule for this secret label in the credential policy.",
       };
     }
 
@@ -249,7 +249,8 @@ export async function checkSingleLabel(input: {
         return {
           ok: false,
           causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-          message: "The access rule's credential adapter is not registered.",
+          message:
+            "The access rule's credential adapter is not registered. Repair: verify the secret scope adapter in the host credential policy.",
         };
       }
       if (!target.launchable) {
@@ -296,7 +297,8 @@ export async function checkSingleLabel(input: {
       return {
         ok: false,
         causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
-        message: "The rule has no secret bindings.",
+        message:
+          "The rule has no secret bindings. Repair: add at least one secret binding to the rule in the host credential policy.",
       };
     }
     const orderedRows: readonly [

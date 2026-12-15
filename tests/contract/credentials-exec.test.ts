@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { testBuild } from "../../src/builds/test.ts";
 import {
+  createWorkspaceDirs,
   makeFixtureId,
   makeFixtureOpReference,
   readOpRecords,
@@ -16,16 +17,24 @@ import {
 } from "../support/credentials-fixtures.ts";
 import { testFolder } from "../support/test-folder.ts";
 
+function binding(
+  scope: string,
+  reference: string,
+  delivery?:
+    | { readonly kind: "stdin" }
+    | { readonly kind: "env"; readonly variable: string },
+) {
+  return delivery === undefined
+    ? { scope, reference }
+    : { scope, reference, delivery };
+}
+
 describe("credentials exec contract", () => {
   test("spec check 1: stdin, omitted-delivery, and env rules pass with verified op double and exact token", async () => {
     const root = testFolder("ac3-check1-");
     try {
-      const userHome = join(root, "home");
-      const workingFolder = join(root, "work");
-      const stateRoot = join(root, "state");
+      const { userHome, workingFolder, stateRoot } = createWorkspaceDirs(root);
       const policyFolder = join(root, "policy-dir");
-      mkdirSync(userHome, { recursive: true });
-      mkdirSync(workingFolder, { recursive: true });
 
       const tokenValue = `ops_host_${randomBytes(8).toString("hex")}`;
       const tokenPath = join(root, "sa-token");
@@ -70,13 +79,7 @@ describe("credentials exec contract", () => {
             args: childArgs,
             cwd: workingFolder,
             timeoutMs: 10_000,
-            secrets: [
-              {
-                scope: "fixture-scope",
-                reference: opRef,
-                delivery: { kind: "stdin" },
-              },
-            ],
+            secrets: [binding("fixture-scope", opRef, { kind: "stdin" })],
           },
           {
             label: "omitted-delivery",
@@ -84,7 +87,7 @@ describe("credentials exec contract", () => {
             program: stdinChildPath,
             args: childArgs,
             cwd: workingFolder,
-            secrets: [{ scope: "fixture-scope", reference: opRef }],
+            secrets: [binding("fixture-scope", opRef)],
           },
           {
             label: "env-delivery",
@@ -94,11 +97,10 @@ describe("credentials exec contract", () => {
             cwd: workingFolder,
             timeoutMs: 10_000,
             secrets: [
-              {
-                scope: "fixture-scope",
-                reference: opRef,
-                delivery: { kind: "env", variable: "APP_API_TOKEN" },
-              },
+              binding("fixture-scope", opRef, {
+                kind: "env",
+                variable: "APP_API_TOKEN",
+              }),
             ],
           },
         ],
@@ -177,11 +179,7 @@ describe("credentials exec contract", () => {
   test("spec check 1: truncated op output returns DOMAIN_CREDENTIALS_UNAVAILABLE", async () => {
     const root = testFolder("ac3-truncated-");
     try {
-      const userHome = join(root, "home");
-      const workingFolder = join(root, "work");
-      const stateRoot = join(root, "state");
-      mkdirSync(userHome, { recursive: true });
-      mkdirSync(workingFolder, { recursive: true });
+      const { userHome, workingFolder, stateRoot } = createWorkspaceDirs(root);
 
       const tokenPath = join(root, "sa-token");
       writeFileSync(tokenPath, "tok-value\n", { mode: 0o600 });
@@ -217,10 +215,10 @@ describe("credentials exec contract", () => {
               args: [],
               cwd: workingFolder,
               secrets: [
-                {
-                  scope: "fixture-scope",
-                  reference: makeFixtureOpReference("a", "b", "credential"),
-                },
+                binding(
+                  "fixture-scope",
+                  makeFixtureOpReference("a", "b", "credential"),
+                ),
               ],
             },
           ],
@@ -262,11 +260,7 @@ describe("credentials exec contract", () => {
   test("store-neutral: same caller command works when label is repointed to in-memory test adapter", async () => {
     const root = testFolder("ac3-inmemory-");
     try {
-      const userHome = join(root, "home");
-      const workingFolder = join(root, "work");
-      const stateRoot = join(root, "state");
-      mkdirSync(userHome, { recursive: true });
-      mkdirSync(workingFolder, { recursive: true });
+      const { userHome, workingFolder, stateRoot } = createWorkspaceDirs(root);
 
       const secretValue = "in-memory-secret-value";
       const childPath = writeFixtureChild(root, {
@@ -288,9 +282,7 @@ describe("credentials exec contract", () => {
               program: childPath,
               args: ["run"],
               cwd: workingFolder,
-              secrets: [
-                { scope: "mem-scope", reference: "memory://mem-scope/item-1" },
-              ],
+              secrets: [binding("mem-scope", "memory://mem-scope/item-1")],
             },
           ],
         },
@@ -332,11 +324,7 @@ describe("credentials exec contract", () => {
   test("spec check 4: child exit 7 returns DOMAIN_CREDENTIALS_CHILD_FAILED naming 7, and absent item returns DOMAIN_CREDENTIALS_MISSING", async () => {
     const root = testFolder("ac3-check4-");
     try {
-      const userHome = join(root, "home");
-      const workingFolder = join(root, "work");
-      const stateRoot = join(root, "state");
-      mkdirSync(userHome, { recursive: true });
-      mkdirSync(workingFolder, { recursive: true });
+      const { userHome, workingFolder, stateRoot } = createWorkspaceDirs(root);
 
       const secretValue = "secret-for-exit-7";
       const failingChild = writeFixtureChild(root, {
@@ -375,9 +363,7 @@ describe("credentials exec contract", () => {
               program: failingChild,
               args: [],
               cwd: workingFolder,
-              secrets: [
-                { scope: "mem-scope", reference: "memory://mem-scope/exit7" },
-              ],
+              secrets: [binding("mem-scope", "memory://mem-scope/exit7")],
             },
             {
               label: "absent-item",
@@ -386,10 +372,10 @@ describe("credentials exec contract", () => {
               args: [],
               cwd: workingFolder,
               secrets: [
-                {
-                  scope: "op-scope",
-                  reference: makeFixtureOpReference("c", "d", "credential"),
-                },
+                binding(
+                  "op-scope",
+                  makeFixtureOpReference("c", "d", "credential"),
+                ),
               ],
             },
           ],

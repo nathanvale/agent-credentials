@@ -8,9 +8,9 @@ import {
   type CredentialPolicy,
   type CredentialPolicyFailure,
   type CredentialPolicyRead,
-  findRuleByLabel,
-  matchesInvocation,
-  orderedSecretBindings,
+  readRuleSecretBindings,
+  matchInvocation,
+  matchRuleLabel,
   type TripwireCheck,
 } from "../shared/credential-policy.ts";
 import {
@@ -27,13 +27,13 @@ import {
   type CredentialPolicyReadSettings,
   type PolicyHostOwnership,
   readPolicyText,
-  validateProgramCustody,
-  validateTokenFileCustody,
-  validateWorkingFolderCustody,
-} from "./policy-custody.ts";
+  validateProgramOwnership,
+  validateTokenFileOwnership,
+  validateWorkingFolderOwnership,
+} from "./policy-ownership.ts";
 import { checkCallerFolderTripwirePath, ruleDigest } from "./rules.ts";
 import {
-  detectLegacySecretField,
+  readRuleSecretField,
   readAccessSecretBindings,
 } from "./secret-bindings.ts";
 import { readSecretScopes } from "./secret-scopes.ts";
@@ -98,7 +98,7 @@ function readSingleRule(
   }
   const rawLabel = fields.get("label");
   const labelText = typeof rawLabel === "string" ? rawLabel : undefined;
-  const legacyField = detectLegacySecretField(fields);
+  const legacyField = readRuleSecretField(fields);
   if (legacyField !== undefined) {
     return accessRuleFailure(
       labelText,
@@ -133,10 +133,10 @@ function readSingleRule(
   if (timeoutMs === undefined) {
     return accessRuleFailure(label.value, "timeoutMs", "timeout-invalid");
   }
-  if (!validateProgramCustody(program, host, policyMode)) {
+  if (!validateProgramOwnership(program, host, policyMode)) {
     return accessRuleFailure(label.value, "program", "program-custody-invalid");
   }
-  if (!validateWorkingFolderCustody(workingFolder, host, policyMode)) {
+  if (!validateWorkingFolderOwnership(workingFolder, host, policyMode)) {
     return accessRuleFailure(label.value, "cwd", "cwd-custody-invalid");
   }
   const secretsParsed = readAccessSecretBindings(
@@ -158,7 +158,7 @@ function readSingleRule(
     program: program.value,
     args,
     cwd: workingFolder.value,
-    secrets: orderedSecretBindings(secretsParsed.bindings).map((binding) => ({
+    secrets: readRuleSecretBindings(secretsParsed.bindings).map((binding) => ({
       position: binding.position.value,
       scope: binding.scope.value,
       reference: binding.reference.value,
@@ -228,7 +228,7 @@ export function readCredentialPolicy(
   }
 
   const scopes = readSecretScopes(root.get("scopes"), adapters, (tokenPath) =>
-    validateTokenFileCustody(tokenPath, host),
+    validateTokenFileOwnership(tokenPath, host),
   );
   if (scopes === undefined) {
     return {
@@ -296,7 +296,7 @@ export function readCredentialPolicy(
     host,
     seenLabels,
     (workingFolder) =>
-      validateWorkingFolderCustody(workingFolder, host, settings?.policyMode),
+      validateWorkingFolderOwnership(workingFolder, host, settings?.policyMode),
   );
   if (!sshRulesParsed.ok) {
     return {
@@ -331,7 +331,7 @@ export function readCredentialPolicy(
   };
 }
 
-export { findRuleByLabel, matchesInvocation, matchSshAccessRule };
+export { matchInvocation, matchRuleLabel, matchSshAccessRule };
 
 export function matchAccessRule(
   policy: CredentialPolicy,
@@ -339,9 +339,9 @@ export function matchAccessRule(
   program: string,
   args: readonly string[],
 ): AccessRule | undefined {
-  const found = findRuleByLabel(policy, label);
+  const found = matchRuleLabel(policy, label);
   if (found.kind !== "access") return undefined;
-  return matchesInvocation(found.rule, { program, args })
+  return matchInvocation(found.rule, { program, args })
     ? found.rule
     : undefined;
 }

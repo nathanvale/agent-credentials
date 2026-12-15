@@ -13,7 +13,7 @@ import {
 import type { CredentialPolicySeam } from "../shared/credential-policy.ts";
 import type { BuildSettings } from "../shared/host-seam.ts";
 import { readSecretLabel } from "../shared/secret-references.ts";
-import { checkAllScopes, checkSingleLabel } from "./check-readiness.ts";
+import { checkPolicyScopes, checkSecretLabel } from "./check-readiness.ts";
 
 const unchangedCause = "SUCCESS_UNCHANGED" satisfies keyof typeof commonCauses;
 
@@ -140,7 +140,7 @@ export function buildCheckCommand(
       }
 
       if (parsedLabel !== undefined) {
-        const checked = await checkSingleLabel({
+        const checked = await checkSecretLabel({
           label: parsedLabel,
           policy: loaded.policy,
           settings,
@@ -172,7 +172,7 @@ export function buildCheckCommand(
         );
       }
 
-      const scopes = await checkAllScopes(
+      const scopes = await checkPolicyScopes(
         loaded.policy,
         settings,
         context.programs,

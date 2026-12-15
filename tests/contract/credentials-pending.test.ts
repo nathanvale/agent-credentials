@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { contractFor, runInProcess } from "agent-cli-kernel";
 import { diagnosticsAddon } from "agent-cli-kernel/addons/diagnostics";
@@ -20,6 +20,7 @@ import {
   readSecretLabel,
 } from "../../src/shared/secret-references.ts";
 import {
+  createWorkspaceDirs,
   expectAdapterVerificationRefusal,
   independentRuleDigestOracle,
   makeFixtureId,
@@ -36,11 +37,7 @@ describe("credentials pending, journal, discovery, and design contract", () => {
   test("spec check 8 (case 1): independent stateAddon reader observes facts { adapter, scope, rule }, and unwritable state root refuses with zero readSecret calls", async () => {
     const root = testFolder("ac3-check8-");
     try {
-      const userHome = join(root, "home");
-      const workingFolder = join(root, "work");
-      const stateRoot = join(root, "state");
-      mkdirSync(userHome, { recursive: true });
-      mkdirSync(workingFolder, { recursive: true });
+      const { userHome, workingFolder, stateRoot } = createWorkspaceDirs(root);
 
       const secretValue = "audit-secret";
       const childPath = writeFixtureChild(root, {
@@ -257,13 +254,8 @@ describe("credentials pending, journal, discovery, and design contract", () => {
   test("negative controls: fixture child oracle fails with distinct exit codes on each fault and bad op verifier blocks execution", async () => {
     const root = testFolder("ac3-nc-");
     try {
-      const userHome = join(root, "home");
-      const workingFolder = join(root, "work");
-      const callerFolder = join(root, "caller");
-      const stateRoot = join(root, "state");
-      mkdirSync(userHome, { recursive: true });
-      mkdirSync(workingFolder, { recursive: true });
-      mkdirSync(callerFolder, { recursive: true });
+      const { userHome, workingFolder, callerFolder, stateRoot } =
+        createWorkspaceDirs(root);
 
       const secretValue = "oracle-secret";
       const childPath = writeFixtureChild(root, {
@@ -472,32 +464,30 @@ describe("credentials pending, journal, discovery, and design contract", () => {
       expect(readSafeEnvVarName(deniedEnv)).toBeUndefined();
     }
 
+    const s1 = {
+      position: 0,
+      scope: "s",
+      reference: "memory://s/1",
+      delivery: { kind: "stdin" as const },
+    };
+    const s2 = {
+      delivery: { kind: "stdin" as const },
+      reference: "memory://s/1",
+      scope: "s",
+      position: 0,
+    };
     const digestA = ruleDigest({
       label: "alpha",
       name: "Alpha",
       program: "/bin/true",
       args: ["a", "b"],
       cwd: "/work",
-      secrets: [
-        {
-          position: 0,
-          scope: "s",
-          reference: "memory://s/1",
-          delivery: { kind: "stdin" },
-        },
-      ],
+      secrets: [s1],
       timeoutMs: 60_000,
     });
     const digestB = ruleDigest({
       timeoutMs: 60_000,
-      secrets: [
-        {
-          delivery: { kind: "stdin" },
-          reference: "memory://s/1",
-          scope: "s",
-          position: 0,
-        },
-      ],
+      secrets: [s2],
       cwd: "/work",
       args: ["a", "b"],
       program: "/bin/true",

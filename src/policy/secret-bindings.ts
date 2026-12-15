@@ -3,14 +3,14 @@ import type {
   SecretScopeSettings,
 } from "../shared/credential-adapter.ts";
 import {
-  type EnvOnlySecretBindings,
   type EnvSecretBinding,
-  maxSecretBindingsPerRule,
+  type EnvSecretBindings,
   readSecretPosition,
   type SecretBindings,
   type SecretDelivery,
   type SecretPosition,
-  type StdinSecretBinding,
+  secretBindingLimit,
+  type StandardInputSecretBinding,
 } from "../shared/credential-policy.ts";
 import {
   checkRecordKeys,
@@ -36,18 +36,17 @@ type AccessBindingsParse =
   | BindingsFailure;
 
 type ServiceBindingsParse =
-  | { readonly ok: true; readonly bindings: EnvOnlySecretBindings }
+  | { readonly ok: true; readonly bindings: EnvSecretBindings }
   | BindingsFailure;
 
-type ParsedRawEntry =
-  | {
-      readonly ok: true;
-      readonly position: SecretPosition;
-      readonly scope: SecretScope;
-      readonly reference: SecretReference;
-      readonly rawDelivery: unknown;
-    }
-  | BindingsFailure;
+type ParsedEntry = {
+  readonly position: SecretPosition;
+  readonly scope: SecretScope;
+  readonly reference: SecretReference;
+  readonly rawDelivery: unknown;
+};
+
+type ParsedRawEntry = ({ readonly ok: true } & ParsedEntry) | BindingsFailure;
 
 function countFailure(): BindingsFailure {
   return {
@@ -146,7 +145,7 @@ function wrapEnvOnlyBindings(
   };
 }
 
-export function detectLegacySecretField(
+export function readRuleSecretField(
   fields: ReadonlyMap<string, unknown>,
 ): string | undefined {
   if (fields.has("reference")) return "reference";
@@ -155,23 +154,21 @@ export function detectLegacySecretField(
   return undefined;
 }
 
-export function readAccessSecretBindings(
+function readRawBindingEntries(
   rawSecrets: unknown,
   scopes: ReadonlyMap<string, SecretScopeSettings>,
   adapters: AdapterRegistry,
-): AccessBindingsParse {
+):
+  | { readonly ok: true; readonly entries: readonly ParsedEntry[] }
+  | BindingsFailure {
   if (
     !Array.isArray(rawSecrets) ||
     rawSecrets.length === 0 ||
-    rawSecrets.length > maxSecretBindingsPerRule
+    rawSecrets.length > secretBindingLimit
   ) {
     return countFailure();
   }
-
-  let stdinBinding: StdinSecretBinding | undefined;
-  const envBindings: EnvSecretBinding[] = [];
-  const seenVariables = new Set<string>();
-
+  const entries: ParsedEntry[] = [];
   for (let index = 0; index < rawSecrets.length; index += 1) {
     const entry = parseRawBindingEntry(
       rawSecrets[index],
@@ -180,49 +177,72 @@ export function readAccessSecretBindings(
       adapters,
     );
     if (!entry.ok) return entry;
+    entries.push(entry);
+  }
+  return { ok: true, entries };
+}
+
+function appendEnvBinding(
+  envBindings: EnvSecretBinding[],
+  seenVariables: Set<string>,
+  entry: ParsedEntry,
+  delivery: Extract<SecretDelivery, { readonly kind: "env" }>,
+): BindingsFailure | undefined {
+  if (seenVariables.has(delivery.variable.value)) {
+    return { ok: false, field: "secrets", reason: "duplicate-env-variable" };
+  }
+  seenVariables.add(delivery.variable.value);
+  envBindings.push(
+    Object.freeze({
+      position: entry.position,
+      scope: entry.scope,
+      reference: entry.reference,
+      delivery,
+    }),
+  );
+  return undefined;
+}
+
+export function readAccessSecretBindings(
+  rawSecrets: unknown,
+  scopes: ReadonlyMap<string, SecretScopeSettings>,
+  adapters: AdapterRegistry,
+): AccessBindingsParse {
+  const parsed = readRawBindingEntries(rawSecrets, scopes, adapters);
+  if (!parsed.ok) return parsed;
+
+  let stdinBinding: StandardInputSecretBinding | undefined;
+  const envBindings: EnvSecretBinding[] = [];
+  const seenVariables = new Set<string>();
+
+  for (const entry of parsed.entries) {
     const delivery = readAccessDelivery(entry.rawDelivery);
     if (delivery === undefined) {
       return { ok: false, field: "secrets", reason: "secret-delivery-invalid" };
     }
-    switch (delivery.kind) {
-      case "stdin":
-        if (stdinBinding !== undefined) {
-          return {
-            ok: false,
-            field: "secrets",
-            reason: "duplicate-stdin-delivery",
-          };
-        }
-        stdinBinding = Object.freeze({
-          position: entry.position,
-          scope: entry.scope,
-          reference: entry.reference,
-          delivery,
-        });
-        break;
-      case "env":
-        if (seenVariables.has(delivery.variable.value)) {
-          return {
-            ok: false,
-            field: "secrets",
-            reason: "duplicate-env-variable",
-          };
-        }
-        seenVariables.add(delivery.variable.value);
-        envBindings.push(
-          Object.freeze({
-            position: entry.position,
-            scope: entry.scope,
-            reference: entry.reference,
-            delivery,
-          }),
-        );
-        break;
-      default: {
-        const unhandled: never = delivery;
-        return unhandled;
+    if (delivery.kind === "stdin") {
+      if (stdinBinding !== undefined) {
+        return {
+          ok: false,
+          field: "secrets",
+          reason: "duplicate-stdin-delivery",
+        };
       }
+      stdinBinding = Object.freeze({
+        position: entry.position,
+        scope: entry.scope,
+        reference: entry.reference,
+        delivery,
+      });
+      continue;
     }
+    const duplicate = appendEnvBinding(
+      envBindings,
+      seenVariables,
+      entry,
+      delivery,
+    );
+    if (duplicate !== undefined) return duplicate;
   }
 
   if (stdinBinding !== undefined) {
@@ -243,41 +263,24 @@ export function readServiceSecretBindings(
   scopes: ReadonlyMap<string, SecretScopeSettings>,
   adapters: AdapterRegistry,
 ): ServiceBindingsParse {
-  if (
-    !Array.isArray(rawSecrets) ||
-    rawSecrets.length === 0 ||
-    rawSecrets.length > maxSecretBindingsPerRule
-  ) {
-    return countFailure();
-  }
+  const parsed = readRawBindingEntries(rawSecrets, scopes, adapters);
+  if (!parsed.ok) return parsed;
 
   const envBindings: EnvSecretBinding[] = [];
   const seenVariables = new Set<string>();
 
-  for (let index = 0; index < rawSecrets.length; index += 1) {
-    const entry = parseRawBindingEntry(
-      rawSecrets[index],
-      index,
-      scopes,
-      adapters,
-    );
-    if (!entry.ok) return entry;
+  for (const entry of parsed.entries) {
     const delivery = readServiceDelivery(entry.rawDelivery);
     if (delivery === undefined) {
       return { ok: false, field: "secrets", reason: "secret-delivery-invalid" };
     }
-    if (seenVariables.has(delivery.variable.value)) {
-      return { ok: false, field: "secrets", reason: "duplicate-env-variable" };
-    }
-    seenVariables.add(delivery.variable.value);
-    envBindings.push(
-      Object.freeze({
-        position: entry.position,
-        scope: entry.scope,
-        reference: entry.reference,
-        delivery,
-      }),
+    const duplicate = appendEnvBinding(
+      envBindings,
+      seenVariables,
+      entry,
+      delivery,
     );
+    if (duplicate !== undefined) return duplicate;
   }
   return wrapEnvOnlyBindings(envBindings);
 }

@@ -1,13 +1,10 @@
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-} from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import type { HostSeam } from "../shared/host-seam.ts";
-import type { AbsolutePath, PolicyDigest } from "../shared/secret-references.ts";
+import type {
+  AbsolutePath,
+  PolicyDigest,
+} from "../shared/secret-references.ts";
 import {
   checkFilePath,
   checkGitFolder,
@@ -89,7 +86,7 @@ function readDirectLiveFixturePolicyText(
   }
 }
 
-export function validateTokenFileCustody(
+export function validateTokenFileOwnership(
   tokenPath: AbsolutePath,
   host: Pick<HostSeam, "uid" | "ownerUidForPath">,
 ): boolean {
@@ -101,7 +98,7 @@ export function validateTokenFileCustody(
   );
 }
 
-export function validateProgramCustody(
+export function validateProgramOwnership(
   program: AbsolutePath,
   host: PolicyHostOwnership,
   policyMode: CredentialPolicyReadSettings["policyMode"],
@@ -126,7 +123,7 @@ export function validateProgramCustody(
   }
 }
 
-export function validateWorkingFolderCustody(
+export function validateWorkingFolderOwnership(
   workingFolder: AbsolutePath,
   host: PolicyHostOwnership,
   policyMode: CredentialPolicyReadSettings["policyMode"],

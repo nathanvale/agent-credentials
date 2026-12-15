@@ -10,7 +10,7 @@ import {
   formatSecretDelivery,
   formatSecretPosition,
   matchScopeAdapter,
-  orderedSecretBindings,
+  readRuleSecretBindings,
   type SecretBinding,
   type SecretBindings,
   type SecretDelivery,
@@ -24,7 +24,7 @@ type DeliveredSecret = {
   readonly secret: ReadOnceSecret;
 };
 
-export type DeliveredSecretSet = {
+export type DeliveredSecrets = {
   readonly entries: readonly [DeliveredSecret, ...DeliveredSecret[]];
   readonly registerBuffer: (buffer: Uint8Array) => void;
   readonly discard: () => void;
@@ -50,7 +50,7 @@ type SecretBindingsFailure =
     };
 
 type SecretBindingsRead =
-  | { readonly kind: "all-read"; readonly secrets: DeliveredSecretSet }
+  | { readonly kind: "all-read"; readonly secrets: DeliveredSecrets }
   | SecretBindingsFailure;
 
 export function formatSecretBindingFailure(
@@ -234,7 +234,7 @@ export async function readSecretBindings(input: {
   readonly budgetMilliseconds?: Milliseconds;
   readonly now?: () => number;
 }): Promise<SecretBindingsRead> {
-  const ordered = orderedSecretBindings(input.bindings);
+  const ordered = readRuleSecretBindings(input.bindings);
   const now = input.now ?? ((): number => performance.now());
   const startMs = input.budgetMilliseconds === undefined ? 0 : now();
   const budgetMs = input.budgetMilliseconds?.value;
