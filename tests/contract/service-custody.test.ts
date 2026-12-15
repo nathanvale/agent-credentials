@@ -65,7 +65,9 @@ async function launchPlanted(
     serviceFront: front.seam,
     ownerUidForPath: (path, statUid) =>
       owners.get(path) ?? host.ownerUidForPath(path, statUid),
-    ...(plant.serviceUserAbsent === true ? {} : { serviceUid }),
+    ...(plant.serviceUserAbsent === true
+      ? { serviceUserAbsent: true as const }
+      : { serviceUid }),
   });
   return { ran, handed: front.handed };
 }
@@ -201,6 +203,31 @@ describe("Service custody refuses before any secret is read", () => {
       expect(ran.message).toContain("could not be found");
       expect(ran.message).toContain("Repair:");
       expect(ran.secretReads).toBe(0);
+      expect(handed).toEqual([
+        [
+          [
+            launchPlanField.outcome,
+            `02${Buffer.from("service-user-unavailable").toString("hex")}`,
+          ],
+          [launchPlanField.end, "00000001"],
+        ],
+      ]);
+    });
+  });
+
+  test("an absent Service user is also refused temporarily when the Working folder is root-owned, before reading any secret", async () => {
+    await withWorkspace(async (workspace) => {
+      const { ran, handed } = await launchPlanted(workspace, {
+        serviceUserAbsent: true,
+      });
+      expect(ran.result).toMatchObject({
+        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+        outcome: "refused",
+      });
+      expect(ran.message).toContain("could not be found");
+      expect(ran.message).toContain("Repair:");
+      expect(ran.secretReads).toBe(0);
+      expect(readLedgerRows(workspace)).toEqual([]);
       expect(handed).toEqual([
         [
           [

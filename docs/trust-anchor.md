@@ -243,4 +243,4 @@ The `local-macos` **Trust anchor** and **Native launcher** harden policy custody
 
 ## 8. Service Rules
 
-A **Service rule** needs its own host setup: custody of the server binary and its **Working folder**, a token in the **System keychain**, and a **Service state folder**. See the [Service Rules Setup Guide](service-rules.md).
+A **Service rule** needs its own host setup: custody of the server binary and its **Working folder**, an approved token source (`macos-system-keychain` in the **System keychain** or a root-owned mode `0400` `host-secret-file`), and a **Service state folder**. See the [Service Rules Setup Guide](service-rules.md).

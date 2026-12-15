@@ -33,11 +33,14 @@ function splitPolicy(workspace: ServiceScopeWorkspace): string {
   });
 }
 
+const nonRootUid = 501;
+
 describe("a non-root caller never runs op for a service scope", () => {
   test("check --label on a Service rule reports needs-root for its key and runs op zero times", async () => {
     await withWorkspace(async (workspace) => {
       const ran = await workspace.runCheck({
         policyPath: splitPolicy(workspace),
+        uid: nonRootUid,
         argv: ["check", "--label", serviceScopeLabel.service],
       });
       expect(ran.result).toMatchObject({
@@ -97,6 +100,7 @@ describe("a non-root caller never runs op for a service scope", () => {
     await withWorkspace(async (workspace) => {
       const ran = await workspace.runCheck({
         policyPath: splitPolicy(workspace),
+        uid: nonRootUid,
         argv: ["check"],
       });
       expect(ran.result).toMatchObject({
@@ -120,6 +124,7 @@ describe("a non-root caller never runs op for a service scope", () => {
         policyPath: workspace.writePolicy({
           scopes: { [serviceScopeName.service]: systemKeychainScope() },
         }),
+        uid: nonRootUid,
         argv: ["check"],
         readSystemKeychainSecret: ({ service }) => {
           keychainReads.push(service.value);

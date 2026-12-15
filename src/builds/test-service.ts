@@ -50,17 +50,20 @@ function readServiceFolders(): Pick<ServiceBuildSettings, "serviceFolders"> {
   };
 }
 
+function readWholeNumber(raw: unknown): number | undefined {
+  if (typeof raw !== "string" || !wholeNumber.test(raw)) return undefined;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
+}
+
 export function readServiceBuildSettings(): ServiceBuildSettings {
+  const epochSeconds = readWholeNumber(BUILD_EPOCH_SECONDS);
+  const uid = readWholeNumber(BUILD_HOST_UID);
   return {
     ...readRootOwnedFolder(),
     ...readServiceFolders(),
-    ...(typeof BUILD_EPOCH_SECONDS === "string" &&
-    wholeNumber.test(BUILD_EPOCH_SECONDS)
-      ? { epochSeconds: () => Number(BUILD_EPOCH_SECONDS) }
-      : {}),
-    ...(typeof BUILD_HOST_UID === "string" && wholeNumber.test(BUILD_HOST_UID)
-      ? { uid: Number(BUILD_HOST_UID) }
-      : {}),
+    ...(epochSeconds === undefined ? {} : { epochSeconds: () => epochSeconds }),
+    ...(uid === undefined ? {} : { uid }),
     ...(typeof BUILD_DIAGNOSTICS_HOME === "string"
       ? { environment: { XDG_STATE_HOME: BUILD_DIAGNOSTICS_HOME } }
       : {}),

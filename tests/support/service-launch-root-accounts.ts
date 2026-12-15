@@ -26,13 +26,24 @@ function takenIdentities(kind: "Users" | "Groups"): Set<number> {
       `dscl could not list ${kind} (exit ${String(listed.exitCode)}), so no free identity can be chosen safely. Repair: run dscl . -list /${kind} ${key} by hand, then rerun.`,
     );
   }
-  return new Set(
-    listed.stdout
-      .toString()
-      .split("\n")
-      .map((line) => Number(line.trim().split(/\s+/).at(-1)))
-      .filter((identity) => Number.isInteger(identity)),
-  );
+  const identities = new Set<number>();
+  for (const rawLine of listed.stdout.toString().split("\n")) {
+    const line = rawLine.trim();
+    if (line.length === 0) continue;
+    const token = line.split(/\s+/).at(-1);
+    const identity = Number(token);
+    if (
+      token === undefined ||
+      !/^-?\d+$/.test(token) ||
+      !Number.isSafeInteger(identity)
+    ) {
+      throw new Error(
+        `dscl returned an unreadable ${kind} row (${JSON.stringify(line)}), so no free identity can be chosen safely. Repair: inspect dscl . -list /${kind} ${key} by hand, then rerun.`,
+      );
+    }
+    identities.add(identity);
+  }
+  return identities;
 }
 
 function freeIdentities(count: number): number[] {

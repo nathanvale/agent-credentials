@@ -138,6 +138,8 @@ function serviceLaunchWorkspaceAt(root: string): ServiceLaunchWorkspace {
   };
 }
 
+const fixtureServiceUid = 4_242;
+
 export function serviceLaunchHost(
   workspace: Pick<ServiceLaunchWorkspace, "root" | "workingFolder">,
   uid: number,
@@ -145,7 +147,10 @@ export function serviceLaunchHost(
   readonly chainTop: string;
   readonly ownerUidForPath: (path: string, statUid: number) => number;
   readonly epochSeconds: () => number;
-  readonly readServiceUser: () => Promise<{ readonly kind: "absent" }>;
+  readonly readServiceUser: () => Promise<
+    | { readonly kind: "found"; readonly uid: number }
+    | { readonly kind: "absent" }
+  >;
 } {
   return {
     chainTop: workspace.root,
@@ -156,7 +161,8 @@ export function serviceLaunchHost(
         : statUid;
     },
     epochSeconds: () => fixtureEpochSeconds,
-    readServiceUser: () => Promise.resolve({ kind: "absent" }),
+    readServiceUser: () =>
+      Promise.resolve({ kind: "found", uid: fixtureServiceUid }),
   };
 }
 
@@ -193,6 +199,7 @@ export async function runServiceLaunchCommand(options: {
   readonly epochSeconds?: () => number;
   readonly ownerUidForPath?: (path: string, statUid: number) => number;
   readonly serviceUid?: number;
+  readonly serviceUserAbsent?: true;
 }): Promise<ServiceLaunchRun> {
   const { workspace } = options;
   const host = serviceLaunchHost(
@@ -213,12 +220,19 @@ export async function runServiceLaunchCommand(options: {
     ...(options.epochSeconds === undefined
       ? {}
       : { epochSeconds: options.epochSeconds }),
-    ...(options.serviceUid === undefined
-      ? {}
-      : {
-          readServiceUser: () =>
-            Promise.resolve({ kind: "found", uid: options.serviceUid ?? -1 }),
-        }),
+    ...(options.serviceUserAbsent === true
+      ? {
+          readServiceUser: () => Promise.resolve({ kind: "absent" as const }),
+        }
+      : options.serviceUid === undefined
+        ? {}
+        : {
+            readServiceUser: () =>
+              Promise.resolve({
+                kind: "found" as const,
+                uid: options.serviceUid ?? -1,
+              }),
+          }),
     ...(options.uid === undefined ? {} : { uid: options.uid }),
     inMemorySecrets:
       options.secrets ??
@@ -310,8 +324,21 @@ export function readLedgerRows(workspace: {
         .split("\n")
         .filter((line) => line.length > 0)
         .map((line): LedgerRow => {
-          const [kind = "", seconds = ""] = line.split(" ");
-          return { label, kind, atSeconds: Number(seconds) };
+          const parts = line.split(" ");
+          const [kind, seconds] = parts;
+          const atSeconds = Number(seconds);
+          if (
+            parts.length !== 2 ||
+            kind === undefined ||
+            kind.length === 0 ||
+            !Number.isSafeInteger(atSeconds) ||
+            atSeconds < 0
+          ) {
+            throw new Error(
+              `Malformed launch ledger row for ${label}: ${JSON.stringify(line)}.`,
+            );
+          }
+          return { label, kind, atSeconds };
         }),
     );
 }

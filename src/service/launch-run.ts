@@ -152,7 +152,7 @@ function describeLaunchStep(
       return {
         kind: "unchanged",
         causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message: `The launch plan does not fit its frame limits (${step.reason}). Repair: store a secret of 1 byte to 48 KiB with no NUL byte, ${startAgain}`,
+        message: `The launch plan does not fit its frame limits (${step.reason}). Repair: store a secret of 1 byte to 48 KiB with no NUL byte, remove the refusal marker and launch ledger for this Service rule as root, ${startAgain}`,
       };
     case "acknowledged":
       break;
@@ -287,7 +287,7 @@ export async function runServiceLaunch(
             { kind: "permanent", cause: "secret-missing" },
             formatSecretBindingFailure(
               secretsRead,
-              `create the secret in its secret scope, ${startAgain}`,
+              `create the secret in its secret scope, as root remove refused/${rule.label.value} and ledger/${rule.label.value} under ${folders.state.value}, ${startAgain}`,
             ),
           );
           return;

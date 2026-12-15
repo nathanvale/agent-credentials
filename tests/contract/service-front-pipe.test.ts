@@ -236,7 +236,7 @@ describe("Release build wiring of the Service front", () => {
             underChainTop(path) ? 0 : fixture.ownerUidForPath(path, statUid),
           chainTop: requireAbsolutePath(fixture.chainTop, "chainTop"),
           platform: "darwin",
-          readServiceUser: () => Promise.resolve({ kind: "absent" }),
+          readServiceUser: () => Promise.resolve({ kind: "found", uid: 4_242 }),
         },
         {
           trustAnchorPath: requireAbsolutePath(fixture.anchorPath, "anchor"),

@@ -130,6 +130,12 @@ function checkWorkingFolder(
       `The Service rule's Working folder is not a folder. ${repair}`,
     );
   }
+  if (serviceUser.kind === "absent") {
+    return refuse(
+      `The Service user ${rule.serviceUser.value} could not be found. Repair: create the Service user, ${startAgain}`,
+      "temporary",
+    );
+  }
   return { ok: true };
 }
 
