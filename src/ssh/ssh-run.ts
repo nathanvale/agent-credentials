@@ -62,6 +62,7 @@ type PreparedSsh =
   | {
       readonly ok: false;
       readonly causeCode:
+        | "USAGE_CREDENTIALS_INVALID_LABEL"
         | "DOMAIN_CREDENTIALS_UNAPPROVED"
         | "DOMAIN_CREDENTIALS_POLICY_INVALID"
         | "DOMAIN_CREDENTIALS_UNAVAILABLE";
@@ -134,21 +135,21 @@ export async function matchSshRule(
   rawLabel: string,
   programs: ProgramsCapability,
 ): Promise<PreparedSsh> {
+  const label = readSecretLabel(rawLabel);
+  if (label === undefined) {
+    return {
+      ok: false,
+      causeCode: "USAGE_CREDENTIALS_INVALID_LABEL",
+      message:
+        "The --label value is not a valid secret label. Repair: pass a 1 to 64 character lowercase label of letters, digits, and hyphens starting with a letter or digit, then rerun.",
+    };
+  }
   if (settings.policyMode === "linux-broker") {
     return {
       ok: false,
       causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
       message:
         "SSH signing delivery over the Linux credential broker is not yet enabled. Repair: run credentials ssh on a host using root-chain policy mode until broker SSH support is enabled.",
-    };
-  }
-  const label = readSecretLabel(rawLabel);
-  if (label === undefined) {
-    return {
-      ok: false,
-      causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
-      message:
-        "The secret label is not valid. Repair: pass a valid --label matching an approved sshRules entry in the host credential policy.",
     };
   }
   const loaded = policySeam.read(settings.policyPath);

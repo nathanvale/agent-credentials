@@ -7,7 +7,6 @@ import {
   type RunSetup,
   runInProcess,
   runProcess,
-  station,
   stationDefaults,
   unchangedEffects,
 } from "agent-cli-kernel";
@@ -18,6 +17,7 @@ import {
 } from "../policy/trust-anchor.ts";
 import {
   credentialCauses,
+  credentialStation,
   credentialsCliName,
 } from "../shared/credential-causes.ts";
 import { buildHostSeam, type HostSeam } from "../shared/host-seam.ts";
@@ -185,7 +185,7 @@ function nonEmptyEnvironmentRefusalContract() {
     input: emptyInput,
     capabilities: {},
     stations: [
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: unavailableCommandName,
         causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
@@ -236,7 +236,7 @@ export function buildBrokerSocketRefusalContract(message: string) {
     input: emptyInput,
     capabilities: {},
     stations: [
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: unavailableCommandName,
         causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
@@ -358,7 +358,7 @@ export function buildTrustAnchorRefusalContract(
     input: emptyInput,
     capabilities: {},
     stations: [
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: unconfiguredCommandName,
         causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",

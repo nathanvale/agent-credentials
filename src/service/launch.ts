@@ -2,14 +2,13 @@ import type { commonCauses } from "agent-cli-kernel";
 import {
   changing,
   emptyInput,
-  station,
   stationDefaults,
   unchangedEffects,
 } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
 import {
   type CredentialCommand,
-  credentialCauses,
+  credentialStation,
   pendingCommandName,
   serviceLaunchCommandName,
 } from "../shared/credential-causes.ts";
@@ -80,7 +79,7 @@ export function buildServiceLaunchCommand(
     heldLockCause: "DOMAIN_CREDENTIALS_HELD",
     unresolvedCaseCause: "DOMAIN_CREDENTIALS_UNRESOLVED",
     stations: [
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: serviceLaunchCommandName,
         causeCode: completedCause,
@@ -90,7 +89,7 @@ export function buildServiceLaunchCommand(
         repairAction: null,
         independentObservable: `${serviceLaunchCommandName}:started`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: serviceLaunchCommandName,
         causeCode: "DOMAIN_CREDENTIALS_SERVICE_NOT_ROOT",
@@ -105,7 +104,7 @@ export function buildServiceLaunchCommand(
           "run-as-root: only root starts a Service rule. Ask the host owner to start it through its root-owned launchd or systemd service; an agent never runs this command.",
         independentObservable: `${serviceLaunchCommandName}:not-root`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: serviceLaunchCommandName,
         causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
@@ -119,7 +118,7 @@ export function buildServiceLaunchCommand(
         repairAction: `obtain-approval: ask the host owner to add a Service rule for this label to the credential policy, ${startAgainRepair}`,
         independentObservable: `${serviceLaunchCommandName}:unapproved`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: serviceLaunchCommandName,
         causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
@@ -133,7 +132,7 @@ export function buildServiceLaunchCommand(
         repairAction: `repair-custody: fix the host credential policy file, ${startAgainRepair}`,
         independentObservable: `${serviceLaunchCommandName}:policy-invalid`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: serviceLaunchCommandName,
         causeCode: "DOMAIN_CREDENTIALS_MISSING",
@@ -148,7 +147,7 @@ export function buildServiceLaunchCommand(
         repairAction: `provision-secret: create the missing secret in its secret scope, ${startAgainRepair}`,
         independentObservable: `${serviceLaunchCommandName}:missing`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: serviceLaunchCommandName,
         causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
@@ -163,7 +162,7 @@ export function buildServiceLaunchCommand(
         repairAction: `repair-custody: verify that the Service front started this command and that the credential adapter, its token source, and the state folder are usable, ${startAgainRepair}`,
         independentObservable: `${serviceLaunchCommandName}:unavailable`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: serviceLaunchCommandName,
         causeCode: "DOMAIN_CREDENTIALS_SERVICE_HANDOFF_FAILED",
@@ -175,7 +174,7 @@ export function buildServiceLaunchCommand(
         repairAction: `repair-custody: read the cause in the message, fix the Service user, log folder, Working folder or executable it names, ${startAgainRepair}`,
         independentObservable: `${serviceLaunchCommandName}:handoff-failed`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: serviceLaunchCommandName,
         causeCode: "DOMAIN_CREDENTIALS_HELD",
@@ -188,7 +187,7 @@ export function buildServiceLaunchCommand(
           "repair-custody: wait for the active launch to finish; launchd or systemd starts the Service rule again.",
         independentObservable: `${serviceLaunchCommandName}:held`,
       }),
-      station(credentialCauses, {
+      credentialStation({
         ...stationDefaults,
         commandIdentity: serviceLaunchCommandName,
         causeCode: "DOMAIN_CREDENTIALS_UNRESOLVED",

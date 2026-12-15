@@ -264,27 +264,12 @@ describe.each(releaseAdapterNames)(
           ...extraArgs,
           "--json",
         ];
+        const modeStdin = ["--arg", "--mode", "--arg", "stdin"] as const;
         const refusals: readonly (readonly string[])[] = [
           execWith("unknown-label", ws.stdinChild),
-          execWith(
-            "rule-other",
-            ws.stdinChild,
-            "--arg",
-            "--mode",
-            "--arg",
-            "stdin",
-          ),
-          execWith("rule-stdin", catPath, "--arg", "--mode", "--arg", "stdin"),
-          execWith(
-            "rule-stdin",
-            ws.stdinChild,
-            "--arg",
-            "--mode",
-            "--arg",
-            "stdin",
-            "--arg",
-            "extra",
-          ),
+          execWith("rule-other", ws.stdinChild, ...modeStdin),
+          execWith("rule-stdin", catPath, ...modeStdin),
+          execWith("rule-stdin", ws.stdinChild, ...modeStdin, "--arg", "extra"),
           execWith("rule-stdin", ws.stdinChild, "--arg", "--mode"),
           execWith(
             "rule-stdin",
@@ -302,26 +287,32 @@ describe.each(releaseAdapterNames)(
             "--arg",
             "--mode",
           ),
-          execWith("UpperCase", ws.stdinChild),
-          execWith("bad/slash", ws.stdinChild),
-          execWith("bad\x01ctrl", ws.stdinChild),
-          execWith("a".repeat(65), ws.stdinChild),
-          execWith(ws.opRef, ws.stdinChild),
         ];
-
-        for (const argv of refusals) {
+        const cases: readonly (readonly [readonly string[], boolean])[] = [
+          ...refusals.map((argv) => [argv, false] as const),
+          ...[
+            "UpperCase",
+            "bad/slash",
+            "bad\x01ctrl",
+            "a".repeat(65),
+            ws.opRef,
+          ].map((label) => [execWith(label, ws.stdinChild), true] as const),
+        ];
+        for (const [argv, isMalformed] of cases) {
           const result = await run(argv);
+          const causeCode = isMalformed
+            ? "USAGE_CREDENTIALS_INVALID_LABEL"
+            : "DOMAIN_CREDENTIALS_UNAPPROVED";
           expect(result).toMatchObject({
             kind: "envelope",
-            exitCode: 3,
+            exitCode: isMalformed ? 2 : 3,
             envelope: {
-              result: {
-                commandIdentity: "credentials.exec",
-                causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
-              },
+              result: { commandIdentity: "credentials.exec", causeCode },
             },
           });
-          expect(JSON.stringify(result)).toContain("obtain-approval");
+          expect(JSON.stringify(result)).toContain(
+            isMalformed ? "pass-valid-label" : "obtain-approval",
+          );
         }
         expect(readOpRecords(ws.recordFile)).toEqual([]);
         expect(readSecurityRecords(ws.securityRecordFile)).toEqual([]);

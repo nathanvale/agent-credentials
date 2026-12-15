@@ -101,7 +101,8 @@ describe.each(releaseAdapterNames)(
           envelope: {
             result: {
               causeCode: "DOMAIN_CREDENTIALS_HELD",
-              repairAction: "none",
+              repairAction:
+                "wait-for-lock: wait for the active run to finish or run credentials pending to inspect it.",
             },
           },
         });

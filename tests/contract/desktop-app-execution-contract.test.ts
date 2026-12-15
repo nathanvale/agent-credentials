@@ -406,7 +406,8 @@ describe.each(releaseAdapterNames)(
           envelope: {
             result: {
               causeCode: "DOMAIN_CREDENTIALS_TIMED_OUT",
-              repairAction: "none",
+              repairAction:
+                "repair-custody: run credentials pending to inspect the timed-out run and confirm its outcome before retrying.",
             },
           },
         });

@@ -16,7 +16,8 @@ export type SshRunRefusal = {
     | "DOMAIN_CREDENTIALS_HELD"
     | "DOMAIN_CREDENTIALS_UNRESOLVED"
     | "DOMAIN_CREDENTIALS_MISSING"
-    | "DOMAIN_CREDENTIALS_UNAVAILABLE";
+    | "DOMAIN_CREDENTIALS_UNAVAILABLE"
+    | "DOMAIN_CREDENTIALS_APPROVAL_DENIED";
   readonly message: string;
 };
 
@@ -26,28 +27,57 @@ export function mapStateRefusal(
     { readonly kind: "ran" }
   >,
 ): SshRunRefusal {
-  if (outcome.kind === "held-lock" || outcome.kind === "busy") {
-    return {
-      kind: "unchanged",
-      causeCode: "DOMAIN_CREDENTIALS_HELD",
-      message:
-        "Another run holds the lock for this SSH run. Repair: wait for the active run to finish or run credentials pending to inspect it.",
-    };
+  switch (outcome.kind) {
+    case "held-lock":
+    case "busy":
+      return {
+        kind: "unchanged",
+        causeCode: "DOMAIN_CREDENTIALS_HELD",
+        message:
+          "Another run holds the lock for this SSH run. Repair: wait for the active run to finish or run credentials pending to inspect it.",
+      };
+    case "unresolved-case":
+      return {
+        kind: "unchanged",
+        causeCode: "DOMAIN_CREDENTIALS_UNRESOLVED",
+        message:
+          "An unresolved case blocks this SSH run. Repair: run credentials pending to inspect the unresolved case before retrying.",
+      };
+    case "denied":
+      return {
+        kind: "unchanged",
+        causeCode: "DOMAIN_CREDENTIALS_APPROVAL_DENIED",
+        message:
+          "Approval for this SSH execution was denied. Repair: obtain a valid approval grant and rerun.",
+      };
+    case "approval-lost":
+      return {
+        kind: "unchanged",
+        causeCode: "DOMAIN_CREDENTIALS_APPROVAL_DENIED",
+        message:
+          "Approval for this SSH execution was lost before recording. Repair: obtain a fresh approval grant and rerun.",
+      };
+    case "approval-unavailable":
+      return {
+        kind: "unchanged",
+        causeCode: "DOMAIN_CREDENTIALS_APPROVAL_DENIED",
+        message:
+          "The approval add-on is unavailable for this SSH execution. Repair: verify the approval add-on state and rerun.",
+      };
+    case "unavailable":
+      return {
+        kind: "unchanged",
+        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
+        message:
+          "The state journal could not be opened. Repair: verify the state folder permissions and integrity, then rerun.",
+      };
+    default: {
+      const unhandled: never = outcome;
+      throw new Error(
+        `Unhandled SSH transaction refusal: ${String(unhandled)}`,
+      );
+    }
   }
-  if (outcome.kind === "unresolved-case") {
-    return {
-      kind: "unchanged",
-      causeCode: "DOMAIN_CREDENTIALS_UNRESOLVED",
-      message:
-        "An unresolved case blocks this SSH run. Repair: run credentials pending to inspect the unresolved case before retrying.",
-    };
-  }
-  return {
-    kind: "unchanged",
-    causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-    message:
-      "The state journal could not be opened. Repair: verify the state folder permissions and integrity, then rerun.",
-  };
 }
 
 export function mapLaunchRefusal(failure: SshLaunchRefusal): SshRunRefusal {
