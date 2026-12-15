@@ -77,7 +77,8 @@ jobs:
           mkdir -p "$PROBE_TMP"
           bun -e '
             import { writeFileSync } from "node:fs";
-            import { childProbeSource, keychainProvisionerSource } from "./tests/support/native-launcher-sources.ts";
+            import { childProbeSource } from "./tests/support/keychain-pipe-sources.ts";
+            import { keychainProvisionerSource } from "./tests/support/native-launcher-sources.ts";
             writeFileSync(process.env.PROBE_TMP + "/probe.ts", childProbeSource);
             writeFileSync(process.env.PROBE_TMP + "/provisioner.c", keychainProvisionerSource);
           '
@@ -109,7 +110,7 @@ jobs:
           probe_json="$(BUN_BE_BUN=1 /usr/local/bin/credentials-probe exec pipe-read ac6.ci.prod secret-account)"
           bun -e '
             const parsed = JSON.parse(process.argv[1]);
-            if (parsed.greeting !== "ACLP0001" || parsed.tag !== 0 || parsed.body !== "CI_PROD_SECRET_VALUE" || parsed.envCount !== 0 || parsed.secondClosed !== true) {
+            if (parsed.greeting !== "ACLP0001" || parsed.tag !== 0 || parsed.body !== "CI_PROD_SECRET_VALUE" || parsed.envCount !== 0 || parsed.readsSucceeded !== 8 || parsed.ninthClosed !== true) {
               console.error("Unexpected probe output:", parsed);
               process.exit(1);
             }
