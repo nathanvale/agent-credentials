@@ -63,11 +63,12 @@ function writeKeychainRulePolicy(
       {
         label: rule.label ?? "keychain-secret",
         name: rule.name,
-        scope: rule.scope ?? "keychain-scope",
-        reference: rule.reference,
         program: rule.program ?? ws.childPath,
         args: [],
         cwd: ws.workingFolder,
+        secrets: [
+          { scope: rule.scope ?? "keychain-scope", reference: rule.reference },
+        ],
       },
     ],
   });

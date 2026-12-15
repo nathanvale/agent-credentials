@@ -233,17 +233,21 @@ export function createStallOperationBuild(options: {
         {
           label: "stall-rule",
           name: "Stall rule",
-          scope: "stall-scope",
-          reference: makeReleaseSecretReference(adapter, {
-            vaultChar: "a",
-            itemChar: "b",
-            field: "credential",
-            service: keychainService,
-            keychainAccount: "stall-account",
-          }),
           program: options.dummyChild,
           args: [],
           cwd: options.workingFolder,
+          secrets: [
+            {
+              scope: "stall-scope",
+              reference: makeReleaseSecretReference(adapter, {
+                vaultChar: "a",
+                itemChar: "b",
+                field: "credential",
+                service: keychainService,
+                keychainAccount: "stall-account",
+              }),
+            },
+          ],
         },
       ],
     },

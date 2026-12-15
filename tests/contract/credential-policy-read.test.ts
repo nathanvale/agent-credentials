@@ -47,11 +47,12 @@ type PolicyReadFixture = {
       {
         readonly label: string;
         readonly name: string;
-        readonly scope: string;
-        readonly reference: string;
         readonly program: string;
         readonly args: readonly string[];
         readonly cwd: string;
+        readonly secrets: readonly [
+          { readonly scope: string; readonly reference: string },
+        ];
       },
     ];
   };
@@ -106,11 +107,10 @@ function setupPolicyReadFixture(
         {
           label: "strict-rule",
           name: ruleName,
-          scope: "fixture-scope",
-          reference: opRefRaw,
           program: childPath,
           args: [],
           cwd: workingFolder,
+          secrets: [{ scope: "fixture-scope", reference: opRefRaw }],
         },
       ],
     },

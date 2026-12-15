@@ -6,15 +6,15 @@ import type {
 } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
 import type {
-  CredentialAdapter,
-  SecretRead,
-  SecretScopeSettings,
+  AdapterRegistry,
+  CredentialAdapterName,
 } from "../shared/credential-adapter.ts";
 import { serviceLaunchCommandName } from "../shared/credential-causes.ts";
 import {
-  checkScopeAdapter,
+  checkRuleAdapters,
+  type CredentialPolicy,
   type CredentialPolicySeam,
-  matchServiceRule,
+  matchRuleLabel,
   readPolicyForLabel,
   type ServiceRule,
 } from "../shared/credential-policy.ts";
@@ -27,7 +27,17 @@ import {
   type LaunchRefusalCause,
   type ServiceFrontSeam,
 } from "../shared/launch-plan.ts";
-import { requireAbsolutePath } from "../shared/secret-references.ts";
+import {
+  formatSecretBindingFailure,
+  readSecretBindings,
+} from "../shared/read-secret-bindings.ts";
+import {
+  readMilliseconds,
+  requireAbsolutePath,
+  type SafeEnvVarName,
+} from "../shared/secret-references.ts";
+
+const serviceSecretReadBudgetMilliseconds = 30_000;
 
 type StateAddonInstance = ReturnType<typeof stateAddon>;
 
@@ -45,11 +55,14 @@ type UnchangedCause =
 type PreparedServiceLaunch =
   | {
       readonly ok: true;
+      readonly policy: CredentialPolicy;
       readonly rule: ServiceRule;
-      readonly scopeSettings: SecretScopeSettings;
-      readonly adapter: CredentialAdapter;
+      readonly adapters: AdapterRegistry;
+      readonly adapterNames: readonly CredentialAdapterName[];
+      readonly scopeNames: readonly string[];
       readonly serviceFront: ServiceFrontSeam;
       readonly folders: ServiceFolders;
+      readonly now?: () => number;
     }
   | {
       readonly ok: false;
@@ -83,6 +96,7 @@ type LaunchStep =
   | {
       readonly kind: "refused";
       readonly cause: Exclude<LaunchRefusalCause, "plan-over-limit">;
+      readonly message: string;
     }
   | { readonly kind: "plan-refused"; readonly reason: LaunchPlanRefusal }
   | {
@@ -168,14 +182,26 @@ export async function matchServiceLaunch(
   );
   if (!policyRead.ok) return policyRead;
 
-  const rule = matchServiceRule(policyRead.policy, policyRead.label);
-  if (rule === undefined)
-    return {
-      ok: false,
-      causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
-      message:
-        "No Service rule holds this label. Repair: ask the host owner to add a Service rule for this label to the credential policy.",
-    };
+  const found = matchRuleLabel(policyRead.policy, policyRead.label);
+  let rule: ServiceRule;
+  switch (found.kind) {
+    case "service":
+      rule = found.rule;
+      break;
+    case "access":
+    case "ssh-access":
+    case "not-found":
+      return {
+        ok: false,
+        causeCode: "DOMAIN_CREDENTIALS_UNAPPROVED",
+        message:
+          "No Service rule holds this label. Repair: ask the host owner to add a Service rule for this label to the credential policy.",
+      };
+    default: {
+      const unhandled: never = found;
+      return unhandled;
+    }
+  }
 
   if (settings.serviceFront === undefined)
     return {
@@ -185,9 +211,9 @@ export async function matchServiceLaunch(
         "No Service front is waiting on the Keychain pipe. Repair: start this Service rule through its launchd or systemd service, which runs the Service front.",
     };
 
-  const checked = await checkScopeAdapter(
+  const checked = await checkRuleAdapters(
     policyRead.policy,
-    rule.scope,
+    rule.secrets,
     settings.adapters,
     programs,
     "Service rule",
@@ -196,30 +222,16 @@ export async function matchServiceLaunch(
 
   return {
     ok: true,
+    policy: policyRead.policy,
     rule,
-    scopeSettings: checked.scopeSettings,
-    adapter: checked.adapter,
+    adapters: settings.adapters,
+    adapterNames: checked.adapterNames,
+    scopeNames: checked.scopeNames,
     serviceFront: settings.serviceFront,
     folders:
       settings.serviceFolders ?? defaultServiceFolders(settings.host.platform),
+    ...(settings.host.now === undefined ? {} : { now: settings.host.now }),
   };
-}
-
-function refusalOf(
-  secretRead: SecretRead,
-): Exclude<LaunchRefusalCause, "plan-over-limit"> | undefined {
-  switch (secretRead.kind) {
-    case "secret":
-      return undefined;
-    case "missing":
-      return "secret-missing";
-    case "unavailable":
-      return "secret-unavailable";
-    default: {
-      const unhandled: never = secretRead;
-      return unhandled;
-    }
-  }
 }
 
 function describeFailedHandoff(acknowledgement: LaunchAcknowledgement): string {
@@ -254,14 +266,12 @@ function describeLaunchStep(
         ? {
             kind: "unchanged",
             causeCode: "DOMAIN_CREDENTIALS_MISSING",
-            message:
-              "The referenced secret item is missing. Repair: create the secret in its secret scope, then let launchd or systemd start the Service rule again.",
+            message: step.message,
           }
         : {
             kind: "unchanged",
             causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-            message:
-              "The credential adapter could not read the secret. Repair: verify the credential adapter and its token source, then let launchd or systemd start the Service rule again.",
+            message: step.message,
           };
     case "plan-refused":
       return {
@@ -294,6 +304,9 @@ export async function runServiceLaunch(
 ): Promise<ServiceLaunchOutcome> {
   const { rule, serviceFront, folders } = prepared;
   let step: LaunchStep = { kind: "not-reached" };
+  const budgetMilliseconds = readMilliseconds(
+    serviceSecretReadBudgetMilliseconds,
+  );
 
   const outcome = await state.transaction(
     context.state,
@@ -303,64 +316,119 @@ export async function runServiceLaunch(
         resources: [{ resource: "service-rule", key: rule.digest.value }],
       },
       facts: {
-        adapter: prepared.adapter.name,
-        scope: rule.scope.value,
+        adapter: prepared.adapterNames.join(","),
+        scope: prepared.scopeNames.join(","),
         rule: rule.digest.value,
         serviceUser: rule.serviceUser.value,
       },
       supersedeUnresolved: true,
     },
     async (transaction, published) => {
-      const secretRead = await prepared.adapter.readSecret(
-        rule.reference,
-        prepared.scopeSettings,
-        context.programs,
-      );
-      const refusal = refusalOf(secretRead);
-      if (refusal !== undefined) {
-        await serviceFront.handOff(buildRefusalFrames(refusal));
-        step = { kind: "refused", cause: refusal };
-        return;
-      }
-      if (secretRead.kind !== "secret") return;
-      const built = buildLaunchPlanFrames({
-        serviceUser: rule.serviceUser,
-        logFile: requireAbsolutePath(
-          join(folders.log.value, `${rule.label.value}.log`),
-          "serviceLogFile",
-        ),
-        pidFile: requireAbsolutePath(
-          join(folders.run.value, `${rule.label.value}.pid`),
-          "servicePidFile",
-        ),
-        workingFolder: rule.workingFolder,
-        executable: rule.executable,
-        args: rule.args,
-        deliveries: [
-          {
-            variable: rule.delivery.variable,
-            value: secretRead.secret.consume(),
-          },
-        ],
+      const secretsRead = await readSecretBindings({
+        bindings: rule.secrets,
+        policy: prepared.policy,
+        adapters: prepared.adapters,
+        programs: context.programs,
+        ...(budgetMilliseconds === undefined ? {} : { budgetMilliseconds }),
+        ...(prepared.now === undefined ? {} : { now: prepared.now }),
       });
-      if (!built.ok) {
-        await serviceFront.handOff(buildRefusalFrames("plan-over-limit"));
-        step = { kind: "plan-refused", reason: built.reason };
-        return;
-      }
-      try {
-        const acknowledgement = await transaction.record(
-          "service.handoff",
-          () => serviceFront.handOff(built.frames),
-          (answered) => Promise.resolve(answered.kind === "ready"),
-        );
-        step = {
-          kind: "acknowledged",
-          operationId: published.operationId,
-          acknowledgement,
-        };
-      } finally {
-        built.frames.bytes.fill(0);
+
+      switch (secretsRead.kind) {
+        case "missing": {
+          await serviceFront.handOff(buildRefusalFrames("secret-missing"));
+          step = {
+            kind: "refused",
+            cause: "secret-missing",
+            message: formatSecretBindingFailure(
+              secretsRead,
+              "create the secret in its secret scope, then let launchd or systemd start the Service rule again.",
+            ),
+          };
+          return;
+        }
+        case "unavailable": {
+          await serviceFront.handOff(buildRefusalFrames("secret-unavailable"));
+          step = {
+            kind: "refused",
+            cause: "secret-unavailable",
+            message: formatSecretBindingFailure(
+              secretsRead,
+              "verify the credential adapter and its token source, then let launchd or systemd start the Service rule again.",
+            ),
+          };
+          return;
+        }
+        case "all-read": {
+          try {
+            const deliveries: {
+              readonly variable: SafeEnvVarName;
+              readonly value: string;
+            }[] = [];
+            for (const entry of secretsRead.secrets.entries) {
+              if (entry.binding.delivery.kind === "env") {
+                deliveries.push({
+                  variable: entry.binding.delivery.variable,
+                  value: entry.secret.consume(),
+                });
+              }
+            }
+            const [firstDelivery, ...restDeliveries] = deliveries;
+            if (firstDelivery === undefined) {
+              await serviceFront.handOff(
+                buildRefusalFrames("secret-unavailable"),
+              );
+              step = {
+                kind: "refused",
+                cause: "secret-unavailable",
+                message:
+                  "No environment deliveries were produced for this Service rule. Repair: check the Service rule secrets in the credential policy.",
+              };
+              return;
+            }
+            const built = buildLaunchPlanFrames({
+              serviceUser: rule.serviceUser,
+              logFile: requireAbsolutePath(
+                join(folders.log.value, `${rule.label.value}.log`),
+                "serviceLogFile",
+              ),
+              pidFile: requireAbsolutePath(
+                join(folders.run.value, `${rule.label.value}.pid`),
+                "servicePidFile",
+              ),
+              workingFolder: rule.workingFolder,
+              executable: rule.executable,
+              args: rule.args,
+              deliveries: [firstDelivery, ...restDeliveries],
+            });
+            if (!built.ok) {
+              await serviceFront.handOff(buildRefusalFrames("plan-over-limit"));
+              step = { kind: "plan-refused", reason: built.reason };
+              return;
+            }
+            secretsRead.secrets.registerBuffer(built.frames.bytes);
+            try {
+              const acknowledgement = await transaction.record(
+                "service.handoff",
+                () => serviceFront.handOff(built.frames),
+                (answered) => Promise.resolve(answered.kind === "ready"),
+              );
+              step = {
+                kind: "acknowledged",
+                operationId: published.operationId,
+                acknowledgement,
+              };
+            } finally {
+              built.frames.bytes.fill(0);
+            }
+          } finally {
+            secretsRead.secrets.discard();
+          }
+          return;
+        }
+        default: {
+          const unhandled: never = secretsRead;
+          throw new Error(`Unhandled secret read: ${String(unhandled)}`);
+        }
       }
     },
   );

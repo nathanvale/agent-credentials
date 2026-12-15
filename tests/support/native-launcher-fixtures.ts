@@ -11,9 +11,9 @@ import {
   nativeLauncherSources,
   openSsfC17Flags,
 } from "../../scripts/check-native.ts";
+import { childProbeSource } from "./keychain-pipe-sources.ts";
 import {
   argcZeroRunnerSource,
-  childProbeSource,
   dyldInjectDylibSource,
   keychainProvisionerSource,
 } from "./native-launcher-sources.ts";

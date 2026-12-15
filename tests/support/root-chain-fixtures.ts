@@ -23,11 +23,12 @@ type RootChainPolicyPayload = {
     {
       readonly label: string;
       readonly name: string;
-      readonly scope: string;
-      readonly reference: string;
       readonly program: string;
       readonly args: readonly string[];
       readonly cwd: string;
+      readonly secrets: readonly [
+        { readonly scope: string; readonly reference: string },
+      ];
     },
   ];
 };
@@ -94,11 +95,10 @@ export function createRootChainFixture(
       {
         label: "root-chain-rule",
         name: "Root chain rule",
-        scope: "mem-scope",
-        reference: "memory://mem-scope/item",
         program: childPath,
         args: [],
         cwd: workingFolder,
+        secrets: [{ scope: "mem-scope", reference: "memory://mem-scope/item" }],
       },
     ],
   };
@@ -271,11 +271,15 @@ export function createCheck4TokenFixture(root: string): {
         {
           label: "check4-rule",
           name: "Check 4 rule",
-          scope: "fixture-scope",
-          reference: makeFixtureOpReference("a", "b", "credential"),
           program: childPath,
           args: [],
           cwd: workingFolder,
+          secrets: [
+            {
+              scope: "fixture-scope",
+              reference: makeFixtureOpReference("a", "b", "credential"),
+            },
+          ],
         },
       ],
     },
@@ -294,11 +298,15 @@ export function createCheck4TokenFixture(root: string): {
         {
           label: "live-direct-rule",
           name: "Live direct fixture rule",
-          scope: "keychain-scope",
-          reference: "keychain://fixture.check4.service/acct",
           program: childPath,
           args: [],
           cwd: workingFolder,
+          secrets: [
+            {
+              scope: "keychain-scope",
+              reference: "keychain://fixture.check4.service/acct",
+            },
+          ],
         },
       ],
     },
@@ -360,11 +368,15 @@ export function createCrAndEmptyServiceAccountFixtures(root: string): {
         {
           label: "cr-secret",
           name: "CR secret",
-          scope: "fixture-scope",
-          reference: makeFixtureOpReference("a", "b", "credential"),
           program: crChild,
           args: [],
           cwd: workingFolder,
+          secrets: [
+            {
+              scope: "fixture-scope",
+              reference: makeFixtureOpReference("a", "b", "credential"),
+            },
+          ],
         },
       ],
     },
@@ -416,11 +428,15 @@ process.exit(0);
         {
           label: "empty-secret",
           name: "Empty secret",
-          scope: "fixture-scope",
-          reference: makeFixtureOpReference("a", "b", "credential"),
           program: markerChild,
           args: [],
           cwd: workingFolder,
+          secrets: [
+            {
+              scope: "fixture-scope",
+              reference: makeFixtureOpReference("a", "b", "credential"),
+            },
+          ],
         },
       ],
     },

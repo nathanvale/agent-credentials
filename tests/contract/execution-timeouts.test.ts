@@ -76,12 +76,13 @@ describe("spec check 9: process-group timeouts and 15 s adapter stall bounds", (
             {
               label: "timeout-rule",
               name: "Timeout group rule",
-              scope: "mem-scope",
-              reference: "memory://mem-scope/item-1",
               program: programPath,
               args: [],
               cwd: workingFolder,
               timeoutMs: 1_000,
+              secrets: [
+                { scope: "mem-scope", reference: "memory://mem-scope/item-1" },
+              ],
             },
           ],
         },

@@ -109,9 +109,56 @@ describe.if(process.platform === "darwin")(
         greeting: "ACLP0001",
         tag: 0,
         body: testSecret,
-        secondClosed: true,
+        readsSucceeded: 8,
+        ninthClosed: true,
         envCount: 0,
       });
+
+      const serviceReadRun = Bun.spawnSync(
+        [
+          env.asanLauncherBin,
+          "service",
+          "launch",
+          "pipe-read",
+          testService,
+          testAccount,
+        ],
+        { cwd: env.root, stdout: "pipe", stderr: "pipe", timeout: 15_000 },
+      );
+      expect(serviceReadRun.exitCode).toBe(0);
+      expect(JSON.parse(serviceReadRun.stdout.toString())).toEqual({
+        greeting: "ACLP0001",
+        tag: 0,
+        body: testSecret,
+        readsSucceeded: 8,
+        ninthClosed: true,
+        envCount: 0,
+      });
+
+      for (const readinessRoute of [
+        ["check"],
+        ["service", "plan"],
+        ["service", "status"],
+        ["service", "install"],
+      ] as const) {
+        const refusedRead = Bun.spawnSync(
+          [
+            env.asanLauncherBin,
+            ...readinessRoute,
+            "pipe-read-refused",
+            testService,
+            testAccount,
+          ],
+          { cwd: env.root, stdout: "pipe", stderr: "pipe", timeout: 15_000 },
+        );
+        expect(refusedRead.exitCode).toBe(0);
+        expect(JSON.parse(refusedRead.stdout.toString())).toEqual({
+          greeting: "ACLP0001",
+          probeTag: 0,
+          probeLen: 0,
+          readClosed: true,
+        });
+      }
 
       const missingProbe = Bun.spawnSync(
         [
@@ -145,7 +192,8 @@ describe.if(process.platform === "darwin")(
         greeting: "ACLP0001",
         tag: 1,
         body: "",
-        secondClosed: true,
+        readsSucceeded: 8,
+        ninthClosed: true,
         envCount: 0,
       });
 

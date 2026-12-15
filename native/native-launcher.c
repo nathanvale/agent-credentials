@@ -261,17 +261,17 @@ static bool write_pipe_response(int fd, uint8_t tag, const uint8_t *payload, siz
          (len == 0U || root_chain_record_output(fd, payload, len));
 }
 
-static void serve_keychain_pipe(int parent_fd, uint32_t request_limit, LaunchPlan *plan) {
+static void serve_keychain_pipe(int parent_fd, KeychainPipeLimits limits, LaunchPlan *plan) {
   static uint8_t secret_buffer[KEYCHAIN_PIPE_OUTPUT_LIMIT];
   uint8_t request_payload[KEYCHAIN_PIPE_CALLER_LIMIT];
 
-  if (request_limit == 0U) return;
+  if (limits.command == KEYCHAIN_PIPE_COMMAND_NONE) return;
 
   KeychainApi api;
   bool api_ready = load_keychain_api(&api);
 
-  uint32_t served = 0U;
-  while (served < request_limit || plan != NULL) {
+  KeychainPipeRecord record = keychain_pipe_record(limits);
+  while (keychain_pipe_record_safe(&record, plan != NULL)) {
     uint8_t header[5];
     if (!read_exact_timeout(parent_fd, header, 1U, -1)) break;
     int64_t deadline_ms = monotonic_milliseconds() + CRED_LOOKUP_TIMEOUT_MS;
@@ -279,7 +279,8 @@ static void serve_keychain_pipe(int parent_fd, uint32_t request_limit, LaunchPla
     uint8_t op = header[0];
     uint32_t payload_length = keychain_pipe_read_limit(header + 1);
     if (op == KEYCHAIN_PIPE_OP_LAUNCH_PLAN) {
-      if (plan == NULL || payload_length == 0U || payload_length > sizeof(secret_buffer) ||
+      if (!limits.allow_launch_plan || plan == NULL || payload_length == 0U ||
+          payload_length > sizeof(secret_buffer) ||
           !read_exact_timeout(parent_fd, secret_buffer, payload_length, deadline_ms)) {
         break;
       }
@@ -288,11 +289,12 @@ static void serve_keychain_pipe(int parent_fd, uint32_t request_limit, LaunchPla
       if (!kept || plan->complete) break;
       continue;
     }
-    if (served >= request_limit || (op != KEYCHAIN_PIPE_OP_READ && op != KEYCHAIN_PIPE_OP_READINESS) ||
-        payload_length == 0U || payload_length > KEYCHAIN_PIPE_CALLER_LIMIT) {
+    if (payload_length == 0U || payload_length > KEYCHAIN_PIPE_CALLER_LIMIT) {
       break;
     }
-    served += 1U;
+    if (!keychain_pipe_record_read(&record, op)) {
+      break;
+    }
     if (!read_exact_timeout(parent_fd, request_payload, payload_length, deadline_ms)) break;
     KeychainPipeReference reference;
     if (!keychain_pipe_read_reference(request_payload, payload_length, &reference)) break;
@@ -301,7 +303,7 @@ static void serve_keychain_pipe(int parent_fd, uint32_t request_limit, LaunchPla
         ? lookup_keychain_secret(&api, &reference, secret_buffer, sizeof(secret_buffer), &secret_length)
         : KEYCHAIN_PIPE_OUTPUT_ADAPTER;
     bool wrote = false;
-    if (op == KEYCHAIN_PIPE_OP_READ && tag == KEYCHAIN_PIPE_OUTPUT_READ) {
+    if ((op == KEYCHAIN_PIPE_OP_READ || op == KEYCHAIN_PIPE_OP_TOKEN) && tag == KEYCHAIN_PIPE_OUTPUT_READ) {
       wrote = write_pipe_response(parent_fd, tag, secret_buffer, secret_length);
       (void)memset_s(secret_buffer, sizeof(secret_buffer), 0, sizeof(secret_buffer));
     } else {
@@ -386,10 +388,11 @@ int main(int argc, char **argv) {
   g_child_pid = (sig_atomic_t)child_pid;
   (void)sigprocmask(SIG_UNBLOCK, &mask, NULL);
 
-  LaunchPlan *plan = keychain_pipe_service_launch(safe_argc, (const char *const *)safe_argv)
+  KeychainPipeLimits limits = keychain_pipe_command_limits(safe_argc, (const char *const *)safe_argv);
+  LaunchPlan *plan = limits.command == KEYCHAIN_PIPE_COMMAND_SERVICE_LAUNCH
       ? service_front_plan()
       : NULL;
-  serve_keychain_pipe(fds[0], keychain_pipe_command_limit(safe_argc, (const char *const *)safe_argv), plan);
+  serve_keychain_pipe(fds[0], limits, plan);
   if (plan != NULL) return service_front_launch(fds[0], child_pid);
   (void)close(fds[0]);
 

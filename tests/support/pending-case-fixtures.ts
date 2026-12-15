@@ -175,24 +175,23 @@ export function createWaitingServiceAccountWorkspace(
       {
         label: options.label,
         name: options.name,
-        scope: "fixture-scope",
-        reference,
         program: childPath,
         args: [],
         cwd: folders.workingFolder,
+        secrets: [{ scope: "fixture-scope", reference }],
       },
     ],
   });
   const expectedDigest = independentRuleDigestOracle({
     label: options.label,
     name: options.name,
-    scope: "fixture-scope",
-    reference,
     program: childPath,
     args: [],
     cwd: folders.workingFolder,
-    delivery: { kind: "stdin" },
     timeoutMs: 60_000,
+    secrets: [
+      { scope: "fixture-scope", reference, delivery: { kind: "stdin" } },
+    ],
   });
   return {
     ...folders,
@@ -398,24 +397,21 @@ export function createNoopInMemoryWorkspace(
       {
         label: options.label,
         name: options.name,
-        scope: "mem-scope",
-        reference,
         program: childPath,
         args: [],
         cwd: folders.workingFolder,
+        secrets: [{ scope: "mem-scope", reference }],
       },
     ],
   });
   const expectedDigest = independentRuleDigestOracle({
     label: options.label,
     name: options.name,
-    scope: "mem-scope",
-    reference,
     program: childPath,
     args: [],
     cwd: folders.workingFolder,
-    delivery: { kind: "stdin" },
     timeoutMs: 60_000,
+    secrets: [{ scope: "mem-scope", reference, delivery: { kind: "stdin" } }],
   });
   return { ...folders, childPath, policyPath, reference, expectedDigest };
 }

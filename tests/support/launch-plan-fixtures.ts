@@ -24,7 +24,7 @@ export const launchPlanLimit = {
   argumentCount: 64,
   argumentText: 16_384,
   delivery: 64,
-  secretCount: 1,
+  secretCount: 8,
   secret: 49_152,
 } as const;
 
@@ -340,7 +340,7 @@ static int run_cases(void) {
 
 int main(int argc, char **argv) {
   if (argc >= 2 && strcmp(argv[1], "route") == 0) {
-    printf("%u\\n", keychain_pipe_command_limit(argc - 2, (const char *const *)(argv + 2)));
+    printf("%u\\n", keychain_pipe_command_limits(argc - 2, (const char *const *)(argv + 2)).read_limit);
     return 0;
   }
   return run_cases();

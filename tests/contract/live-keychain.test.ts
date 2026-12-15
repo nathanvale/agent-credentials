@@ -65,24 +65,32 @@ function writeLiveKeychainPolicy(input: {
         {
           label: "keychain-live",
           name: "Keychain live stdin rule",
-          scope: "live-keychain-scope",
-          reference: `keychain://${input.service}/${input.account}`,
           program: input.childPath,
           args: [],
           cwd: input.workingFolder,
-          delivery: { kind: "stdin" },
           timeoutMs: 30_000,
+          secrets: [
+            {
+              scope: "live-keychain-scope",
+              reference: `keychain://${input.service}/${input.account}`,
+              delivery: { kind: "stdin" },
+            },
+          ],
         },
         {
           label: "keychain-live-missing",
           name: "Keychain live missing item rule",
-          scope: "live-keychain-scope",
-          reference: `keychain://${input.service}/${input.missingAccount}`,
           program: input.childPath,
           args: [],
           cwd: input.workingFolder,
-          delivery: { kind: "stdin" },
           timeoutMs: 30_000,
+          secrets: [
+            {
+              scope: "live-keychain-scope",
+              reference: `keychain://${input.service}/${input.missingAccount}`,
+              delivery: { kind: "stdin" },
+            },
+          ],
         },
       ],
     }),

@@ -1,19 +1,15 @@
-import type {
-  ProgramsCapability,
-  StateCapability,
-  TransactionProof,
-} from "agent-cli-kernel";
+import type { ProgramsCapability, StateCapability } from "agent-cli-kernel";
 import { boundary } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
 import {
   closeKeychainPipe,
-  type CredentialAdapter,
-  type SecretScopeSettings,
+  type CredentialAdapterName,
 } from "../shared/credential-adapter.ts";
 import { execCommandName } from "../shared/credential-causes.ts";
 import {
   type AccessRule,
-  checkScopeAdapter,
+  checkRuleAdapters,
+  type CredentialPolicy,
   type CredentialPolicySeam,
   readPolicyForLabel,
 } from "../shared/credential-policy.ts";
@@ -23,40 +19,34 @@ import {
   checkLaunchTarget,
   readProgramOutcome,
 } from "../shared/host-seam.ts";
-import { readSecretLabel } from "../shared/secret-references.ts";
+import {
+  type DeliveredSecrets,
+  formatSecretBindingFailure,
+  readSecretBindings,
+} from "../shared/read-secret-bindings.ts";
+import {
+  readSecretLabel,
+  type SafeEnvVarName,
+} from "../shared/secret-references.ts";
+import {
+  type ExecRunOutcome,
+  type ExecRunState,
+  mapExecRunOutcome,
+  mapStateRefusal,
+} from "./exec-outcome.ts";
 
 const childOutputLimitBytes = 4_096;
 const childShutdownMilliseconds = 2_000;
 
 type StateAddonInstance = ReturnType<typeof stateAddon>;
 
-type PreSpawnFailureReason = "launch-unavailable" | "missing" | "unavailable";
-
-type ExecRunState =
-  | { readonly kind: "not-started" }
-  | {
-      readonly kind: "pre-spawn-failed";
-      readonly reason: PreSpawnFailureReason;
-    }
-  | {
-      readonly kind: "exited";
-      readonly operationId: string;
-      readonly exitCode: number;
-    }
-  | {
-      readonly kind: "signaled";
-      readonly operationId: string;
-      readonly signal: NodeJS.Signals | number;
-    }
-  | { readonly kind: "timed-out" }
-  | { readonly kind: "launch-unavailable" };
-
 type PreparedExec =
   | {
       readonly ok: true;
+      readonly policy: CredentialPolicy;
       readonly rule: AccessRule;
-      readonly scopeSettings: SecretScopeSettings;
-      readonly adapter: CredentialAdapter;
+      readonly adapterNames: readonly CredentialAdapterName[];
+      readonly scopeNames: readonly string[];
     }
   | {
       readonly ok: false;
@@ -66,37 +56,6 @@ type PreparedExec =
         | "DOMAIN_CREDENTIALS_POLICY_INVALID"
         | "DOMAIN_CREDENTIALS_UNAVAILABLE";
       readonly message: string;
-    };
-
-type ExecRunOutcome =
-  | {
-      readonly kind: "unchanged";
-      readonly causeCode:
-        | "DOMAIN_CREDENTIALS_HELD"
-        | "DOMAIN_CREDENTIALS_UNRESOLVED"
-        | "DOMAIN_CREDENTIALS_MISSING"
-        | "DOMAIN_CREDENTIALS_UNAVAILABLE"
-        | "DOMAIN_CREDENTIALS_APPROVAL_DENIED";
-      readonly message: string;
-    }
-  | {
-      readonly kind: "completed-ok";
-      readonly operationId: string;
-      readonly proof: TransactionProof;
-    }
-  | {
-      readonly kind: "child-exited";
-      readonly exitCode: number;
-      readonly proof: TransactionProof;
-    }
-  | {
-      readonly kind: "child-signaled";
-      readonly signal: NodeJS.Signals | number;
-      readonly proof: TransactionProof;
-    }
-  | {
-      readonly kind: "timed-out";
-      readonly proof: TransactionProof;
     };
 
 export async function matchExecRule(
@@ -165,9 +124,9 @@ export async function matchExecRule(
       };
   }
 
-  const checked = await checkScopeAdapter(
+  const checked = await checkRuleAdapters(
     policyRead.policy,
-    rule.scope,
+    rule.secrets,
     settings.adapters,
     programs,
     "access rule",
@@ -175,183 +134,50 @@ export async function matchExecRule(
   if (!checked.ok) return checked;
   return {
     ok: true,
+    policy: policyRead.policy,
     rule,
-    scopeSettings: checked.scopeSettings,
-    adapter: checked.adapter,
+    adapterNames: checked.adapterNames,
+    scopeNames: checked.scopeNames,
   };
 }
 
-function prepareSecretDelivery(
-  delivery: AccessRule["delivery"],
+function prepareSecretDeliveries(
+  secrets: DeliveredSecrets,
   userHome: BuildSettings["host"]["userHome"],
-  secretValue: string,
 ): {
   readonly stdinBytes: Uint8Array | undefined;
   readonly childEnvironment: Readonly<Record<string, string>>;
 } {
-  switch (delivery.kind) {
-    case "stdin":
-      return {
-        stdinBytes: new TextEncoder().encode(secretValue),
-        childEnvironment: buildChildEnvironment(userHome),
-      };
-    case "env":
-      return {
-        stdinBytes: undefined,
-        childEnvironment: buildChildEnvironment(userHome, {
-          variable: delivery.variable,
-          value: secretValue,
-        }),
-      };
-    default: {
-      const unhandled: never = delivery;
-      throw new Error(`Unhandled secret delivery: ${String(unhandled)}`);
-    }
-  }
-}
+  let stdinBytes: Uint8Array | undefined;
+  const envDeliveries: {
+    readonly variable: SafeEnvVarName;
+    readonly value: string;
+  }[] = [];
 
-function mapTransactionRefusal(
-  outcome: Exclude<
-    Awaited<ReturnType<StateAddonInstance["transaction"]>>,
-    { readonly kind: "ran" }
-  >,
-): Extract<ExecRunOutcome, { readonly kind: "unchanged" }> {
-  switch (outcome.kind) {
-    case "held-lock":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_HELD",
-        message:
-          "Another run holds the lock for this access rule. Repair: wait for the active run to finish or run credentials pending to inspect it.",
-      };
-    case "busy":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_HELD",
-        message:
-          "The state admission lock is busy for this access rule. Repair: retry after the active transaction admission finishes or run credentials pending to inspect it.",
-      };
-    case "unresolved-case":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_UNRESOLVED",
-        message:
-          "An unresolved case blocks this access rule. Repair: run credentials pending to inspect the unresolved case before retrying.",
-      };
-    case "unavailable":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message:
-          "The state journal could not be opened. Repair: verify the state folder permissions and integrity, then rerun.",
-      };
-    case "denied":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_APPROVAL_DENIED",
-        message:
-          "Approval for this credential execution was denied. Repair: obtain a valid approval grant and rerun.",
-      };
-    case "approval-lost":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_APPROVAL_DENIED",
-        message:
-          "Approval for this credential execution was lost before recording. Repair: obtain a fresh approval grant and rerun.",
-      };
-    case "approval-unavailable":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_APPROVAL_DENIED",
-        message:
-          "The approval add-on is unavailable for this credential execution. Repair: verify the approval add-on state and rerun.",
-      };
-    default: {
-      const unhandled: never = outcome;
-      throw new Error(`Unhandled transaction refusal: ${String(unhandled)}`);
-    }
-  }
-}
-
-function mapPreSpawnFailure(
-  reason: PreSpawnFailureReason,
-): Extract<ExecRunOutcome, { readonly kind: "unchanged" }> {
-  switch (reason) {
-    case "missing":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_MISSING",
-        message: "The referenced secret item is missing.",
-      };
-    case "launch-unavailable":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message: "The approved program could not be launched.",
-      };
-    case "unavailable":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message: "The credential adapter could not read the secret.",
-      };
-    default: {
-      const unhandled: never = reason;
-      throw new Error(`Unhandled pre-spawn failure: ${String(unhandled)}`);
-    }
-  }
-}
-
-function resolveExecRunOutcome(
-  runState: ExecRunState,
-  proof: TransactionProof,
-): ExecRunOutcome {
-  switch (runState.kind) {
-    case "pre-spawn-failed":
-      return mapPreSpawnFailure(runState.reason);
-    case "exited":
-      if (proof.transactionState !== "completed") {
-        return { kind: "timed-out", proof };
+  for (const entry of secrets.entries) {
+    const secretValue = entry.secret.consume();
+    const { delivery } = entry.binding;
+    switch (delivery.kind) {
+      case "stdin": {
+        stdinBytes = new TextEncoder().encode(secretValue);
+        secrets.registerBuffer(stdinBytes);
+        break;
       }
-      return runState.exitCode === 0
-        ? {
-            kind: "completed-ok",
-            operationId: runState.operationId,
-            proof,
-          }
-        : {
-            kind: "child-exited",
-            exitCode: runState.exitCode,
-            proof,
-          };
-    case "signaled":
-      if (proof.transactionState !== "completed") {
-        return { kind: "timed-out", proof };
+      case "env": {
+        envDeliveries.push({ variable: delivery.variable, value: secretValue });
+        break;
       }
-      return {
-        kind: "child-signaled",
-        signal: runState.signal,
-        proof,
-      };
-    case "timed-out":
-      return { kind: "timed-out", proof };
-    case "launch-unavailable":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message: "The approved program could not be launched.",
-      };
-    case "not-started":
-      return {
-        kind: "unchanged",
-        causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
-        message: "The credential adapter could not read the secret.",
-      };
-    default: {
-      const unhandled: never = runState;
-      throw new Error(`Unhandled exec run state: ${String(unhandled)}`);
+      default: {
+        const unhandled: never = delivery;
+        throw new Error(`Unhandled secret delivery: ${String(unhandled)}`);
+      }
     }
   }
+
+  return {
+    stdinBytes,
+    childEnvironment: buildChildEnvironment(userHome, envDeliveries),
+  };
 }
 
 export async function runExecRule(
@@ -376,8 +202,8 @@ export async function runExecRule(
         ],
       },
       facts: {
-        adapter: prepared.adapter.name,
-        scope: prepared.rule.scope.value,
+        adapter: prepared.adapterNames.join(","),
+        scope: prepared.scopeNames.join(","),
         rule: prepared.rule.digest.value,
       },
       supersedeUnresolved: true,
@@ -391,94 +217,100 @@ export async function runExecRule(
       ) {
         runState = {
           kind: "pre-spawn-failed",
-          reason: "launch-unavailable",
+          failure: {
+            kind: "launch-unavailable",
+            message: "The approved program could not be launched.",
+          },
         };
         return;
       }
-      const secretRead = await prepared.adapter.readSecret(
-        prepared.rule.reference,
-        prepared.scopeSettings,
-        context.programs,
-      );
-      switch (secretRead.kind) {
-        case "missing":
-          runState = { kind: "pre-spawn-failed", reason: "missing" };
-          return;
-        case "unavailable":
-          runState = { kind: "pre-spawn-failed", reason: "unavailable" };
-          return;
-        case "secret": {
-          const secretValue = secretRead.secret.consume();
-          const { stdinBytes, childEnvironment } = prepareSecretDelivery(
-            prepared.rule.delivery,
-            settings.host.userHome,
-            secretValue,
-          );
-          closeKeychainPipe();
-          await transaction.record(
-            "program.exec",
-            (recorded) =>
-              context.programs.domain(recorded).start({
-                executable: boundary.path(prepared.rule.program.value),
-                args: prepared.rule.args,
-                workingFolder: boundary.path(prepared.rule.workingFolder.value),
-                environment: childEnvironment,
-                ...(stdinBytes === undefined ? {} : { input: stdinBytes }),
-                ...(settings.runnerUser === undefined
-                  ? {}
-                  : {
-                      uid: settings.runnerUser.uid,
-                      gid: settings.runnerUser.gid,
-                    }),
-                timeoutMilliseconds: prepared.rule.timeoutMs.value,
-                outputLimitBytes: childOutputLimitBytes,
-                shutdownMilliseconds: childShutdownMilliseconds,
-              }),
-            (result) => {
-              const programOutcome = readProgramOutcome(result, context.signal);
-              switch (programOutcome.kind) {
-                case "exited":
-                  runState = {
-                    kind: "exited",
-                    operationId: published.operationId,
-                    exitCode: programOutcome.exitCode,
-                  };
-                  return Promise.resolve(true);
-                case "signaled":
-                  runState = {
-                    kind: "signaled",
-                    operationId: published.operationId,
-                    signal: programOutcome.signal,
-                  };
-                  return Promise.resolve(true);
-                case "timed-out":
-                  runState = { kind: "timed-out" };
-                  return Promise.resolve(false);
-                case "launch-unavailable":
-                  runState = { kind: "launch-unavailable" };
-                  return Promise.resolve(false);
-                default: {
-                  const unhandled: never = programOutcome;
-                  throw new Error(
-                    `Unhandled program outcome: ${String(unhandled)}`,
-                  );
-                }
+      const secretsRead = await readSecretBindings({
+        bindings: prepared.rule.secrets,
+        policy: prepared.policy,
+        adapters: settings.adapters,
+        programs: context.programs,
+        ...(settings.host.now === undefined ? {} : { now: settings.host.now }),
+      });
+      if (secretsRead.kind !== "all-read") {
+        const repair =
+          secretsRead.kind === "missing"
+            ? "create the missing secret in its secret scope and rerun."
+            : "verify the credential adapter and its token source, then rerun.";
+        runState = {
+          kind: "pre-spawn-failed",
+          failure: {
+            kind: secretsRead.kind,
+            message: formatSecretBindingFailure(secretsRead, repair),
+          },
+        };
+        return;
+      }
+      try {
+        const { stdinBytes, childEnvironment } = prepareSecretDeliveries(
+          secretsRead.secrets,
+          settings.host.userHome,
+        );
+        closeKeychainPipe();
+        await transaction.record(
+          "program.exec",
+          (recorded) =>
+            context.programs.domain(recorded).start({
+              executable: boundary.path(prepared.rule.program.value),
+              args: prepared.rule.args,
+              workingFolder: boundary.path(prepared.rule.workingFolder.value),
+              environment: childEnvironment,
+              ...(stdinBytes === undefined ? {} : { input: stdinBytes }),
+              ...(settings.runnerUser === undefined
+                ? {}
+                : {
+                    uid: settings.runnerUser.uid,
+                    gid: settings.runnerUser.gid,
+                  }),
+              timeoutMilliseconds: prepared.rule.timeoutMs.value,
+              outputLimitBytes: childOutputLimitBytes,
+              shutdownMilliseconds: childShutdownMilliseconds,
+            }),
+          (result) => {
+            const programOutcome = readProgramOutcome(result, context.signal);
+            switch (programOutcome.kind) {
+              case "exited":
+                runState = {
+                  kind: "exited",
+                  operationId: published.operationId,
+                  exitCode: programOutcome.exitCode,
+                };
+                return Promise.resolve(true);
+              case "signaled":
+                runState = {
+                  kind: "signaled",
+                  operationId: published.operationId,
+                  signal: programOutcome.signal,
+                };
+                return Promise.resolve(true);
+              case "timed-out":
+                runState = { kind: "timed-out" };
+                return Promise.resolve(false);
+              case "launch-unavailable":
+                runState = { kind: "launch-unavailable" };
+                return Promise.resolve(false);
+              default: {
+                const unhandled: never = programOutcome;
+                throw new Error(
+                  `Unhandled program outcome: ${String(unhandled)}`,
+                );
               }
-            },
-          );
-          return;
-        }
-        default: {
-          const unhandled: never = secretRead;
-          throw new Error(`Unhandled secret read: ${String(unhandled)}`);
-        }
+            }
+          },
+        );
+      } finally {
+        secretsRead.secrets.discard();
       }
     },
   );
 
   if (outcome.kind !== "ran") {
-    return mapTransactionRefusal(outcome);
+    return mapStateRefusal(outcome);
   }
 
-  return resolveExecRunOutcome(runState, outcome.proof);
+  return mapExecRunOutcome(runState, outcome.proof);
 }

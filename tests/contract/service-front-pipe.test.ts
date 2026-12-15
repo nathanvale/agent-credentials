@@ -184,11 +184,15 @@ describe("Release build wiring of the Service front", () => {
             {
               label: "release-server",
               name: "Release wiring server",
-              scope: "mem-scope",
-              reference,
               executable: join(fixture.root, "server"),
               cwd: fixture.workingFolder,
-              delivery: { kind: "env", variable: "RELEASE_SERVER_KEY" },
+              secrets: [
+                {
+                  scope: "mem-scope",
+                  reference,
+                  delivery: { kind: "env", variable: "RELEASE_SERVER_KEY" },
+                },
+              ],
             },
           ],
         }),

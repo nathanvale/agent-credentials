@@ -299,7 +299,7 @@ describe("root chain policy custody contracts (spec 3 check 2)", () => {
       const tamperedRead = readCredentialPolicy(policyPath, adapters, host, {
         expectedDigest: digest,
       });
-      expect(tamperedRead).toEqual({
+      expect(tamperedRead).toMatchObject({
         ok: false,
         reason: "policy-unreadable",
       });
@@ -441,7 +441,7 @@ describe("root chain policy custody contracts (spec 3 check 2)", () => {
           directHost,
           mixedSettings,
         ),
-      ).toEqual({ ok: false, reason: "policy-unreadable" });
+      ).toMatchObject({ ok: false, reason: "policy-unreadable" });
     } finally {
       rmSync(fx.root, { recursive: true, force: true });
     }

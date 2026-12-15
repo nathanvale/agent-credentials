@@ -54,7 +54,7 @@ describe("keychain provisioner static gates and helpers (cross-platform)", () =>
     expect(provSrc).toContain("SecKeychainCopyDefault");
     expect(provSrc).toContain("parse_options(safe_argc, safe_argv, &opts)");
     expect(launcherSrc).toContain(
-      "keychain_pipe_command_limit(safe_argc, (const char *const *)safe_argv)",
+      "keychain_pipe_command_limits(safe_argc, (const char *const *)safe_argv)",
     );
   });
 

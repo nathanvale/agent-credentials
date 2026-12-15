@@ -167,12 +167,16 @@ time.sleep(60)
         return {
             "label": label,
             "name": name,
-            "scope": "sa-scope",
-            "reference": reference,
             "program": f"{opt_dir}/bin/{program}",
             "args": [],
             "cwd": f"{opt_dir}/work",
-            "delivery": {"kind": "stdin"},
+            "secrets": [
+                {
+                    "scope": "sa-scope",
+                    "reference": reference,
+                    "delivery": {"kind": "stdin"},
+                }
+            ],
             "timeoutMs": timeout_ms,
         }
 

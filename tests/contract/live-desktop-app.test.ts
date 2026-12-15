@@ -153,13 +153,17 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
                   {
                     label: "playground-desktop-live",
                     name: "Playground desktop-app live stdin rule",
-                    scope: playgroundKey,
-                    reference: secretReference,
                     program: childPath,
                     args: [],
                     cwd: workingFolder,
-                    delivery: { kind: "stdin" },
                     timeoutMs: 30_000,
+                    secrets: [
+                      {
+                        scope: playgroundKey,
+                        reference: secretReference,
+                        delivery: { kind: "stdin" },
+                      },
+                    ],
                   },
                 ],
               }),
@@ -370,11 +374,12 @@ describe("spec 2 check 2: live desktop-app Playground contract", () => {
                   {
                     label: "playground-desktop-nc",
                     name: "Planted item-get check rule",
-                    scope: playgroundKey,
-                    reference: secretReference,
                     program: childPath,
                     args: [],
                     cwd: workingFolder,
+                    secrets: [
+                      { scope: playgroundKey, reference: secretReference },
+                    ],
                   },
                 ],
               }),

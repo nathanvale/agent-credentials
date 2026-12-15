@@ -291,11 +291,12 @@ describe("credentials service launch", () => {
           {
             label: "access-only",
             name: "An Access rule",
-            scope: "mem-scope",
-            reference: workspace.secretReference,
             program: realpathSync(join("/", "bin", "echo")),
             args: [],
             cwd: workspace.workingFolder,
+            secrets: [
+              { scope: "mem-scope", reference: workspace.secretReference },
+            ],
           },
         ],
         serviceRules: [workspace.serviceRule],

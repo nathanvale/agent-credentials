@@ -203,11 +203,15 @@ describe("spec check 7: ReadOnceSecret redaction and five-sink secret leak scan"
             {
               label: "leaky-op-rule",
               name: "Leaky op error rule",
-              scope: "fixture-scope",
-              reference: makeFixtureOpReference("a", "b", "credential"),
               program: unusedChild,
               args: [argSentinel],
               cwd: ws.workingFolder,
+              secrets: [
+                {
+                  scope: "fixture-scope",
+                  reference: makeFixtureOpReference("a", "b", "credential"),
+                },
+              ],
             },
           ],
         },

@@ -6,6 +6,7 @@ import type {
 } from "../shared/credential-adapter.ts";
 import type {
   CredentialPolicy,
+  CredentialPolicyFailure,
   SshAccessRule,
 } from "../shared/credential-policy.ts";
 import type { HostSeam } from "../shared/host-seam.ts";
@@ -44,6 +45,31 @@ type PolicyHostOwnership = Pick<
   HostSeam,
   "uid" | "ownerUidForPath" | "chainTop"
 >;
+
+type SshRuleParse =
+  | { readonly ok: true; readonly rule: SshAccessRule }
+  | { readonly ok: false; readonly failure: CredentialPolicyFailure };
+
+type SshRulesParse =
+  | { readonly ok: true; readonly rules: readonly SshAccessRule[] }
+  | { readonly ok: false; readonly failure: CredentialPolicyFailure };
+
+function sshRuleFailure(
+  label: string | undefined,
+  field: string,
+  reason: string,
+): { readonly ok: false; readonly failure: CredentialPolicyFailure } {
+  return {
+    ok: false,
+    failure: {
+      kind: "rule",
+      section: "sshRules",
+      label,
+      field,
+      reason,
+    },
+  };
+}
 
 function defaultSshPath(): AbsolutePath {
   return requireAbsolutePath(join("/", "usr", "bin", "ssh"), "sshPath");
@@ -115,38 +141,57 @@ function readSingleSshAccessRule(
   adapters: AdapterRegistry,
   host: PolicyHostOwnership,
   validateWorkingFolder: (workingFolder: AbsolutePath) => boolean,
-): SshAccessRule | undefined {
+): SshRuleParse {
   const fields = readRecordMap(rawRule);
-  if (fields === undefined || !checkRecordKeys(fields, sshRuleKeys)) {
-    return undefined;
+  if (fields === undefined) {
+    return sshRuleFailure(undefined, "rule", "rule-not-object");
   }
-  const label = readSecretLabel(fields.get("label"));
+  const rawLabel = fields.get("label");
+  const labelText = typeof rawLabel === "string" ? rawLabel : undefined;
+  if (!checkRecordKeys(fields, sshRuleKeys)) {
+    return sshRuleFailure(labelText, "rule", "unexpected-field");
+  }
+  const label = readSecretLabel(rawLabel);
+  if (label === undefined) {
+    return sshRuleFailure(labelText, "label", "label-invalid");
+  }
   const hostValue = readSshHost(fields.get("host"));
+  if (hostValue === undefined) {
+    return sshRuleFailure(label.value, "host", "host-invalid");
+  }
   const port = readSshHostService(fields.get("port"));
+  if (port === undefined) {
+    return sshRuleFailure(label.value, "port", "port-invalid");
+  }
   const user = readSshUser(fields.get("user"));
+  if (user === undefined) {
+    return sshRuleFailure(label.value, "user", "user-invalid");
+  }
   const hostKey = readSshHostKey(fields.get("hostKey"));
+  if (hostKey === undefined) {
+    return sshRuleFailure(label.value, "hostKey", "host-key-invalid");
+  }
   const sshPath = readSshRulePath(fields.get("sshPath"));
+  if (sshPath === undefined) {
+    return sshRuleFailure(label.value, "sshPath", "ssh-path-invalid");
+  }
   const workingFolder = readAbsolutePath(fields.get("cwd"));
+  if (workingFolder === undefined) {
+    return sshRuleFailure(label.value, "cwd", "cwd-invalid");
+  }
   const timeoutMs = readSshRuleMilliseconds(fields.get("timeoutMs"));
-  if (
-    label === undefined ||
-    hostValue === undefined ||
-    port === undefined ||
-    user === undefined ||
-    hostKey === undefined ||
-    sshPath === undefined ||
-    workingFolder === undefined ||
-    timeoutMs === undefined
-  ) {
-    return undefined;
+  if (timeoutMs === undefined) {
+    return sshRuleFailure(label.value, "timeoutMs", "timeout-invalid");
   }
   const name = readSshRuleName(fields.get("name"), label.value);
-  if (name === undefined) return undefined;
-  if (
-    !validateSshPathCustody(sshPath, host) ||
-    !validateWorkingFolder(workingFolder)
-  ) {
-    return undefined;
+  if (name === undefined) {
+    return sshRuleFailure(label.value, "name", "name-invalid");
+  }
+  if (!validateSshPathCustody(sshPath, host)) {
+    return sshRuleFailure(label.value, "sshPath", "ssh-path-custody-invalid");
+  }
+  if (!validateWorkingFolder(workingFolder)) {
+    return sshRuleFailure(label.value, "cwd", "cwd-custody-invalid");
   }
   const resolved = matchSecretReference(
     fields.get("scope"),
@@ -154,21 +199,26 @@ function readSingleSshAccessRule(
     scopes,
     adapters,
   );
-  if (resolved === undefined) return undefined;
+  if (resolved === undefined) {
+    return sshRuleFailure(label.value, "reference", "secret-reference-invalid");
+  }
 
-  return Object.freeze({
-    label,
-    name,
-    scope: resolved.scope,
-    reference: resolved.reference,
-    host: hostValue,
-    port,
-    user,
-    hostKey,
-    sshPath,
-    workingFolder,
-    timeoutMs,
-  });
+  return {
+    ok: true,
+    rule: Object.freeze({
+      label,
+      name,
+      scope: resolved.scope,
+      reference: resolved.reference,
+      host: hostValue,
+      port,
+      user,
+      hostKey,
+      sshPath,
+      workingFolder,
+      timeoutMs,
+    }),
+  };
 }
 
 export function readSshAccessRules(
@@ -178,25 +228,41 @@ export function readSshAccessRules(
   host: PolicyHostOwnership,
   seenLabels: Set<string>,
   validateWorkingFolder: (workingFolder: AbsolutePath) => boolean,
-): readonly SshAccessRule[] | undefined {
-  if (rawSshRules === undefined) return Object.freeze([]);
-  if (!Array.isArray(rawSshRules)) return undefined;
+): SshRulesParse {
+  if (rawSshRules === undefined) {
+    return { ok: true, rules: Object.freeze([]) };
+  }
+  if (!Array.isArray(rawSshRules)) {
+    return {
+      ok: false,
+      failure: {
+        kind: "section",
+        section: "sshRules",
+        reason: "section-not-array",
+      },
+    };
+  }
   const sshRules: SshAccessRule[] = [];
   for (const rawRule of rawSshRules) {
-    const rule = readSingleSshAccessRule(
+    const parsed = readSingleSshAccessRule(
       rawRule,
       scopes,
       adapters,
       host,
       validateWorkingFolder,
     );
-    if (rule === undefined || seenLabels.has(rule.label.value)) {
-      return undefined;
+    if (!parsed.ok) return parsed;
+    if (seenLabels.has(parsed.rule.label.value)) {
+      return sshRuleFailure(
+        parsed.rule.label.value,
+        "label",
+        "duplicate-label",
+      );
     }
-    seenLabels.add(rule.label.value);
-    sshRules.push(rule);
+    seenLabels.add(parsed.rule.label.value);
+    sshRules.push(parsed.rule);
   }
-  return Object.freeze(sshRules);
+  return { ok: true, rules: Object.freeze(sshRules) };
 }
 
 export function matchSshAccessRule(

@@ -214,17 +214,21 @@ describe.each(releaseAdapterNames)(
               {
                 label: "leaky-rule",
                 name: "Leaky op rule",
-                scope: "leaky-scope",
-                reference: makeReleaseSecretReference(adapterName, {
-                  vaultChar: "a",
-                  itemChar: "b",
-                  field: "credential",
-                  service: leakyKeychainService,
-                  keychainAccount: "leaky-account",
-                }),
                 program: dummyChild,
                 args: [],
                 cwd: leakyWs.workingFolder,
+                secrets: [
+                  {
+                    scope: "leaky-scope",
+                    reference: makeReleaseSecretReference(adapterName, {
+                      vaultChar: "a",
+                      itemChar: "b",
+                      field: "credential",
+                      service: leakyKeychainService,
+                      keychainAccount: "leaky-account",
+                    }),
+                  },
+                ],
               },
             ],
           },
@@ -359,18 +363,22 @@ describe.each(releaseAdapterNames)(
               {
                 label: "group-timeout-rule",
                 name: "Group timeout rule",
-                scope: "group-scope",
-                reference: makeReleaseSecretReference(adapterName, {
-                  vaultChar: "a",
-                  itemChar: "b",
-                  field: "credential",
-                  service: groupKeychainService,
-                  keychainAccount: "group-account",
-                }),
                 program: groupProgram,
                 args: [],
                 cwd: workingFolder,
                 timeoutMs: 1_000,
+                secrets: [
+                  {
+                    scope: "group-scope",
+                    reference: makeReleaseSecretReference(adapterName, {
+                      vaultChar: "a",
+                      itemChar: "b",
+                      field: "credential",
+                      service: groupKeychainService,
+                      keychainAccount: "group-account",
+                    }),
+                  },
+                ],
               },
             ],
           },

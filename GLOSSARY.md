@@ -62,6 +62,12 @@ The channel by which an approved program receives one secret from an **Access ru
 Here Secret delivery means the transfer channel, not software delivery or the runtime event of passing the secret.
 _Avoid_: delivery (unqualified, outside an access rule); injection, inject, channel, transport
 
+**Secret binding**:
+One ordered entry in an **Access rule** or **Service rule** pairing a **Secret scope**, a **Secret reference**, a **Secret delivery**, and its **Secret position**; a rule holds 1 to 8 bindings with unique environment variable names and at most one standard-input delivery.
+
+**Secret position**:
+The branded zero-based index (`SecretPosition`) of one **Secret binding** in a **Credential policy** rule's `secrets` array, rendered one-based (`position 1` through `position 8`) in diagnostics and refusals so operators locate a failing key without printing any **1Password ID** or secret value.
+
 **Working folder**:
 The resolved folder that an **Access rule** or **Service rule** declares for its approved program to start in; see also **Caller folder**.
 This is always the approved program's start folder, never the folder where `credentials` was started.

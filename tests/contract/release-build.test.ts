@@ -212,11 +212,15 @@ describe("release build isolation and compiled binary guards", () => {
             {
               label: "keychain-registered",
               name: "Keychain registration check",
-              scope: "keychain-scope",
-              reference: makeFixtureKeychainReference(service, account),
               program: childPath,
               args: [],
               cwd: workingFolder,
+              secrets: [
+                {
+                  scope: "keychain-scope",
+                  reference: makeFixtureKeychainReference(service, account),
+                },
+              ],
             },
           ],
         },

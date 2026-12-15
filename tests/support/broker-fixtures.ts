@@ -187,12 +187,17 @@ export function createBrokerTestFixture(
   const expectedRuleDigest = ruleDigest({
     label: "broker-rule",
     name: "Broker test rule",
-    scope: "sa-scope",
-    reference,
     program: childPath,
     args: [],
     cwd: workingFolder,
-    delivery: { kind: "stdin" },
+    secrets: [
+      {
+        position: 0,
+        scope: "sa-scope",
+        reference,
+        delivery: { kind: "stdin" },
+      },
+    ],
     timeoutMs,
   });
 
@@ -212,12 +217,11 @@ export function createBrokerTestFixture(
       {
         label: "broker-rule",
         name: "Broker test rule",
-        scope: "sa-scope",
-        reference,
         program: childPath,
         args: [],
         cwd: workingFolder,
         timeoutMs,
+        secrets: [{ scope: "sa-scope", reference }],
       },
     ],
   });

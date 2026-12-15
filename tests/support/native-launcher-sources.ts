@@ -43,56 +43,62 @@ static void test_read_reference(void) {
   assert(!keychain_pipe_read_reference(nul_acct, sizeof(nul_acct), &ref));
 }
 
+static bool is_none_cmd(int n, const char *const *a) {
+  return keychain_pipe_command_limits(n, a).command == KEYCHAIN_PIPE_COMMAND_NONE;
+}
+
 static void test_command_limit(void) {
-  assert(keychain_pipe_command_limit(0, NULL) == 0U);
+  assert(is_none_cmd(0, NULL));
   const char *only_prog[] = {"credentials"};
-  assert(keychain_pipe_command_limit(1, only_prog) == 0U);
+  assert(is_none_cmd(1, only_prog));
   const char *help_cmd[] = {"credentials", "--help"};
-  assert(keychain_pipe_command_limit(2, help_cmd) == 0U);
+  assert(is_none_cmd(2, help_cmd));
   const char *exec_help[] = {"credentials", "exec", "--help"};
-  assert(keychain_pipe_command_limit(3, exec_help) == 0U);
+  assert(is_none_cmd(3, exec_help));
   const char *check_help[] = {"credentials", "check", "--help"};
-  assert(keychain_pipe_command_limit(3, check_help) == 0U);
+  assert(is_none_cmd(3, check_help));
   const char *pending_cmd[] = {"credentials", "pending"};
-  assert(keychain_pipe_command_limit(2, pending_cmd) == 0U);
+  assert(is_none_cmd(2, pending_cmd));
   const char *exec_cmd[] = {"credentials", "exec", "--label", "demo"};
-  assert(keychain_pipe_command_limit(4, exec_cmd) == KEYCHAIN_PIPE_EXEC_LIMIT);
+  assert(keychain_pipe_command_limits(4, exec_cmd).read_limit == KEYCHAIN_PIPE_EXEC_LIMIT);
   const char *ssh_cmd[] = {"credentials", "ssh", "--label", "demo"};
-  assert(keychain_pipe_command_limit(4, ssh_cmd) == KEYCHAIN_PIPE_EXEC_LIMIT);
+  assert(keychain_pipe_command_limits(4, ssh_cmd).command == KEYCHAIN_PIPE_COMMAND_SSH);
+  assert(keychain_pipe_command_limits(4, ssh_cmd).read_limit == 1U);
   const char *check_cmd[] = {"credentials", "check", "--json"};
-  assert(keychain_pipe_command_limit(3, check_cmd) == KEYCHAIN_PIPE_READINESS_LIMIT);
+  assert(keychain_pipe_command_limits(3, check_cmd).readiness_limit == KEYCHAIN_PIPE_READINESS_LIMIT);
+  assert(keychain_pipe_command_limits(3, check_cmd).read_limit == 0U);
   const char *json_exec[] = {"credentials", "--json", "exec", "--label", "demo"};
-  assert(keychain_pipe_command_limit(5, json_exec) == KEYCHAIN_PIPE_EXEC_LIMIT);
+  assert(keychain_pipe_command_limits(5, json_exec).read_limit == KEYCHAIN_PIPE_EXEC_LIMIT);
   const char *deadline_exec[] = {"credentials", "--deadline-ms", "10000", "exec", "--label", "demo"};
-  assert(keychain_pipe_command_limit(6, deadline_exec) == KEYCHAIN_PIPE_EXEC_LIMIT);
+  assert(keychain_pipe_command_limits(6, deadline_exec).read_limit == KEYCHAIN_PIPE_EXEC_LIMIT);
   const char *deadline_eq_ssh[] = {"credentials", "--deadline-ms=10000", "ssh", "--label", "demo"};
-  assert(keychain_pipe_command_limit(5, deadline_eq_ssh) == KEYCHAIN_PIPE_EXEC_LIMIT);
+  assert(keychain_pipe_command_limits(5, deadline_eq_ssh).command == KEYCHAIN_PIPE_COMMAND_SSH);
   const char *deadline_check[] = {"credentials", "--deadline-ms", "10000", "check", "--json"};
-  assert(keychain_pipe_command_limit(5, deadline_check) == KEYCHAIN_PIPE_READINESS_LIMIT);
+  assert(keychain_pipe_command_limits(5, deadline_check).readiness_limit == KEYCHAIN_PIPE_READINESS_LIMIT);
   const char *unknown_check[] = {"credentials", "--unknown", "check"};
-  assert(keychain_pipe_command_limit(3, unknown_check) == 0U);
+  assert(is_none_cmd(3, unknown_check));
   const char *label_ssh_exec[] = {"credentials", "--label", "ssh", "exec"};
-  assert(keychain_pipe_command_limit(4, label_ssh_exec) == 0U);
+  assert(is_none_cmd(4, label_ssh_exec));
   const char *sep_exec[] = {"credentials", "--", "exec"};
-  assert(keychain_pipe_command_limit(3, sep_exec) == 0U);
+  assert(is_none_cmd(3, sep_exec));
   const char *deadline_zero[] = {"credentials", "--deadline-ms", "0", "exec"};
-  assert(keychain_pipe_command_limit(4, deadline_zero) == 0U);
+  assert(is_none_cmd(4, deadline_zero));
   const char *deadline_alpha[] = {"credentials", "--deadline-ms", "abc", "exec"};
-  assert(keychain_pipe_command_limit(4, deadline_alpha) == 0U);
+  assert(is_none_cmd(4, deadline_alpha));
   const char *deadline_overflow[] = {"credentials", "--deadline-ms", "9007199254740992", "exec"};
-  assert(keychain_pipe_command_limit(4, deadline_overflow) == 0U);
+  assert(is_none_cmd(4, deadline_overflow));
   const char *deadline_max_safe[] = {"credentials", "--deadline-ms", "9007199254740991", "exec"};
-  assert(keychain_pipe_command_limit(4, deadline_max_safe) == KEYCHAIN_PIPE_EXEC_LIMIT);
+  assert(keychain_pipe_command_limits(4, deadline_max_safe).read_limit == KEYCHAIN_PIPE_EXEC_LIMIT);
   const char *deadline_dup[] = {"credentials", "--deadline-ms=1000", "--deadline-ms=2000", "exec"};
-  assert(keychain_pipe_command_limit(4, deadline_dup) == 0U);
+  assert(is_none_cmd(4, deadline_dup));
   const char *deadline_missing[] = {"credentials", "--deadline-ms"};
-  assert(keychain_pipe_command_limit(2, deadline_missing) == 0U);
+  assert(is_none_cmd(2, deadline_missing));
   const char *json_value[] = {"credentials", "--json=true", "exec"};
-  assert(keychain_pipe_command_limit(3, json_value) == 0U);
+  assert(is_none_cmd(3, json_value));
   const char *exec_literal_help[] = {"credentials", "exec", "--", "--help"};
-  assert(keychain_pipe_command_limit(4, exec_literal_help) == KEYCHAIN_PIPE_EXEC_LIMIT);
+  assert(keychain_pipe_command_limits(4, exec_literal_help).read_limit == KEYCHAIN_PIPE_EXEC_LIMIT);
   const char *exec_label_check[] = {"credentials", "exec", "--label", "check"};
-  assert(keychain_pipe_command_limit(4, exec_label_check) == KEYCHAIN_PIPE_EXEC_LIMIT);
+  assert(keychain_pipe_command_limits(4, exec_label_check).read_limit == KEYCHAIN_PIPE_EXEC_LIMIT);
 }
 
 static void test_limit_codec(void) {
@@ -109,159 +115,6 @@ int main(void) {
   test_limit_codec();
   return 0;
 }
-`;
-
-export const childProbeSource = `import { readSync, writeSync } from "node:fs";
-
-function readExact(fd: number, length: number): Buffer | null {
-  const out = Buffer.alloc(length);
-  let offset = 0;
-  while (offset < length) {
-    let chunk = 0;
-    try {
-      chunk = readSync(fd, out, offset, length - offset, null);
-    } catch {
-      return null;
-    }
-    if (chunk === 0) return null;
-    offset += chunk;
-  }
-  return out;
-}
-
-function encodeRequest(op: number, service: string, account: string): Buffer {
-  const svc = Buffer.from(service, "utf8");
-  const acct = Buffer.from(account, "utf8");
-  const payload = Buffer.alloc(4 + svc.length + acct.length);
-  payload.writeUInt16BE(svc.length, 0);
-  svc.copy(payload, 2);
-  payload.writeUInt16BE(acct.length, 2 + svc.length);
-  acct.copy(payload, 4 + svc.length);
-  const frame = Buffer.alloc(5 + payload.length);
-  frame.writeUInt8(op, 0);
-  frame.writeUInt32BE(payload.length, 1);
-  payload.copy(frame, 5);
-  return frame;
-}
-
-const args = process.argv.slice(2);
-const mode = args[0] ?? "info";
-
-if (mode === "stdio-exit") {
-  process.stdout.write("RAW_STDOUT_OK\\n");
-  process.stderr.write("RAW_STDERR_OK\\n");
-  process.exit(42);
-}
-
-if (mode === "sleep-sigterm") {
-  process.once("SIGTERM", () => {
-    process.stderr.write("CHILD_GOT_SIGTERM\\n");
-    process.kill(process.pid, "SIGTERM");
-  });
-  process.stdout.write("READY\\n");
-  await new Promise((resolve) => setTimeout(resolve, 10_000));
-  process.exit(0);
-}
-
-if (mode === "sleep-sigint") {
-  process.on("SIGINT", () => {
-    process.stderr.write("CHILD_GOT_SIGINT\\n");
-    process.exit(17);
-  });
-  process.stdout.write("READY\\n");
-  await new Promise((resolve) => setTimeout(resolve, 10_000));
-  process.exit(0);
-}
-
-if (mode === "exec" && args[1] === "pipe-malformed-oversized") {
-  const greeting = readExact(3, 8)?.toString("utf8") ?? null;
-  const header = Buffer.alloc(5);
-  header.writeUInt8(1, 0);
-  header.writeUInt32BE(2048, 1);
-  let closed = false;
-  try {
-    writeSync(3, header);
-    closed = readExact(3, 5) === null;
-  } catch {
-    closed = true;
-  }
-  console.log(JSON.stringify({ greeting, closed }));
-  process.exit(0);
-}
-
-if (mode === "exec" && args[1] === "pipe-malformed-utf8") {
-  const greeting = readExact(3, 8)?.toString("utf8") ?? null;
-  const payload = Buffer.from([0x00, 0x02, 0xc0, 0xaf, 0x00, 0x01, 0x61]);
-  const frame = Buffer.alloc(5 + payload.length);
-  frame.writeUInt8(1, 0);
-  frame.writeUInt32BE(payload.length, 1);
-  payload.copy(frame, 5);
-  let closed = false;
-  try {
-    writeSync(3, frame);
-    closed = readExact(3, 5) === null;
-  } catch {
-    closed = true;
-  }
-  console.log(JSON.stringify({ greeting, closed }));
-  process.exit(0);
-}
-
-if (mode === "exec" && args[1] === "pipe-read") {
-  const service = args[2] ?? "";
-  const account = args[3] ?? "";
-  const greeting = readExact(3, 8)?.toString("utf8") ?? null;
-  writeSync(3, encodeRequest(1, service, account));
-  const header = readExact(3, 5);
-  const tag = header === null ? -1 : header.readUInt8(0);
-  const len = header === null ? 0 : header.readUInt32BE(1);
-  const body = len > 0 ? readExact(3, len)?.toString("utf8") ?? null : "";
-  let secondClosed = false;
-  try {
-    writeSync(3, encodeRequest(1, service, account));
-    secondClosed = readExact(3, 5) === null;
-  } catch {
-    secondClosed = true;
-  }
-  console.log(JSON.stringify({ greeting, tag, body, secondClosed, envCount: Object.keys(process.env).length }));
-  process.exit(0);
-}
-
-if (mode === "check" && args[1] === "pipe-probe") {
-  const service = args[2] ?? "";
-  const account = args[3] ?? "";
-  const greeting = readExact(3, 8)?.toString("utf8") ?? null;
-  writeSync(3, encodeRequest(2, service, account));
-  const header = readExact(3, 5);
-  const tag = header === null ? -1 : header.readUInt8(0);
-  const len = header === null ? -1 : header.readUInt32BE(1);
-  console.log(JSON.stringify({ greeting, tag, len }));
-  process.exit(0);
-}
-
-if (mode === "check" && args[1] === "pipe-probe-idle") {
-  const service = args[2] ?? "";
-  const account = args[3] ?? "";
-  const delayMs = Number(args[4] ?? "350");
-  const greeting = readExact(3, 8)?.toString("utf8") ?? null;
-  writeSync(3, encodeRequest(2, service, account));
-  const first = readExact(3, 5);
-  await new Promise((resolve) => setTimeout(resolve, delayMs));
-  writeSync(3, encodeRequest(2, service, account));
-  const second = readExact(3, 5);
-  console.log(JSON.stringify({
-    greeting,
-    first: first === null ? null : { tag: first.readUInt8(0), len: first.readUInt32BE(1) },
-    second: second === null ? null : { tag: second.readUInt8(0), len: second.readUInt32BE(1) },
-  }));
-  process.exit(0);
-}
-
-console.log(JSON.stringify({
-  envCount: Object.keys(process.env).length,
-  envKeys: Object.keys(process.env),
-  argv: args,
-}));
 `;
 
 export const dyldInjectDylibSource = `#include <fcntl.h>

@@ -270,22 +270,28 @@ describe.skipIf(cCompiler === null)(
       }
     }, 30_000);
 
-    test("a second delivery is refused while the plan carries one secret", () => {
+    test("eight deliveries are accepted and a ninth delivery is refused", () => {
       const random = seededRandomness(propertySeed + 4);
       const plan = generateRawLaunchPlan(random);
-      const two: RawLaunchPlan = {
+      const makeDeliveries = (count: number) =>
+        Array.from({ length: count }, (_, index) => ({
+          name: Buffer.from(`KEY_${String(index + 1)}`),
+          secret: Buffer.from(`secret-${String(index + 1)}`),
+        }));
+      const eight: RawLaunchPlan = {
         ...plan,
-        deliveries: [
-          { name: Buffer.from("FIRST"), secret: Uint8Array.of(0x31) },
-          { name: Buffer.from("SECOND"), secret: Uint8Array.of(0x32) },
-        ],
+        deliveries: makeDeliveries(8),
       };
-      expect(launchPlanLimit.secretCount).toBe(1);
+      const nine: RawLaunchPlan = {
+        ...plan,
+        deliveries: makeDeliveries(9),
+      };
+      expect(launchPlanLimit.secretCount).toBe(8);
       const [accepted, refused] = requireHarness().parse([
-        framesOf(plan),
-        framesOf(two),
+        framesOf(eight),
+        framesOf(nine),
       ]);
-      expect(accepted).toBe(expectedStartLine(plan));
+      expect(accepted).toBe(expectedStartLine(eight));
       expect(refused).toMatch(/^refused \d+$/);
     });
 
@@ -310,10 +316,11 @@ describe.skipIf(cCompiler === null)(
       ]);
     });
 
-    test("only the service launch route gets the Service launch read limit", () => {
+    test("only exec, ssh, and service launch get non-zero value read limits", () => {
       const limitOf = requireHarness().routeLimit;
-      const serviceLaunchLimit = 2;
-      const execLimit = 1;
+      const serviceLaunchLimit = 8;
+      const execLimit = 8;
+      const sshLimit = 1;
       expect(
         limitOf(["credentials", "service", "launch", "--label", "demo"]),
       ).toBe(serviceLaunchLimit);
@@ -323,9 +330,13 @@ describe.skipIf(cCompiler === null)(
       expect(limitOf(["credentials", "exec", "--label", "demo"])).toBe(
         execLimit,
       );
-      const refusedRoutes: readonly (readonly string[])[] = [
+      expect(limitOf(["credentials", "ssh", "--label", "demo"])).toBe(sshLimit);
+      const zeroValueReadRoutes: readonly (readonly string[])[] = [
+        ["credentials", "check", "--label", "demo"],
         ["credentials", "service"],
         ["credentials", "service", "plan", "--label", "demo"],
+        ["credentials", "service", "status"],
+        ["credentials", "service", "install", "--label", "demo"],
         ["credentials", "service", "--label", "launch"],
         ["credentials", "service", "--label", "demo", "launch"],
         ["credentials", "service", "launch", "--help"],
@@ -333,7 +344,7 @@ describe.skipIf(cCompiler === null)(
         ["credentials", "launch", "service"],
         ["credentials", "--label", "service", "launch"],
       ];
-      for (const argv of refusedRoutes) {
+      for (const argv of zeroValueReadRoutes) {
         expect(`${argv.join(" ")} -> ${String(limitOf(argv))}`).toBe(
           `${argv.join(" ")} -> 0`,
         );
@@ -380,8 +391,20 @@ describe("buildLaunchPlanFrames refuses a plan the Service front would refuse", 
       "text-holds-nul",
     ],
     [
-      "two deliveries",
-      { deliveries: [delivery, delivery] as const },
+      "nine deliveries",
+      {
+        deliveries: [
+          delivery,
+          delivery,
+          delivery,
+          delivery,
+          delivery,
+          delivery,
+          delivery,
+          delivery,
+          delivery,
+        ] as const,
+      },
       "delivery-over-limit",
     ],
     [
@@ -414,6 +437,21 @@ describe("buildLaunchPlanFrames refuses a plan the Service front would refuse", 
           ...Array.from({ length: 3 }, () => "a".repeat(4_096)),
           "a".repeat(16_384 - 3 * 4_097 - 1),
         ],
+      },
+    ],
+    [
+      "eight deliveries",
+      {
+        deliveries: [
+          delivery,
+          delivery,
+          delivery,
+          delivery,
+          delivery,
+          delivery,
+          delivery,
+          delivery,
+        ] as const,
       },
     ],
     [

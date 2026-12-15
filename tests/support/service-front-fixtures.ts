@@ -172,8 +172,6 @@ export function serviceRuleOf(
   return {
     label,
     name: `Test server ${label}`,
-    scope: "actest-scope",
-    reference: "keychain://actest.service/server-key",
     executable: placement.serverBin,
     args: [
       placement.reportPath(label),
@@ -181,7 +179,13 @@ export function serviceRuleOf(
       ...frontServerArguments,
     ],
     cwd: placement.workingFolder,
-    delivery: { kind: "env", variable: frontDeliveryVariable },
+    secrets: [
+      {
+        scope: "actest-scope",
+        reference: "keychain://actest.service/server-key",
+        delivery: { kind: "env", variable: frontDeliveryVariable },
+      },
+    ],
     ...change,
   };
 }
@@ -259,8 +263,13 @@ export function setupServiceFrontWorkspace(
       serviceRuleOf(placement, frontLabel.twiceLinkedLog),
       serviceRuleOf(placement, frontLabel.pipeLog),
       serviceRuleOf(placement, frontLabel.missingSecret, {
-        scope: "actest-memory",
-        reference: "memory://actest-memory/absent-key",
+        secrets: [
+          {
+            scope: "actest-memory",
+            reference: "memory://actest-memory/absent-key",
+            delivery: { kind: "env", variable: frontDeliveryVariable },
+          },
+        ],
       }),
     ]),
   );

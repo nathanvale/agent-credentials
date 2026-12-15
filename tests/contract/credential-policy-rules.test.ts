@@ -100,12 +100,16 @@ describe("credential policy rule and reference validation (spec check 6)", () =>
       const baseRule = {
         label: "strict-rule",
         name: "Strict rule",
-        scope: "fixture-scope",
-        reference: opRef,
         program: childPath,
         args: [],
         cwd: workingFolder,
-        delivery: { kind: "stdin" },
+        secrets: [
+          {
+            scope: "fixture-scope",
+            reference: opRef,
+            delivery: { kind: "stdin" },
+          },
+        ],
       };
 
       const validPolicyPath = writePolicyFile(
@@ -196,7 +200,13 @@ describe("credential policy rule and reference validation (spec check 6)", () =>
           rules: [
             {
               ...baseRule,
-              delivery: { kind: "stdin", extraDelivery: true },
+              secrets: [
+                {
+                  scope: "fixture-scope",
+                  reference: opRef,
+                  delivery: { kind: "stdin", extraDelivery: true },
+                },
+              ],
             },
           ],
         },
@@ -226,11 +236,33 @@ describe("credential policy rule and reference validation (spec check 6)", () =>
         },
         ...malformedReferences.map((reference) => ({
           scopes: { "fixture-scope": baseScope },
-          rules: [{ ...baseRule, reference }],
+          rules: [
+            {
+              ...baseRule,
+              secrets: [
+                {
+                  scope: "fixture-scope",
+                  reference,
+                  delivery: { kind: "stdin" },
+                },
+              ],
+            },
+          ],
         })),
         ...deniedEnvVars.map((variable) => ({
           scopes: { "fixture-scope": baseScope },
-          rules: [{ ...baseRule, delivery: { kind: "env", variable } }],
+          rules: [
+            {
+              ...baseRule,
+              secrets: [
+                {
+                  scope: "fixture-scope",
+                  reference: opRef,
+                  delivery: { kind: "env", variable },
+                },
+              ],
+            },
+          ],
         })),
       ];
 
@@ -286,7 +318,6 @@ describe("credential policy rule and reference validation (spec check 6)", () =>
       const baseRule = {
         label: "strict-rule",
         name: "Strict rule",
-        scope: "fixture-scope",
         program: childPath,
         args: [],
         cwd: workingFolder,
@@ -297,7 +328,12 @@ describe("credential policy rule and reference validation (spec check 6)", () =>
         "policy.json",
         {
           scopes: { "fixture-scope": baseScope },
-          rules: [{ ...baseRule, reference: vaultByName }],
+          rules: [
+            {
+              ...baseRule,
+              secrets: [{ scope: "fixture-scope", reference: vaultByName }],
+            },
+          ],
         },
       );
       const itemNamePolicyPath = writePolicyFile(
@@ -305,7 +341,12 @@ describe("credential policy rule and reference validation (spec check 6)", () =>
         "policy.json",
         {
           scopes: { "fixture-scope": baseScope },
-          rules: [{ ...baseRule, reference: itemByName }],
+          rules: [
+            {
+              ...baseRule,
+              secrets: [{ scope: "fixture-scope", reference: itemByName }],
+            },
+          ],
         },
       );
 

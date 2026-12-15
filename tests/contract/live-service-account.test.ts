@@ -159,24 +159,32 @@ describe("spec check 10: live service-account Playground contract", () => {
                   {
                     label: "playground-live",
                     name: "Playground live stdin rule",
-                    scope: playgroundKey,
-                    reference: secretReference,
                     program: childPath,
                     args: [],
                     cwd: workingFolder,
-                    delivery: { kind: "stdin" },
                     timeoutMs: 30_000,
+                    secrets: [
+                      {
+                        scope: playgroundKey,
+                        reference: secretReference,
+                        delivery: { kind: "stdin" },
+                      },
+                    ],
                   },
                   {
                     label: "playground-absent-token",
                     name: "Playground absent keychain service rule",
-                    scope: "absent-keychain-scope",
-                    reference: secretReference,
                     program: childPath,
                     args: [],
                     cwd: workingFolder,
-                    delivery: { kind: "stdin" },
                     timeoutMs: 15_000,
+                    secrets: [
+                      {
+                        scope: "absent-keychain-scope",
+                        reference: secretReference,
+                        delivery: { kind: "stdin" },
+                      },
+                    ],
                   },
                 ],
               }),
