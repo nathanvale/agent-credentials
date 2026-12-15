@@ -1,0 +1,205 @@
+import { describe, expect } from "bun:test";
+import { chmodSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { rootTest } from "../support/root-test.ts";
+import { childPidsOf, scanForSecret } from "../support/secret-scan.ts";
+import {
+  fnv1a64,
+  frontDeliveryVariable,
+  frontSecretValue,
+  frontServerArguments,
+  readServerReportAt,
+} from "../support/service-front-fixtures.ts";
+import { buildPauseControl } from "../support/service-front-pause.ts";
+import {
+  buildServiceFrontDouble,
+  runServiceLaunchCommand,
+  setupServiceLaunchWorkspace,
+  startedServiceLaunches,
+} from "../support/service-launch-fixtures.ts";
+import {
+  type LaunchdWorkspace,
+  launchdLabel,
+  setupLaunchdWorkspace,
+  startLaunchdJob,
+  sweepLaunchdWorkspace,
+  waitForLaunchdFile,
+} from "../support/service-launch-root-fixtures.ts";
+
+const repoRoot = join(import.meta.dir, "../..");
+const fixedServicePath = [join("/", "usr", "bin"), join("/", "bin")].join(":");
+
+async function withLaunchdWorkspace(
+  body: (workspace: LaunchdWorkspace) => Promise<void>,
+): Promise<void> {
+  const workspace = setupLaunchdWorkspace(repoRoot);
+  try {
+    await body(workspace);
+  } finally {
+    sweepLaunchdWorkspace();
+  }
+}
+
+describe("credentials service launch as real root", () => {
+  rootTest(
+    "as real root, service launch passes the root gate and hands the Service front its launch plan",
+    ["linux", "darwin"],
+    async () => {
+      const workspace = setupServiceLaunchWorkspace();
+      try {
+        const front = buildServiceFrontDouble([{ kind: "ready" }]);
+        const ran = await runServiceLaunchCommand({
+          workspace,
+          policyPath: workspace.writePolicy({
+            serviceRules: [workspace.serviceRule],
+          }),
+          serviceFront: front.seam,
+        });
+        expect(process.getuid?.()).toBe(0);
+        expect(ran.result).toMatchObject({
+          causeCode: "SUCCESS_COMPLETED",
+          exitCode: 0,
+        });
+        expect(ran.secretReads).toBe(1);
+        expect(front.handed).toHaveLength(1);
+        expect(startedServiceLaunches(workspace.stateRoot)).toHaveLength(1);
+      } finally {
+        rmSync(workspace.root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  rootTest(
+    "launchd starts the Service front, which switches to the Service user and becomes the server",
+    ["darwin"],
+    async () => {
+      await withLaunchdWorkspace(async (ws) => {
+        const label = launchdLabel.starts;
+        const pause = buildPauseControl(ws.pauseFolder);
+        pause.arm("before-ready");
+        chmodSync(join(ws.pauseFolder, "before-ready.resume"), 0o666);
+        try {
+          startLaunchdJob(ws, label);
+          await waitForLaunchdFile(
+            ws,
+            label,
+            join(ws.pauseFolder, "before-ready.reached"),
+            "pause point before-ready",
+          );
+          const pidFile = join(ws.runFolder, `${label}.pid`);
+          const frontPid = Number(readFileSync(pidFile, "utf8").trim());
+          expect(frontPid).toBeGreaterThan(1);
+          const watched = [frontPid, ...childPidsOf(frontPid)];
+          expect(watched.length).toBeGreaterThanOrEqual(2);
+          expect(
+            scanForSecret(frontSecretValue, [
+              { kind: "argv" },
+              { kind: "environment", pids: watched },
+              {
+                kind: "files",
+                name: "diagnostics",
+                roots: [ws.diagnosticsHome],
+              },
+              {
+                kind: "files",
+                name: "journal and refused markers",
+                roots: [ws.stateRoot, ws.runFolder],
+              },
+              { kind: "files", name: "logs", roots: [ws.logFolder] },
+            ]),
+          ).toEqual([]);
+          pause.resume("before-ready");
+
+          await waitForLaunchdFile(
+            ws,
+            label,
+            ws.reportPath(label),
+            "the server's report",
+          );
+          const report = readServerReportAt(ws.reportPath(label));
+          expect({ ...report, groups: [] }).toEqual({
+            pid: frontPid,
+            uid: ws.serviceUid,
+            euid: ws.serviceUid,
+            gid: ws.serviceGid,
+            egid: ws.serviceGid,
+            groups: [],
+            workingFolder: ws.workingFolder,
+            argv: [
+              ws.serverBin,
+              ws.reportPath(label),
+              frontDeliveryVariable,
+              ...frontServerArguments,
+            ],
+            environmentNames: ["PATH", frontDeliveryVariable],
+            path: fixedServicePath,
+            secretPresent: true,
+            secretLength: Buffer.byteLength(frontSecretValue),
+            secretHash: fnv1a64(frontSecretValue),
+            openDescriptors: [0, 1, 2],
+            standardOutputAppends: true,
+            blockedSignals: [],
+            ignoredSignals: [],
+            parentPid: 1,
+          });
+          expect(report.groups).toContain(ws.serviceGid);
+          expect(report.groups).toContain(ws.extraGid);
+          expect(report.groups).not.toContain(0);
+          expect(readFileSync(join(ws.logFolder, `${label}.log`), "utf8")).toBe(
+            "SERVER_STANDARD_OUTPUT_LINE\nSERVER_STANDARD_ERROR_LINE\n",
+          );
+          expect(startedServiceLaunches(ws.stateRoot)).toHaveLength(1);
+          const output = readFileSync(ws.launchdOutput(label), "utf8");
+          expect(output).toContain('"causeCode":"SUCCESS_COMPLETED"');
+          expect(
+            scanForSecret(frontSecretValue, [
+              { kind: "argv" },
+              { kind: "text", name: "status output", text: output },
+              { kind: "files", name: "logs", roots: [ws.logFolder] },
+              {
+                kind: "files",
+                name: "journal and diagnostics",
+                roots: [ws.stateRoot, ws.runFolder, ws.diagnosticsHome],
+              },
+            ]),
+          ).toEqual([]);
+        } finally {
+          pause.release();
+        }
+      });
+    },
+    240_000,
+  );
+
+  rootTest(
+    "launchd starts a Service front for a rule whose Service user is absent, and it answers failed",
+    ["darwin"],
+    async () => {
+      await withLaunchdWorkspace(async (ws) => {
+        const label = launchdLabel.noUser;
+        startLaunchdJob(ws, label);
+        const standardError = await waitForLaunchdFile(
+          ws,
+          label,
+          ws.launchdError(label),
+          "the Service front's failure line",
+        );
+        expect(standardError).toContain("(service-user-unknown)");
+        expect(standardError).toContain("Repair:");
+        const output = await waitForLaunchdFile(
+          ws,
+          label,
+          ws.launchdOutput(label),
+          "the launch command's result",
+        );
+        expect(output).toContain(
+          '"causeCode":"DOMAIN_CREDENTIALS_SERVICE_HANDOFF_FAILED"',
+        );
+        expect(startedServiceLaunches(ws.stateRoot)).toEqual([]);
+        expect(existsSync(ws.reportPath(label))).toBe(false);
+        expect(existsSync(join(ws.runFolder, `${label}.pid`))).toBe(false);
+      });
+    },
+    240_000,
+  );
+});

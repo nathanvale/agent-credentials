@@ -39,6 +39,10 @@ uint32_t keychain_pipe_command_limit(
     int argument_count,
     const char *const *arguments);
 
+bool keychain_pipe_service_launch(
+    int argument_count,
+    const char *const *arguments);
+
 uint32_t keychain_pipe_read_limit(const uint8_t source[4]);
 
 void keychain_pipe_record_limit(uint8_t output[4], uint32_t limit);

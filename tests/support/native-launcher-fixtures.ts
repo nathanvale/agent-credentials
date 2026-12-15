@@ -7,7 +7,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { openSsfC17Flags } from "../../scripts/check-native.ts";
+import {
+  nativeLauncherSources,
+  openSsfC17Flags,
+} from "../../scripts/check-native.ts";
 import {
   argcZeroRunnerSource,
   childProbeSource,
@@ -90,9 +93,7 @@ export function compileMacOsLauncher(
       `-DCRED_TARGET_BIN="${targetBin}"`,
       `-DCRED_EXPECT_UID=${String(expectUid)}U`,
       `-DCRED_TEST_KEYCHAIN_PATH="${keychainPath}"`,
-      join(repoRoot, "native", "root-chain.c"),
-      join(repoRoot, "native", "keychain-pipe-frame.c"),
-      join(repoRoot, "native", "native-launcher.c"),
+      ...nativeLauncherSources(repoRoot),
       "-o",
       outfile,
     ],

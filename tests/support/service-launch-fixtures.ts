@@ -121,7 +121,7 @@ type ServiceLaunchRun = {
 export async function runServiceLaunchCommand(options: {
   readonly workspace: ServiceLaunchWorkspace;
   readonly policyPath: string;
-  readonly uid: number;
+  readonly uid?: number;
   readonly serviceFront?: ServiceFrontSeam;
   readonly secrets?: ReadonlyMap<string, string>;
   readonly argv?: readonly string[];
@@ -135,9 +135,11 @@ export async function runServiceLaunchCommand(options: {
     opSha256: "0".repeat(64),
     userHome: join(workspace.root, "home"),
     ...rootChainHostForPolicy(options.policyPath, {
-      overrides: new Map([[workspace.workingFolder, options.uid]]),
+      overrides: new Map([
+        [workspace.workingFolder, options.uid ?? process.getuid?.() ?? -1],
+      ]),
     }),
-    uid: options.uid,
+    ...(options.uid === undefined ? {} : { uid: options.uid }),
     inMemorySecrets:
       options.secrets ??
       new Map([[workspace.secretReference, fixtureSecretValue]]),

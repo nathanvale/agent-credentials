@@ -10,6 +10,7 @@ import {
 } from "../adapters/keychain-pipe.ts";
 import { buildCodesignVerifier } from "../adapters/one-password-cli.ts";
 import { buildServiceAccountAdapter } from "../adapters/service-account-adapter.ts";
+import { buildPipeServiceFront } from "../adapters/service-front-pipe.ts";
 import {
   type BrokerSocketSeam,
   requestBrokerSocket,
@@ -136,6 +137,9 @@ function buildLocalMacosCli(
     ...(anchor.policySha256 === undefined
       ? {}
       : { expectedPolicyDigest: anchor.policySha256 }),
+    ...(adapterSettings?.keychainPipe?.isAdopted() === true
+      ? { serviceFront: buildPipeServiceFront(adapterSettings.keychainPipe) }
+      : {}),
   });
 }
 

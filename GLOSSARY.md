@@ -210,6 +210,10 @@ _Avoid_: launch spec, start plan, handoff payload
 The **Service front**'s answer to a **Launch plan** over the **Keychain pipe**: `ready` once the user switch is verified and the executable check has passed, or `failed` with its cause; `credentials` records a started **Service launch** only after `ready`.
 _Avoid_: ack (in prose), launch reply, handoff result
 
+**Pause point**:
+A named place in a test build of the **Service front** where it stops, marks itself reached and waits for the test to resume it, so a secret scan can inspect a real **Service launch** part way through; a test-only compile-time define adds it, and no **Release build** carries one.
+_Avoid_: breakpoint, sync point, sleep (for a pause point)
+
 **Refused marker**:
 A root-owned record that a **Service rule**'s last start was refused, with its cause; later starts read no secret until `service restart` clears it.
 _Avoid_: failure flag, lock file

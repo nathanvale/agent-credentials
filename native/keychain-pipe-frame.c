@@ -206,6 +206,13 @@ uint32_t keychain_pipe_command_limit(
   return 0U;
 }
 
+bool keychain_pipe_service_launch(
+    int argument_count,
+    const char *const *arguments) {
+  return keychain_pipe_command_limit(argument_count, arguments) ==
+         KEYCHAIN_PIPE_SERVICE_LAUNCH_LIMIT;
+}
+
 uint32_t keychain_pipe_read_limit(const uint8_t source[4]) {
   return ((uint32_t)source[0] << 24U) | ((uint32_t)source[1] << 16U) |
          ((uint32_t)source[2] << 8U) | (uint32_t)source[3];

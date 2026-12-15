@@ -5,7 +5,7 @@ import {
   formatBuildError,
   refuseUnusableOutput,
 } from "./build-release-output.ts";
-import { openSsfC17Flags } from "./check-native.ts";
+import { nativeLauncherSources, openSsfC17Flags } from "./check-native.ts";
 import {
   releaseSigningIdentifier,
   runToolSync,
@@ -302,9 +302,6 @@ function buildMacOsLauncher(
   launcherOutfile: string,
   clangPath: string,
 ): BuildReleaseResult | undefined {
-  const rootChainSource = join(repoRoot, "native", "root-chain.c");
-  const frameSource = join(repoRoot, "native", "keychain-pipe-frame.c");
-  const launcherSource = join(repoRoot, "native", "native-launcher.c");
   const compiled = runToolSync(
     [
       clangPath,
@@ -312,9 +309,7 @@ function buildMacOsLauncher(
       "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
       `-DCRED_TARGET_BIN="${options.credentialsBinPath}"`,
       `-DCRED_EXPECT_UID=${String(options.expectUid)}U`,
-      rootChainSource,
-      frameSource,
-      launcherSource,
+      ...nativeLauncherSources(repoRoot),
       "-o",
       launcherOutfile,
     ],

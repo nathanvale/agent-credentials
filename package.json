@@ -44,6 +44,7 @@
     "check:toolchain": "bun --no-install scripts/check-toolchain.ts",
     "check:1password-ids": "bun --no-install --env-file=/dev/null scripts/check-1password-ids.ts",
     "check:names": "bun run scripts/check-names.ts",
+    "check:root-tests": "bun --no-install scripts/root-test-gate.ts",
     "repo-settings": "bun scripts/repo-settings.ts",
     "prepare": "git config core.hooksPath .githooks || true",
     "quality:fallow:gate": "bun --no-install scripts/check-fallow-gate.ts",
