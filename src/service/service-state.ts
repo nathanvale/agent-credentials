@@ -1,5 +1,5 @@
 import { lstatSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { HostSeam, ServiceFolders } from "../shared/host-seam.ts";
 import {
   checkOwnerChain,
@@ -18,9 +18,29 @@ type ServiceStateRead =
   | { readonly ok: true }
   | { readonly ok: false; readonly detail: string };
 
-export function readServiceFolders(platform: NodeJS.Platform): ServiceFolders {
+type ServiceFoldersFull = {
+  readonly log: AbsolutePath;
+  readonly run: AbsolutePath;
+  readonly state: AbsolutePath;
+  readonly readiness: AbsolutePath;
+  readonly units: AbsolutePath;
+  readonly logRotation: AbsolutePath;
+  readonly frontPath: AbsolutePath;
+};
+
+export function readServiceFolders(
+  platform: NodeJS.Platform,
+): ServiceFoldersFull {
   const base =
     platform === "darwin" ? join("/", "private", "var") : join("/", "var");
+  const units =
+    platform === "darwin"
+      ? join("/", "Library", "LaunchDaemons")
+      : join("/", "etc", "systemd", "system");
+  const logRotation =
+    platform === "darwin"
+      ? join("/", "private", "etc", "newsyslog.d")
+      : join("/", "etc", "logrotate.d");
   return {
     log: requireAbsolutePath(
       join(base, "log", "agent-credentials"),
@@ -34,7 +54,57 @@ export function readServiceFolders(platform: NodeJS.Platform): ServiceFolders {
       join(base, "lib", "agent-credentials", "service-state"),
       "serviceStateFolder",
     ),
+    readiness: requireAbsolutePath(
+      join(base, "lib", "agent-credentials", "service-status"),
+      "serviceReadinessFolder",
+    ),
+    units: requireAbsolutePath(units, "serviceUnitsFolder"),
+    logRotation: requireAbsolutePath(logRotation, "serviceLogRotationFolder"),
+    frontPath: requireAbsolutePath(
+      join("/", "usr", "local", "bin", "credentials"),
+      "serviceFrontPath",
+    ),
   };
+}
+
+export function matchServiceFolders(
+  platform: NodeJS.Platform,
+  overrides?: ServiceFolders,
+): ServiceFoldersFull {
+  const defaults = readServiceFolders(platform);
+  if (overrides === undefined) return defaults;
+  const sandboxParent = dirname(overrides.state.value);
+  return {
+    log: overrides.log,
+    run: overrides.run,
+    state: overrides.state,
+    readiness:
+      overrides.readiness ??
+      requireAbsolutePath(
+        join(sandboxParent, "service-status"),
+        "serviceReadinessFolder",
+      ),
+    units:
+      overrides.units ??
+      requireAbsolutePath(join(sandboxParent, "units"), "serviceUnitsFolder"),
+    logRotation:
+      overrides.logRotation ??
+      requireAbsolutePath(
+        join(sandboxParent, "log-rotation"),
+        "serviceLogRotationFolder",
+      ),
+    frontPath: overrides.frontPath ?? defaults.frontPath,
+  };
+}
+
+export function serviceReadinessSummaryFile(
+  readinessFolder: AbsolutePath,
+  label: SecretLabel,
+): AbsolutePath {
+  return requireAbsolutePath(
+    join(readinessFolder.value, `${label.value}.json`),
+    "serviceReadinessSummaryFile",
+  );
 }
 
 export function serviceLaunchStateRoot(state: AbsolutePath): AbsolutePath {

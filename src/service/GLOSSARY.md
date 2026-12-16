@@ -71,3 +71,43 @@ _Avoid_: retry policy, backoff policy
 **Systemd unit**:
 The Linux systemd service file (`agent-credentials-<label>.service` under `/etc/systemd/system/`) that starts a **Service rule**'s **Service front** with the **Restart policy** (`Restart=always`, `RestartSec=10`, `StartLimitIntervalSec=0`) and `LimitCORE=0`, and never names a `User` or `Group`.
 _Avoid_: daemon unit, service config
+
+**Service plan**:
+The deterministic cross-platform list of steps `planService({ rule, host })` builds for a **Service rule**: its **Service user**, folders, `0640` log file, **Log rotation** config, launchd plist or **Systemd unit**, and supervisor activation.
+_Avoid_: install spec, setup manifest
+
+**Service marker**:
+The explicit management marker written into every file (`agent-credentials-managed: service=<label>`) and **Service user** record (`dscl` attribute on macOS, GECOS on Linux) created by **Service install**, so install refuses to adopt and **Service uninstall** refuses to delete unmanaged accounts or files.
+_Avoid_: ownership tag, stamp
+
+**Readiness summary**:
+The root-written world-readable JSON file (`service-status/<label>.json`, mode `0644`) recording a **Service rule**'s non-secret health stages, **Refused marker** cause and last start outcome, so unprivileged `service status` and `service plan` can report **Readiness** without reading secrets or 1Password IDs.
+_Avoid_: health cache, status dump
+
+**Log rotation**:
+The bounded rotation of a **Service rule**'s mode `0640` (`root:<service-group>`) log file over a 10 MiB threshold keeping at most 5 compressed archives, using hourly **Newsyslog** (without `U`, pid file invalidated on exit) on macOS and `logrotate` (`postrotate` `systemctl kill`) on Linux.
+_Avoid_: log cleanup, log rolling
+
+**Service install**:
+The idempotent root-only command (`credentials service install`) that verifies every key is `ready`, creates a marked **Service user**, folders, `0640` log file, **Log rotation** file, **Launchd plist** or **Systemd unit**, and starts the rule through the **Service supervisor**.
+_Avoid_: daemon setup, unit deploy
+
+**Service uninstall**:
+The idempotent root-only command (`credentials service uninstall`) that stops a **Service rule** and deletes only marked files and its marked **Service user**, preserving the **Working folder** unless `--remove-data` is passed, even after the rule leaves the policy.
+_Avoid_: daemon teardown, service purge
+
+**Launchd plist**:
+The macOS launchd property-list file (`com.nathanvale.agent-credentials.service.<label>.plist`) carrying the **Restart policy**, `SoftResourceLimits` and `HardResourceLimits` `Core` 0, and a **Service marker**, with no `UserName` or `GroupName`.
+_Avoid_: daemon plist, launchd config
+
+**Newsyslog**:
+The macOS hourly **Log rotation** program and its `/private/etc/newsyslog.d/agent-credentials-<label>.conf` entry (mode `640`, 5 compressed archives over 10 MiB, no `U` flag, pid file invalidated on exit).
+_Avoid_: mac logrotate
+
+**Service supervisor**:
+launchd on macOS or systemd on Linux, which starts, restarts and stops a **Service rule**'s **Service front**.
+_Avoid_: init system, daemon manager
+
+**Sudo command**:
+The exact `["sudo", "/usr/local/bin/credentials", ...]` argument list returned when an unprivileged caller inspects a root-only **Service rule** stage.
+_Avoid_: root hint, elevation string

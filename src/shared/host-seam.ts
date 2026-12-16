@@ -51,6 +51,10 @@ export type ServiceFolders = {
   readonly log: AbsolutePath;
   readonly run: AbsolutePath;
   readonly state: AbsolutePath;
+  readonly readiness?: AbsolutePath;
+  readonly units?: AbsolutePath;
+  readonly logRotation?: AbsolutePath;
+  readonly frontPath?: AbsolutePath;
 };
 
 export function buildChildEnvironment(

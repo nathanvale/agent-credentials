@@ -5,6 +5,7 @@ export const serverProbeSource = `#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -120,6 +121,10 @@ int main(int argc, char **argv) {
           (fcntl(STDOUT_FILENO, F_GETFL) & O_APPEND) != 0 ? "true" : "false");
   print_signals(out, "blockedSignals", 0);
   print_signals(out, "ignoredSignals", 1);
+  struct rlimit core_limit;
+  unsigned long long core_hard =
+      getrlimit(RLIMIT_CORE, &core_limit) == 0 ? (unsigned long long)core_limit.rlim_max : 999999ULL;
+  fprintf(out, "  \\"coreLimitHard\\": %llu,\\n", core_hard);
   fprintf(out, "  \\"parentPid\\": %d\\n}\\n", (int)getppid());
   if (fclose(out) != 0) return 66;
 

@@ -31,6 +31,13 @@ export const execCommandName = "credentials.exec" as const;
 export const pendingCommandName = "credentials.pending" as const;
 export const sshCommandName = "credentials.ssh" as const;
 export const serviceLaunchCommandName = "credentials.service.launch" as const;
+export const servicePlanCommandName = "credentials.service.plan" as const;
+export const serviceInstallCommandName = "credentials.service.install" as const;
+export const serviceReadinessCommandName =
+  "credentials.service.status" as const;
+export const serviceRestartCommandName = "credentials.service.restart" as const;
+export const serviceUninstallCommandName =
+  "credentials.service.uninstall" as const;
 export function formatAdapterVerificationRefusal(adapterName: string): string {
   return `The ${adapterName} credential adapter failed verification. Repair: verify that the program required by ${adapterName} is installed, executable, and properly owned, then rerun.`;
 }

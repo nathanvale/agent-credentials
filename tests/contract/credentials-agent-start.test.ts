@@ -25,7 +25,12 @@ const readOnlyHeading = "Inspect (read-only)";
 const deliveryHeading = "Deliver secrets (external)";
 const serviceHeading = "Run services (root only)";
 const groupOfEveryRoute = {
+  "service,install": serviceHeading,
   "service,launch": serviceHeading,
+  "service,plan": readOnlyHeading,
+  "service,restart": serviceHeading,
+  "service,status": readOnlyHeading,
+  "service,uninstall": serviceHeading,
   check: readOnlyHeading,
   pending: readOnlyHeading,
   exec: deliveryHeading,
