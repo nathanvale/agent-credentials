@@ -72,6 +72,7 @@ export function formatSystemdServiceUnit(
   const description = sanitizeUnitValue(input.description);
   const frontToken = formatSystemdExecToken(input.frontPath.value);
   return [
+    `# agent-credentials-managed: service=${input.label.value}`,
     "[Unit]",
     `Description=${description}`,
     "After=network-online.target",

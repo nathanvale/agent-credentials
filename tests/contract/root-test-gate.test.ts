@@ -270,6 +270,7 @@ describe("root-coverage gate: this repository's root tests and the jobs that run
         unknownUserTitle,
         "launchd restarts a failing Service rule until its fifth launch, then the Service front writes a crash-loop marker and later starts read nothing",
         "a missing secret is started exactly once: the Service front leaves a secret-missing marker and launchd's restarts read nothing",
+        "golden path on macOS: plan, core-dump limit 0, 0640 log rotation across two newsyslog runs, crash-loop restart, and status",
       ].map((title) => ({
         file: "service-launch-root.test.ts",
         title,

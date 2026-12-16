@@ -1,6 +1,7 @@
 import { afterAll, describe, expect } from "bun:test";
 import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { runMacosGoldenPathLifecycle } from "../support/service-launch-root-plan.ts";
 import { rootTest } from "../support/root-test.ts";
 import { scanForSecret } from "../support/secret-scan.ts";
 import {
@@ -371,6 +372,28 @@ describe("credentials service launch as real root", () => {
         });
         expect(ledgerKinds(ws, label)).toEqual(["refused"]);
         expect(readFileSync(marker, "utf8")).toBe("secret-missing\n");
+      });
+    },
+    240_000,
+  );
+
+  rootTest(
+    "golden path on macOS: plan, core-dump limit 0, 0640 log rotation across two newsyslog runs, crash-loop restart, and status",
+    ["darwin"],
+    async () => {
+      await withLaunchdWorkspace(async (ws) => {
+        const label = launchdLabel.starts;
+        const result = await runMacosGoldenPathLifecycle(ws, label);
+        expect(result.planStdout).toContain(`"_ac-${label}"`);
+        expect(result.coreLimitHard).toBe(0);
+        expect(result.logUid).toBe(0);
+        expect(result.logGid).toBe(ws.serviceGid);
+        expect(result.logMode).toBe(0o640);
+        expect(result.maxFileCount).toBeLessThanOrEqual(6);
+        expect(result.maxRotatedBytes).toBeGreaterThan(0);
+        expect(result.maxRotatedBytes).toBeLessThan(65 * 1_024 * 1_024);
+        expect(result.markerClearedAfterRestart).toBe(true);
+        expect(result.statusStdout).not.toContain(ws.secretValue);
       });
     },
     240_000,

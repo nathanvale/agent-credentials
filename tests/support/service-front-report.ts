@@ -73,6 +73,18 @@ export function readServerReportAt(path: string): ServerReport {
   return readReport(JSON.parse(readFileSync(path, "utf8")), path);
 }
 
+export function readServerCoreLimitAt(path: string): number {
+  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+  const value: unknown =
+    typeof parsed === "object" && parsed !== null
+      ? Reflect.get(parsed, "coreLimitHard")
+      : undefined;
+  if (typeof value !== "number") {
+    throw new Error(`The server's report at ${path} lacks coreLimitHard.`);
+  }
+  return value;
+}
+
 export async function readServerReport(
   workspace: ServiceFrontWorkspace,
   label: string,

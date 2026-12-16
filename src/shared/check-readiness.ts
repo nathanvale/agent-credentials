@@ -4,7 +4,7 @@ import type {
   CredentialAdapterName,
   OpVerifierCheck,
   SecretScopeSettings,
-} from "../shared/credential-adapter.ts";
+} from "./credential-adapter.ts";
 import {
   checkServiceScope,
   type CredentialPolicy,
@@ -12,13 +12,13 @@ import {
   formatSecretPosition,
   readRuleSecretBindings,
   matchRuleLabel,
-} from "../shared/credential-policy.ts";
-import { type BuildSettings, checkLaunchTarget } from "../shared/host-seam.ts";
+} from "./credential-policy.ts";
+import { type BuildSettings, checkLaunchTarget } from "./host-seam.ts";
 import type {
   SecretLabel,
   SecretReference,
   SecretScope,
-} from "../shared/secret-references.ts";
+} from "./secret-references.ts";
 
 type ScopeReadinessRow = {
   readonly scope: string;

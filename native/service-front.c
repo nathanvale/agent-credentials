@@ -41,9 +41,7 @@ static int memset_s(void *dest, size_t destsz, int ch, size_t count) {
 }
 #endif
 
-#ifdef CRED_TEST_PAUSE_FOLDER
 #include <stdio.h>
-#endif
 
 #if defined(CRED_TEST_SERVICE_USER_SELF) && !defined(CRED_TEST_SERVICE_STATE_FOLDER)
 #error "A test Service front that stays its own user needs CRED_TEST_SERVICE_STATE_FOLDER."
@@ -55,6 +53,14 @@ static int memset_s(void *dest, size_t destsz, int ch, size_t count) {
 #define SERVICE_STATE_FOLDER "/private/var/lib/agent-credentials/service-state"
 #else
 #define SERVICE_STATE_FOLDER "/var/lib/agent-credentials/service-state"
+#endif
+
+#ifdef __APPLE__
+#ifdef CRED_TEST_SERVICE_RUN_FOLDER
+#define SERVICE_RUN_FOLDER CRED_TEST_SERVICE_RUN_FOLDER
+#else
+#define SERVICE_RUN_FOLDER "/private/var/run/agent-credentials"
+#endif
 #endif
 
 #define ANSWER_READY 0x10U
@@ -126,7 +132,7 @@ static const char *find_service_user(const LaunchPlan *plan, uid_t *uid, gid_t *
 #endif
 }
 
-static int open_log(const LaunchPlan *plan) {
+static int open_log(const LaunchPlan *plan, gid_t gid) {
   int fd = open(plan->log_path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0640);
   if (fd < 0) return -1;
   struct stat st;
@@ -135,6 +141,16 @@ static int open_log(const LaunchPlan *plan) {
     (void)close(fd);
     return -1;
   }
+#ifndef CRED_TEST_SERVICE_USER_SELF
+  if (geteuid() == (uid_t)0U) {
+    if (fchown(fd, (uid_t)0U, gid) != 0 || fchmod(fd, 0640) != 0) {
+      (void)close(fd);
+      return -1;
+    }
+  }
+#else
+  (void)gid;
+#endif
   return fd;
 }
 
@@ -230,6 +246,30 @@ static const char *read_label(int argument_count, const char *const *arguments) 
   return label;
 }
 
+static void truncate_stale_pid_file(const char *label, uid_t expect_uid) {
+#ifdef __APPLE__
+  if (label == NULL || label[0] == '\0') return;
+  for (const char *cursor = label; *cursor != '\0'; cursor += 1) {
+    char ch = *cursor;
+    bool ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-';
+    if (!ok) return;
+  }
+  char pid_path[PATH_MAX];
+  int len = snprintf(pid_path, sizeof(pid_path), "%s/%s.pid", SERVICE_RUN_FOLDER, label);
+  if (len <= 0 || (size_t)len >= sizeof(pid_path)) return;
+  int fd = open(pid_path, O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) return;
+  struct stat st;
+  if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == expect_uid && st.st_nlink == 1U) {
+    (void)ftruncate(fd, 0);
+  }
+  (void)close(fd);
+#else
+  (void)label;
+  (void)expect_uid;
+#endif
+}
+
 bool service_front_safe_launch(
     int argument_count,
     const char *const *arguments,
@@ -237,6 +277,7 @@ bool service_front_safe_launch(
     int *exit_code) {
   if (!front_is_root()) return true;
   const char *label = read_label(argument_count, arguments);
+  if (label != NULL) truncate_stale_pid_file(label, expect_uid);
   LaunchLedgerRead ledger = label == NULL
       ? LAUNCH_LEDGER_UNSAFE
       : launch_ledger_read(SERVICE_STATE_FOLDER, label, expect_uid);
@@ -364,6 +405,7 @@ int service_front_launch(int pipe_fd, pid_t release_pid) {
   }
   pause_point("plan-read");
   if (plan->refused) {
+    if (front_label != NULL) truncate_stale_pid_file(front_label, front_uid);
     if (plan->permanent && front_label != NULL &&
         !refused_marker_record(SERVICE_STATE_FOLDER, front_label, plan->cause, front_uid)) {
       root_chain_record_cause(
@@ -376,7 +418,7 @@ int service_front_launch(int pipe_fd, pid_t release_pid) {
   gid_t gid = (gid_t)0U;
   const char *cause = find_service_user(plan, &uid, &gid);
   if (cause != NULL) return give_up(pipe_fd, release_pid, -1, cause);
-  int log_fd = open_log(plan);
+  int log_fd = open_log(plan, gid);
   if (log_fd < 0) return give_up(pipe_fd, release_pid, -1, "log-unavailable");
 #ifdef __APPLE__
   int pid_fd = write_pid_file(plan);

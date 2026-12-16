@@ -163,12 +163,13 @@ function buildLocalMacosCli(
 ) {
   const serviceFolders =
     service?.serviceFolders ?? readServiceFolders(host.platform);
-  const launchesService =
+  const usesServiceState =
     service !== undefined &&
-    readKeychainPipeCommand(service.argv) === "service-launch";
+    (readKeychainPipeCommand(service.argv) === "service-launch" ||
+      (host.uid === 0 && checkServiceCommand(service.argv)));
   return credentialsCli({
     policyPath: anchor.policyPath,
-    stateRoot: launchesService
+    stateRoot: usesServiceState
       ? serviceLaunchStateRoot(serviceFolders.state)
       : anchor.stateRoot,
     serviceFolders,

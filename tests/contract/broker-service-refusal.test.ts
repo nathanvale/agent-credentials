@@ -77,12 +77,31 @@ describe("Spec 8 T4: Credential broker exclusion of service commands", () => {
     const fullCli = credentialsCli(settings);
     expect(
       listServiceCommands(fullCli.contract.discoverAll().commands),
-    ).toEqual(["credentials.service.launch"]);
+    ).toEqual([
+      "credentials.service.install",
+      "credentials.service.launch",
+      "credentials.service.plan",
+      "credentials.service.restart",
+      "credentials.service.status",
+      "credentials.service.uninstall",
+    ]);
   });
 
   test.each([
     ["service status", ["service", "status", "--json"]],
     ["service plan", ["service", "plan", "--label", "world-library", "--json"]],
+    [
+      "service install",
+      ["service", "install", "--label", "world-library", "--json"],
+    ],
+    [
+      "service restart",
+      ["service", "restart", "--label", "world-library", "--json"],
+    ],
+    [
+      "service uninstall",
+      ["service", "uninstall", "--label", "world-library", "--json"],
+    ],
     [
       "service launch",
       ["service", "launch", "--label", "world-library", "--json"],

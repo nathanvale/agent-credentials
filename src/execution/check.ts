@@ -13,7 +13,10 @@ import {
 import type { CredentialPolicySeam } from "../shared/credential-policy.ts";
 import type { BuildSettings } from "../shared/host-seam.ts";
 import { readSecretLabel } from "../shared/secret-references.ts";
-import { checkPolicyScopes, checkSecretLabel } from "./check-readiness.ts";
+import {
+  checkPolicyScopes,
+  checkSecretLabel,
+} from "../shared/check-readiness.ts";
 
 const unchangedCause = "SUCCESS_UNCHANGED" satisfies keyof typeof commonCauses;
 

@@ -18,7 +18,12 @@ import {
   matchSshAccessRule,
   readCredentialPolicy,
 } from "./policy/credential-policy.ts";
+import { buildServiceInstallCommand } from "./service/install.ts";
 import { buildServiceLaunchCommand } from "./service/launch.ts";
+import { buildServicePlanCommand } from "./service/plan.ts";
+import { buildServiceReadinessCommand } from "./service/readiness.ts";
+import { buildServiceRestartCommand } from "./service/restart.ts";
+import { buildServiceUninstallCommand } from "./service/uninstall.ts";
 import { buildSshCommand } from "./ssh/ssh-command.ts";
 import {
   credentialCauses,
@@ -184,6 +189,11 @@ function buildCredentialsCli(
         pending,
         ssh,
         buildServiceLaunchCommand(settings, policySeam, state),
+        buildServicePlanCommand(settings, policySeam),
+        buildServiceInstallCommand(settings, policySeam, state),
+        buildServiceReadinessCommand(settings, policySeam),
+        buildServiceRestartCommand(settings, state),
+        buildServiceUninstallCommand(settings, policySeam, state),
       ]
     : [check, exec, pending, ssh];
 
