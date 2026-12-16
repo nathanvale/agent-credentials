@@ -89,13 +89,34 @@ function readDirectLiveFixturePolicyText(
 export function validateTokenFileOwnership(
   tokenPath: AbsolutePath,
   host: Pick<HostSeam, "uid" | "ownerUidForPath">,
+  options?: { readonly allowRootPrivateForServiceScope?: boolean },
 ): boolean {
   const result = readTokenSecretFile({ filePath: tokenPath, host });
-  return (
+  if (
     result.ok ||
     result.reason === "not-found" ||
     result.reason === "content-invalid"
-  );
+  ) {
+    return true;
+  }
+  if (
+    options?.allowRootPrivateForServiceScope === true &&
+    host.uid !== 0 &&
+    result.reason === "file-invalid"
+  ) {
+    try {
+      const stat = lstatSync(tokenPath.value);
+      return (
+        stat.isFile() &&
+        !stat.isSymbolicLink() &&
+        host.ownerUidForPath(tokenPath.value, stat.uid) === 0 &&
+        (stat.mode & 0o777) === 0o400
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export function validateProgramOwnership(

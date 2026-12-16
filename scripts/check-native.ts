@@ -167,7 +167,7 @@ function runCompilerCommand(
   return undefined;
 }
 
-type DarwinNativeUnit = {
+type NativeCompileUnit = {
   readonly source: string;
   readonly label: string;
   readonly compileCommand: readonly string[];
@@ -175,10 +175,10 @@ type DarwinNativeUnit = {
   readonly plistPath: string;
 };
 
-function runDarwinNativeUnit(
+function runNativeCompileUnit(
   root: string,
   clangPath: string | null,
-  unit: DarwinNativeUnit,
+  unit: NativeCompileUnit,
 ): string[] {
   if (!existsSync(unit.source)) return [];
   const problems: string[] = [];
@@ -225,7 +225,7 @@ function compileAndAnalyzeDarwin(
   const targetDefine =
     '-DCRED_TARGET_BIN="/usr/local/libexec/agent-credentials/credentials-bin"';
   const restrictFlag = "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null";
-  const units: readonly DarwinNativeUnit[] = [
+  const units: readonly NativeCompileUnit[] = [
     {
       source: rootChainSource,
       label: "native/root-chain.c",
@@ -302,7 +302,120 @@ function compileAndAnalyzeDarwin(
       plistPath: join(tempDir, "keychain-provisioner.plist"),
     },
   ];
-  return units.flatMap((unit) => runDarwinNativeUnit(root, clangPath, unit));
+  return units.flatMap((unit) => runNativeCompileUnit(root, clangPath, unit));
+}
+
+function compileAndAnalyzeLinux(
+  root: string,
+  ccPath: string,
+  clangPath: string | null,
+  tempDir: string,
+): string[] {
+  const targetDefine =
+    '-DCRED_TARGET_BIN="/usr/local/libexec/agent-credentials/credentials-bin"';
+  const units: readonly NativeCompileUnit[] = [
+    {
+      source: join(root, "native", "root-chain.c"),
+      label: "native/root-chain.c",
+      compileCommand: [
+        ccPath,
+        ...openSsfC17Flags,
+        "-c",
+        join(root, "native", "root-chain.c"),
+        "-o",
+        join(tempDir, "root-chain.o"),
+      ],
+      analyzeFlags: [],
+      plistPath: join(tempDir, "root-chain.plist"),
+    },
+    {
+      source: join(root, "native", "launch-ledger.c"),
+      label: "native/launch-ledger.c",
+      compileCommand: [
+        ccPath,
+        ...openSsfC17Flags,
+        "-c",
+        join(root, "native", "launch-ledger.c"),
+        "-o",
+        join(tempDir, "launch-ledger.o"),
+      ],
+      analyzeFlags: [],
+      plistPath: join(tempDir, "launch-ledger.plist"),
+    },
+    {
+      source: join(root, "native", "service-front.c"),
+      label: "native/service-front.c",
+      compileCommand: [
+        ccPath,
+        ...openSsfC17Flags,
+        "-c",
+        join(root, "native", "service-front.c"),
+        "-o",
+        join(tempDir, "service-front.o"),
+      ],
+      analyzeFlags: [],
+      plistPath: join(tempDir, "service-front.plist"),
+    },
+    {
+      source: join(root, "native", "native-launcher.c"),
+      label: "native/native-launcher.c",
+      compileCommand: [
+        ccPath,
+        ...openSsfC17Flags,
+        targetDefine,
+        ...nativeLauncherSources(root),
+        "-o",
+        join(tempDir, "native-launcher"),
+      ],
+      analyzeFlags: [targetDefine],
+      plistPath: join(tempDir, "native-launcher.plist"),
+    },
+  ];
+  return units.flatMap((unit) => runNativeCompileUnit(root, clangPath, unit));
+}
+
+function compileAndAnalyzeSharedFrames(
+  root: string,
+  ccPath: string,
+  clangPath: string | null,
+  tempDir: string,
+): string[] {
+  const problems: string[] = [];
+  for (const name of ["keychain-pipe-frame", "launch-plan-frame"]) {
+    const source = join(root, "native", `${name}.c`);
+    if (!existsSync(source)) continue;
+    const compiled = runCompilerCommand(
+      [
+        ccPath,
+        ...openSsfC17Flags,
+        "-c",
+        source,
+        "-o",
+        join(tempDir, `${name}.o`),
+      ],
+      root,
+      `check:native compile native/${name}.c`,
+    );
+    if (compiled !== undefined) problems.push(compiled);
+    if (clangPath === null) continue;
+    const analyzed = runCompilerCommand(
+      [
+        clangPath,
+        "-std=c17",
+        "--analyze",
+        "-Xanalyzer",
+        "-analyzer-output=text",
+        source,
+        "-o",
+        join(tempDir, `${name}.plist`),
+      ],
+      root,
+      `check:native clang --analyze native/${name}.c`,
+      true,
+    );
+    if (analyzed !== undefined) problems.push(analyzed);
+  }
+  return problems;
 }
 
 function compileAndAnalyzeProblems(
@@ -320,45 +433,17 @@ function compileAndAnalyzeProblems(
         ]
       : [];
   }
-  const problems: string[] = [];
   const tempDir = mkdtempSync(join(tmpdir(), "ac-check-native-"));
   try {
-    for (const name of ["keychain-pipe-frame", "launch-plan-frame"]) {
-      const source = join(root, "native", `${name}.c`);
-      if (!existsSync(source)) continue;
-      const compiled = runCompilerCommand(
-        [
-          ccPath,
-          ...openSsfC17Flags,
-          "-c",
-          source,
-          "-o",
-          join(tempDir, `${name}.o`),
-        ],
-        root,
-        `check:native compile native/${name}.c`,
-      );
-      if (compiled !== undefined) problems.push(compiled);
-      if (clangPath === null) continue;
-      const analyzed = runCompilerCommand(
-        [
-          clangPath,
-          "-std=c17",
-          "--analyze",
-          "-Xanalyzer",
-          "-analyzer-output=text",
-          source,
-          "-o",
-          join(tempDir, `${name}.plist`),
-        ],
-        root,
-        `check:native clang --analyze native/${name}.c`,
-        true,
-      );
-      if (analyzed !== undefined) problems.push(analyzed);
-    }
+    const shared = compileAndAnalyzeSharedFrames(
+      root,
+      ccPath,
+      clangPath,
+      tempDir,
+    );
     if (platform === "darwin") {
-      problems.push(
+      return [
+        ...shared,
         ...compileAndAnalyzeDarwin(
           root,
           ccPath,
@@ -366,12 +451,18 @@ function compileAndAnalyzeProblems(
           frameSource,
           tempDir,
         ),
-      );
+      ];
     }
+    if (platform === "linux") {
+      return [
+        ...shared,
+        ...compileAndAnalyzeLinux(root, ccPath, clangPath, tempDir),
+      ];
+    }
+    return shared;
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
-  return problems;
 }
 
 export function runNativeCheck(

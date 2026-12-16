@@ -75,6 +75,21 @@ function scanEnvironment(
   pids: readonly number[],
   needles: readonly Buffer[],
 ): SecretFinding[] {
+  if (process.platform === "linux") {
+    return pids.flatMap((pid) => {
+      let bytes: Buffer;
+      try {
+        bytes = readFileSync(join("/", "proc", String(pid), "environ"));
+      } catch {
+        throw new Error(
+          `Process ${String(pid)} was gone before its environment could be scanned.`,
+        );
+      }
+      return holdsSecret(bytes, needles)
+        ? [{ sink: "environment", where: `pid ${String(pid)}` }]
+        : [];
+    });
+  }
   return pids.flatMap((pid) => {
     const lines = processList([
       "eww",

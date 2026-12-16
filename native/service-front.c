@@ -1,4 +1,8 @@
+#ifdef __APPLE__
 #define _DARWIN_C_SOURCE
+#else
+#define _GNU_SOURCE
+#endif
 #define __STDC_WANT_LIB_EXT1__ 1
 
 #include "service-front.h"
@@ -13,13 +17,29 @@
 #include <limits.h>
 #include <pwd.h>
 #include <signal.h>
+#ifdef __APPLE__
 #include <spawn.h>
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#ifndef __APPLE__
+/* Platform: glibc omits Annex K memset_s; explicit_bzero guarantees zeroization without dead-store elimination. */
+static int memset_s(void *dest, size_t destsz, int ch, size_t count) {
+  if (dest == NULL) return EINVAL;
+  size_t limit = count < destsz ? count : destsz;
+  if (ch == 0) {
+    explicit_bzero(dest, limit);
+  } else {
+    memset(dest, ch, limit);
+  }
+  return count > destsz ? EINVAL : 0;
+}
+#endif
 
 #ifdef CRED_TEST_PAUSE_FOLDER
 #include <stdio.h>
@@ -31,8 +51,10 @@
 
 #ifdef CRED_TEST_SERVICE_STATE_FOLDER
 #define SERVICE_STATE_FOLDER CRED_TEST_SERVICE_STATE_FOLDER
-#else
+#elif defined(__APPLE__)
 #define SERVICE_STATE_FOLDER "/private/var/lib/agent-credentials/service-state"
+#else
+#define SERVICE_STATE_FOLDER "/var/lib/agent-credentials/service-state"
 #endif
 
 #define ANSWER_READY 0x10U
@@ -108,7 +130,7 @@ static int open_log(const LaunchPlan *plan) {
   int fd = open(plan->log_path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0640);
   if (fd < 0) return -1;
   struct stat st;
-  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1U ||
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != (nlink_t)1 ||
       fcntl(fd, F_SETFL, O_WRONLY | O_APPEND) != 0) {
     (void)close(fd);
     return -1;
@@ -116,13 +138,14 @@ static int open_log(const LaunchPlan *plan) {
   return fd;
 }
 
+#ifdef __APPLE__
 /* Interface: The pid file is checked before it is emptied, so a pipe, a
  * device or a second name for another file is refused untouched. */
 static int write_pid_file(const LaunchPlan *plan) {
   int fd = open(plan->pid_path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
   if (fd < 0) return -1;
   struct stat st;
-  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1U ||
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != (nlink_t)1 ||
       fcntl(fd, F_SETFL, O_WRONLY) != 0 || ftruncate(fd, 0) != 0) {
     (void)close(fd);
     return -1;
@@ -141,12 +164,15 @@ static int write_pid_file(const LaunchPlan *plan) {
   }
   return fd;
 }
+#endif
 
 static bool switch_user(const LaunchPlan *plan, uid_t uid, gid_t gid) {
 #ifdef CRED_TEST_SERVICE_USER_SELF
   (void)plan;
-#else
+#elif defined(__APPLE__)
   if (initgroups(plan->service_user, (int)gid) != 0) return false;
+#else
+  if (initgroups(plan->service_user, gid) != 0) return false;
 #endif
   if (setgid(gid) != 0 || setuid(uid) != 0) return false;
   return getuid() == uid && geteuid() == uid && getgid() == gid && getegid() == gid &&
@@ -278,6 +304,7 @@ static void become_program(const LaunchPlan *plan, int log_fd) {
   }
   environment[environment_used] = NULL;
 
+#ifdef __APPLE__
   posix_spawn_file_actions_t actions;
   if (posix_spawn_file_actions_init(&actions) != 0) return;
   posix_spawnattr_t attr;
@@ -302,6 +329,30 @@ static void become_program(const LaunchPlan *plan, int log_fd) {
   }
   (void)posix_spawnattr_destroy(&attr);
   (void)posix_spawn_file_actions_destroy(&actions);
+#else
+  /* Platform: Linux 5.9+ close_range closes every descriptor from 3 upward
+   * before execve so no Keychain pipe, log_fd or pid_fd leaks to the server. */
+  int dev_null_fd = open("/dev/null", O_RDONLY);
+  if (dev_null_fd < 0) return;
+  if (dup2(dev_null_fd, STDIN_FILENO) != STDIN_FILENO ||
+      dup2(log_fd, STDOUT_FILENO) != STDOUT_FILENO ||
+      dup2(log_fd, STDERR_FILENO) != STDERR_FILENO) {
+    (void)close(dev_null_fd);
+    return;
+  }
+  if (close_range(3U, ~0U, 0U) != 0) return;
+  struct sigaction default_action = { 0 };
+  default_action.sa_handler = SIG_DFL;
+  sigemptyset(&default_action.sa_mask);
+  for (int sig = 1; sig < 32; sig += 1) {
+    if (sig == SIGKILL || sig == SIGSTOP) continue;
+    (void)sigaction(sig, &default_action, NULL);
+  }
+  sigset_t empty_mask;
+  sigemptyset(&empty_mask);
+  if (sigprocmask(SIG_SETMASK, &empty_mask, NULL) != 0) return;
+  (void)execve(plan->executable, arguments, environment);
+#endif
 }
 
 int service_front_launch(int pipe_fd, pid_t release_pid) {
@@ -327,8 +378,12 @@ int service_front_launch(int pipe_fd, pid_t release_pid) {
   if (cause != NULL) return give_up(pipe_fd, release_pid, -1, cause);
   int log_fd = open_log(plan);
   if (log_fd < 0) return give_up(pipe_fd, release_pid, -1, "log-unavailable");
+#ifdef __APPLE__
   int pid_fd = write_pid_file(plan);
   if (pid_fd < 0) return give_up(pipe_fd, release_pid, -1, "pid-file-unavailable");
+#else
+  int pid_fd = -1;
+#endif
   if (!switch_user(plan, uid, gid)) return give_up(pipe_fd, release_pid, pid_fd, "user-switch-failed");
   if (chdir(plan->working_folder) != 0)
     return give_up(pipe_fd, release_pid, pid_fd, "working-folder-unavailable");

@@ -3,6 +3,7 @@ import {
   closeSync,
   constants,
   fstatSync,
+  lstatSync,
   openSync,
   realpathSync,
 } from "node:fs";
@@ -64,6 +65,37 @@ export function validateRootChain(
   host: Pick<HostSeam, "ownerUidForPath" | "chainTop">,
 ): boolean {
   return checkOwnerChainFolders(host, targetFilePath).ok;
+}
+
+export function checkRootOwnedOpCustody(
+  opPath: AbsolutePath,
+  host: Pick<HostSeam, "ownerUidForPath" | "chainTop">,
+):
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | "op-custody-invalid"
+        | "op-root-chain-invalid"
+        | "op-unreadable";
+    } {
+  try {
+    const stat = lstatSync(opPath.value);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      return { ok: false, reason: "op-custody-invalid" };
+    }
+    if (
+      host.ownerUidForPath(opPath.value, stat.uid) !== 0 ||
+      (stat.mode & 0o6022) !== 0 ||
+      !checkFilePath(opPath.value) ||
+      !validateRootChain(opPath, host)
+    ) {
+      return { ok: false, reason: "op-root-chain-invalid" };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, reason: "op-unreadable" };
+  }
 }
 
 export function readRootOwnedFile(input: {

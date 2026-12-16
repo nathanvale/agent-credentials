@@ -11,7 +11,6 @@ import {
   linuxBrokerFrameVersion,
   type LinuxBrokerHardeningResult,
 } from "agent-cli-kernel/linux-broker";
-import { buildSha256Verifier } from "../adapters/one-password-cli.ts";
 import { buildServiceAccountAdapter } from "../adapters/service-account-adapter.ts";
 import {
   type BrokerManifest,
@@ -24,7 +23,7 @@ import {
   type BrokerSocketSeam,
   startBrokerSocket,
 } from "../broker/broker-socket.ts";
-import { type CredentialsCli, credentialsCli } from "../commands.ts";
+import { brokerCredentialsCli, type CredentialsCli } from "../commands.ts";
 import {
   checkHostFolderPath,
   readRootOwnedFile,
@@ -33,7 +32,6 @@ import {
 import type {
   CredentialAdapter,
   CredentialAdapterName,
-  OpVerifier,
 } from "../shared/credential-adapter.ts";
 import { buildHostSeam, type HostSeam } from "../shared/host-seam.ts";
 import {
@@ -43,6 +41,7 @@ import {
 } from "../shared/secret-references.ts";
 import { checkFilePath } from "../shared/token-secret-file.ts";
 import { checkJsonOption, checkSshCommand } from "./launch-shim.ts";
+import { buildLinuxRootOpVerifier } from "./linux-service.ts";
 
 type CredentialBrokerSettings = {
   readonly manifestPath: AbsolutePath;
@@ -86,32 +85,6 @@ function brokerManifestPath(): AbsolutePath {
   );
 }
 
-function buildLinuxBrokerOpVerifier(
-  expectedSha256: string,
-  host: Pick<HostSeam, "ownerUidForPath" | "chainTop">,
-): OpVerifier {
-  const sha256Verifier = buildSha256Verifier(expectedSha256);
-  return async (opPath, programs) => {
-    try {
-      const stat = lstatSync(opPath.value);
-      if (!stat.isFile() || stat.isSymbolicLink()) {
-        return { ok: false, reason: "op-custody-invalid" };
-      }
-      if (
-        host.ownerUidForPath(opPath.value, stat.uid) !== 0 ||
-        (stat.mode & 0o6022) !== 0 ||
-        !checkFilePath(opPath.value) ||
-        !validateRootChain(opPath, host)
-      ) {
-        return { ok: false, reason: "op-root-chain-invalid" };
-      }
-    } catch {
-      return { ok: false, reason: "op-unreadable" };
-    }
-    return await sha256Verifier(opPath, programs);
-  };
-}
-
 function renderBrokerOutput(
   ran: Awaited<ReturnType<ReturnType<typeof runInProcess>>>,
   jsonMode: boolean,
@@ -153,7 +126,7 @@ function buildBrokerAdapters(
   manifest: BrokerManifest,
   host: HostSeam,
 ): ReadonlyMap<CredentialAdapterName, CredentialAdapter> {
-  const opVerifier = buildLinuxBrokerOpVerifier(manifest.opSha256.value, host);
+  const opVerifier = buildLinuxRootOpVerifier(manifest.opSha256.value, host);
   const serviceAccount = buildServiceAccountAdapter({
     opPath: manifest.opPath,
     opVerifier,
@@ -235,7 +208,7 @@ export async function startBrokerSeam(
   }
   const adapters = buildBrokerAdapters(manifest, host);
   const shutdownController = new AbortController();
-  const cli = credentialsCli({
+  const cli = brokerCredentialsCli({
     policyPath: manifest.policyPath,
     stateRoot: manifest.stateRoot,
     adapters,

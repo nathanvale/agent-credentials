@@ -1,18 +1,15 @@
-import { chmodSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import {
   cleanupPaths,
+  compileMacOsProvisioner,
+  compileNativeLauncher,
   formatBuildError,
   refuseUnusableOutput,
+  setExecutableModeMessage,
 } from "./build-release-output.ts";
 import {
-  keychainProvisionerSources,
-  nativeLauncherSources,
-  openSsfC17Flags,
-} from "./check-native.ts";
-import {
   releaseSigningIdentifier,
-  runToolSync,
   type SignedReleaseBinary,
   signAndVerifyReleaseBinary,
 } from "./release-signing.ts";
@@ -257,15 +254,8 @@ function resolveSigningIdentifier(
 }
 
 function setExecutableMode(filePath: string): BuildReleaseResult | undefined {
-  try {
-    chmodSync(filePath, 0o755);
-    return undefined;
-  } catch (error) {
-    return fail(
-      "build-failed",
-      `chmod failed for ${filePath}: ${formatBuildError(error)}. Repair: verify permissions on ${filePath} and rerun bun run build:release.`,
-    );
-  }
+  const message = setExecutableModeMessage(filePath);
+  return message === undefined ? undefined : fail("build-failed", message);
 }
 
 async function compileBunBinary(
@@ -300,62 +290,13 @@ async function compileBunBinary(
   return setExecutableMode(outfile);
 }
 
-function buildMacOsLauncher(
-  repoRoot: string,
-  options: BuildReleaseOptions,
-  launcherOutfile: string,
-  clangPath: string,
+function buildFailed(
+  message: string | undefined,
 ): BuildReleaseResult | undefined {
-  const compiled = runToolSync(
-    [
-      clangPath,
-      ...openSsfC17Flags,
-      "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
-      `-DCRED_TARGET_BIN="${options.credentialsBinPath}"`,
-      `-DCRED_EXPECT_UID=${String(options.expectUid)}U`,
-      ...nativeLauncherSources(repoRoot),
-      "-o",
-      launcherOutfile,
-    ],
-    repoRoot,
-  );
-  if (compiled.exitCode !== 0) {
-    return fail(
-      "build-failed",
-      `clang failed building native launcher: ${compiled.stderr.trim()}. Repair: fix the C build error and rerun bun run build:release.`,
-    );
-  }
-  return setExecutableMode(launcherOutfile);
+  return message === undefined ? undefined : fail("build-failed", message);
 }
 
-function buildMacOsProvisioner(
-  repoRoot: string,
-  options: BuildReleaseOptions,
-  provisionerOutfile: string,
-  clangPath: string,
-): BuildReleaseResult | undefined {
-  const compiled = runToolSync(
-    [
-      clangPath,
-      ...openSsfC17Flags,
-      "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
-      `-DCRED_EXPECT_UID=${String(options.expectUid)}U`,
-      ...keychainProvisionerSources(repoRoot),
-      "-o",
-      provisionerOutfile,
-    ],
-    repoRoot,
-  );
-  if (compiled.exitCode !== 0) {
-    return fail(
-      "build-failed",
-      `clang failed building keychain provisioner: ${compiled.stderr.trim()}. Repair: fix the C build error and rerun bun run build:release.`,
-    );
-  }
-  return setExecutableMode(provisionerOutfile);
-}
-
-type MacOsReleaseOutputs = {
+type ReleaseArtifactOutputs = {
   readonly compiledOutfile: string;
   readonly launcherOutfile: string;
   readonly provisionerOutfile: string;
@@ -369,7 +310,7 @@ type AttemptedBuildFailure = {
 function buildAndSignMacOsArtifacts(
   repoRoot: string,
   options: BuildReleaseOptions,
-  outputs: MacOsReleaseOutputs,
+  outputs: ReleaseArtifactOutputs,
 ): AttemptedBuildFailure | undefined {
   const clangPath = Bun.which("clang");
   const codesignPath = Bun.which("codesign");
@@ -382,21 +323,27 @@ function buildAndSignMacOsArtifacts(
       attempted: [],
     };
   }
-  const launcherFailure = buildMacOsLauncher(
-    repoRoot,
-    options,
-    outputs.launcherOutfile,
-    clangPath,
+  const launcherFailure = buildFailed(
+    compileNativeLauncher({
+      repoRoot,
+      credentialsBinPath: options.credentialsBinPath,
+      expectUid: options.expectUid,
+      launcherOutfile: outputs.launcherOutfile,
+      compilerPath: clangPath,
+      platform: "darwin",
+    }),
   );
   if (launcherFailure !== undefined) {
     return { failure: launcherFailure, attempted: [outputs.launcherOutfile] };
   }
   const nativeOutputs = [outputs.launcherOutfile, outputs.provisionerOutfile];
-  const provisionerFailure = buildMacOsProvisioner(
-    repoRoot,
-    options,
-    outputs.provisionerOutfile,
-    clangPath,
+  const provisionerFailure = buildFailed(
+    compileMacOsProvisioner({
+      repoRoot,
+      expectUid: options.expectUid,
+      provisionerOutfile: outputs.provisionerOutfile,
+      clangPath,
+    }),
   );
   if (provisionerFailure !== undefined) {
     return { failure: provisionerFailure, attempted: nativeOutputs };
@@ -422,6 +369,52 @@ function buildAndSignMacOsArtifacts(
       return { failure: signResult, attempted: nativeOutputs };
   }
   return undefined;
+}
+
+function resolveLinuxCompiler(
+  platform: NodeJS.Platform,
+  target: BuildReleaseTarget,
+): string | null {
+  if (platform !== "linux" || target !== "release") return null;
+  return Bun.which("clang") ?? Bun.which("cc") ?? Bun.which("gcc");
+}
+
+function finishPlatformArtifacts(input: {
+  readonly repoRoot: string;
+  readonly options: BuildReleaseOptions;
+  readonly platform: NodeJS.Platform;
+  readonly linuxCcPath: string | null;
+  readonly outputs: ReleaseArtifactOutputs;
+}): BuildReleaseResult | undefined {
+  if (input.linuxCcPath !== null) {
+    const linuxFailure = buildFailed(
+      compileNativeLauncher({
+        repoRoot: input.repoRoot,
+        credentialsBinPath: input.options.credentialsBinPath,
+        expectUid: input.options.expectUid,
+        launcherOutfile: input.outputs.launcherOutfile,
+        compilerPath: input.linuxCcPath,
+        platform: "linux",
+      }),
+    );
+    if (linuxFailure !== undefined) {
+      cleanupPaths([
+        input.outputs.compiledOutfile,
+        input.outputs.launcherOutfile,
+      ]);
+      return linuxFailure;
+    }
+    return undefined;
+  }
+  if (input.platform !== "darwin") return undefined;
+  const macOsFailure = buildAndSignMacOsArtifacts(
+    input.repoRoot,
+    input.options,
+    input.outputs,
+  );
+  if (macOsFailure === undefined) return undefined;
+  cleanupPaths([input.outputs.compiledOutfile, ...macOsFailure.attempted]);
+  return macOsFailure.failure;
 }
 
 export async function runBuildRelease(
@@ -452,7 +445,7 @@ export async function runBuildRelease(
     "builds",
     options.target === "broker" ? "broker.ts" : "release.ts",
   );
-  const outputs: MacOsReleaseOutputs = {
+  const outputs: ReleaseArtifactOutputs = {
     compiledOutfile: join(
       options.outDir,
       options.target === "broker" ? "credentials-broker" : "credentials-bin",
@@ -460,8 +453,13 @@ export async function runBuildRelease(
     launcherOutfile: join(options.outDir, "credentials"),
     provisionerOutfile: join(options.outDir, "credentials-provisioner"),
   };
+  const linuxCcPath = resolveLinuxCompiler(platform, options.target);
   const artifacts =
-    platform === "darwin" ? Object.values(outputs) : [outputs.compiledOutfile];
+    platform === "darwin"
+      ? Object.values(outputs)
+      : linuxCcPath !== null
+        ? [outputs.compiledOutfile, outputs.launcherOutfile]
+        : [outputs.compiledOutfile];
   for (const filePath of artifacts) {
     const outputRefusal = refuseUnusableOutput(filePath);
     if (outputRefusal !== undefined) return fail("build-failed", outputRefusal);
@@ -474,15 +472,14 @@ export async function runBuildRelease(
     cleanupPaths([outputs.compiledOutfile]);
     return compileFailure;
   }
-  const macOsFailure =
-    platform === "darwin"
-      ? buildAndSignMacOsArtifacts(repoRoot, options, outputs)
-      : undefined;
-  if (macOsFailure !== undefined) {
-    cleanupPaths([outputs.compiledOutfile, ...macOsFailure.attempted]);
-    return macOsFailure.failure;
-  }
-  return { ok: true, artifacts };
+  const platformFailure = finishPlatformArtifacts({
+    repoRoot,
+    options,
+    platform,
+    linuxCcPath,
+    outputs,
+  });
+  return platformFailure ?? { ok: true, artifacts };
 }
 
 if (import.meta.main) {

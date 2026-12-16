@@ -8,6 +8,7 @@ import {
   type SecretSink,
 } from "../support/secret-scan.ts";
 import {
+  findCCompiler,
   frontLabel,
   generateCanary,
   pausePointNames,
@@ -63,7 +64,11 @@ function holdProcess(
   };
 }
 
-describe.if(process.platform === "darwin")(
+const canRunNativeScan =
+  process.platform === "darwin" ||
+  (process.platform === "linux" && findCCompiler() !== null);
+
+describe.if(canRunNativeScan)(
   "secret scanner positive controls on processes shaped like the Service front",
   () => {
     let folder: string | undefined;
@@ -157,7 +162,7 @@ describe("secret scanner positive controls on files and output", () => {
   });
 });
 
-describe.if(process.platform === "darwin" && !runsAsRoot)(
+describe.if(canRunNativeScan && !runsAsRoot)(
   "secret scan of a real Service launch at compile-time pause points",
   () => {
     let workspace: ServiceFrontWorkspace | undefined;

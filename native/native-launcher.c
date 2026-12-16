@@ -1,19 +1,24 @@
+#ifdef __APPLE__
 #define _DARWIN_C_SOURCE
+#else
+#define _GNU_SOURCE
+#endif
 #define __STDC_WANT_LIB_EXT1__ 1
 
 #include "keychain-pipe-frame.h"
 #include "root-chain.h"
 #include "service-front.h"
 
+#ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
 #include <dlfcn.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
-#include <spawn.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -23,6 +28,20 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifndef __APPLE__
+/* Platform: glibc omits Annex K memset_s; explicit_bzero guarantees zeroization without dead-store elimination. */
+static int memset_s(void *dest, size_t destsz, int ch, size_t count) {
+  if (dest == NULL) return EINVAL;
+  size_t limit = count < destsz ? count : destsz;
+  if (ch == 0) {
+    explicit_bzero(dest, limit);
+  } else {
+    memset(dest, ch, limit);
+  }
+  return count > destsz ? EINVAL : 0;
+}
+#endif
 
 #ifndef CRED_TARGET_BIN
 #define CRED_TARGET_BIN "/usr/local/libexec/agent-credentials/credentials-bin"
@@ -66,6 +85,9 @@ static bool install_signal_forwarders(void) {
   sigemptyset(&sa.sa_mask);
   sa.sa_flags = SA_RESTART;
   return sigaction(SIGINT, &ig, NULL) == 0 && sigaction(SIGQUIT, &ig, NULL) == 0 &&
+#ifndef __APPLE__
+         sigaction(SIGPIPE, &ig, NULL) == 0 &&
+#endif
          sigaction(SIGTERM, &sa, NULL) == 0 && sigaction(SIGHUP, &sa, NULL) == 0;
 }
 
@@ -100,6 +122,7 @@ static bool read_exact_timeout(int fd, uint8_t *buffer, size_t length, int64_t d
   return true;
 }
 
+#ifdef __APPLE__
 typedef struct {
   CFStringRef (*str_create)(CFAllocatorRef, const UInt8 *, CFIndex, CFStringEncoding, Boolean);
   CFMutableDictionaryRef (*dict_create)(
@@ -266,6 +289,7 @@ static bool system_keychain_safe(void) {
   return geteuid() == (uid_t)0U;
 #endif
 }
+#endif
 
 static bool write_pipe_response(int fd, uint8_t tag, const uint8_t *payload, size_t len) {
   uint8_t header[5] = { tag, 0, 0, 0, 0 };
@@ -280,8 +304,10 @@ static void serve_keychain_pipe(int parent_fd, KeychainPipeLimits limits, Launch
 
   if (limits.command == KEYCHAIN_PIPE_COMMAND_NONE) return;
 
+#ifdef __APPLE__
   KeychainApi api;
   bool api_ready = load_keychain_api(&api);
+#endif
 
   KeychainPipeRecord record = keychain_pipe_record(limits);
   while (keychain_pipe_record_safe(&record, plan != NULL)) {
@@ -312,12 +338,17 @@ static void serve_keychain_pipe(int parent_fd, KeychainPipeLimits limits, Launch
     KeychainPipeReference reference;
     if (!keychain_pipe_read_reference(request_payload, payload_length, &reference)) break;
     size_t secret_length = 0U;
+#ifdef __APPLE__
     bool system_token = op == KEYCHAIN_PIPE_OP_SYSTEM_TOKEN;
     uint8_t tag = api_ready && (!system_token || system_keychain_safe())
         ? lookup_keychain_secret(
               &api, &reference, system_token ? SYSTEM_KEYCHAIN_PATH : LOGIN_KEYCHAIN_PATH,
               secret_buffer, sizeof(secret_buffer), &secret_length)
         : KEYCHAIN_PIPE_OUTPUT_ADAPTER;
+#else
+    (void)reference;
+    uint8_t tag = KEYCHAIN_PIPE_OUTPUT_ADAPTER;
+#endif
     bool wrote = false;
     if (op != KEYCHAIN_PIPE_OP_READINESS && tag == KEYCHAIN_PIPE_OUTPUT_READ) {
       wrote = write_pipe_response(parent_fd, tag, secret_buffer, secret_length);
@@ -328,40 +359,6 @@ static void serve_keychain_pipe(int parent_fd, KeychainPipeLimits limits, Launch
     }
     if (!wrote) break;
   }
-}
-
-static bool spawn_release_child(char **safe_argv, int child_pipe_fd, pid_t *child_pid_out) {
-  posix_spawn_file_actions_t actions;
-  if (posix_spawn_file_actions_init(&actions) != 0) return false;
-  posix_spawnattr_t attr;
-  if (posix_spawnattr_init(&attr) != 0) {
-    (void)posix_spawn_file_actions_destroy(&actions);
-    return false;
-  }
-
-  sigset_t empty_mask;
-  sigemptyset(&empty_mask);
-  sigset_t all_signals;
-  sigfillset(&all_signals);
-  short flags = (short)(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
-
-  bool configured =
-      posix_spawn_file_actions_addinherit_np(&actions, STDIN_FILENO) == 0 &&
-      posix_spawn_file_actions_addinherit_np(&actions, STDOUT_FILENO) == 0 &&
-      posix_spawn_file_actions_addinherit_np(&actions, STDERR_FILENO) == 0 &&
-      posix_spawn_file_actions_adddup2(&actions, child_pipe_fd, 3) == 0 &&
-      posix_spawnattr_setsigmask(&attr, &empty_mask) == 0 &&
-      posix_spawnattr_setsigdefault(&attr, &all_signals) == 0 &&
-      posix_spawnattr_setflags(&attr, flags) == 0;
-
-  int spawn_rc = -1;
-  if (configured) {
-    char *empty_env[1] = { NULL };
-    spawn_rc = posix_spawn(child_pid_out, CRED_TARGET_BIN, &actions, &attr, safe_argv, empty_env);
-  }
-  (void)posix_spawnattr_destroy(&attr);
-  (void)posix_spawn_file_actions_destroy(&actions);
-  return configured && spawn_rc == 0;
 }
 
 static int fail_launch(const sigset_t *mask, const int *fds, const char *msg) {
@@ -392,9 +389,13 @@ int main(int argc, char **argv) {
   int fds[2] = { -1, -1 };
   if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
     return fail_launch(&mask, NULL, "credentials: failed to open keychain pipe.\n");
+#ifdef __APPLE__
   int one = 1;
+#endif
   if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 ||
+#ifdef __APPLE__
       setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) != 0 ||
+#endif
       !root_chain_record_output(fds[0], (const uint8_t *)KEYCHAIN_PIPE_CONTRACT, KEYCHAIN_PIPE_CONTRACT_LIMIT))
     return fail_launch(&mask, fds, "credentials: failed to configure keychain pipe.\n");
   KeychainPipeLimits limits = keychain_pipe_command_limits(safe_argc, (const char *const *)safe_argv);
@@ -405,7 +406,7 @@ int main(int argc, char **argv) {
     return front_exit;
   }
   pid_t child_pid = -1;
-  if (!spawn_release_child(safe_argv, fds[1], &child_pid))
+  if (!root_chain_launch_child(CRED_TARGET_BIN, safe_argv, fds[1], &child_pid))
     return fail_launch(&mask, fds, "credentials: failed to start release binary.\n");
   (void)close(fds[1]);
   g_child_pid = (sig_atomic_t)child_pid;

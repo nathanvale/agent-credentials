@@ -64,19 +64,29 @@ export function compileSecretHolder(folder: string): string {
     source,
     "#include <unistd.h>\nint main(void) { for (;;) pause(); }\n",
   );
-  mustRun(
-    [
-      "clang",
-      "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
-      source,
-      "-o",
-      holder,
-    ],
-    folder,
-  );
-  mustRun(
-    ["codesign", "--force", "--options", "runtime", "--sign", "-", holder],
-    folder,
-  );
+  if (process.platform === "darwin") {
+    mustRun(
+      [
+        "clang",
+        "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
+        source,
+        "-o",
+        holder,
+      ],
+      folder,
+    );
+    mustRun(
+      ["codesign", "--force", "--options", "runtime", "--sign", "-", holder],
+      folder,
+    );
+    return holder;
+  }
+  const compiler = Bun.which("clang") ?? Bun.which("cc") ?? Bun.which("gcc");
+  if (compiler === null) {
+    throw new Error(
+      "A C compiler (clang, cc, or gcc) is required to compile the secret holder on Linux.",
+    );
+  }
+  mustRun([compiler, source, "-o", holder], folder);
   return holder;
 }

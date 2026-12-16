@@ -36,7 +36,18 @@ type BrokerClientTrustAnchor = {
   readonly brokerUid?: BrokerUid;
 };
 
-export type TrustAnchor = LocalMacosTrustAnchor | BrokerClientTrustAnchor;
+type LocalLinuxServiceTrustAnchor = {
+  readonly kind: "local-linux-service";
+  readonly policyPath: AbsolutePath;
+  readonly opPath: AbsolutePath;
+  readonly opSha256: PolicyDigest;
+  readonly policySha256?: PolicyDigest;
+};
+
+export type TrustAnchor =
+  | LocalMacosTrustAnchor
+  | BrokerClientTrustAnchor
+  | LocalLinuxServiceTrustAnchor;
 
 export type TrustAnchorRefusalReason =
   | "unsupported-platform"
@@ -70,6 +81,14 @@ const brokerClientTrustAnchorKeys = new Set([
   "brokerUid",
 ]);
 
+const localLinuxServiceTrustAnchorKeys = new Set([
+  "kind",
+  "policyPath",
+  "opPath",
+  "opSha256",
+  "policySha256",
+]);
+
 export function releaseTrustAnchorPath(): AbsolutePath {
   return requireAbsolutePath(
     join("/", "private", "etc", "agent-credentials", "trust-anchor.json"),
@@ -81,6 +100,13 @@ export function brokerTrustAnchorPath(): AbsolutePath {
   return requireAbsolutePath(
     join("/", "etc", "agent-credentials", "trust-anchor.json"),
     "trustAnchorPath",
+  );
+}
+
+export function serviceTrustAnchorPath(): AbsolutePath {
+  return requireAbsolutePath(
+    join("/", "etc", "agent-credentials", "service-anchor.json"),
+    "serviceTrustAnchorPath",
   );
 }
 
@@ -99,6 +125,10 @@ function defaultMacosOpPath(): AbsolutePath {
   );
 }
 
+function defaultLinuxOpPath(): AbsolutePath {
+  return requireAbsolutePath(join("/", "usr", "bin", "op"), "opPath");
+}
+
 function readBrokerClientTimeout(raw: unknown): Milliseconds | undefined {
   const value = raw === undefined ? brokerDefaultTimeoutMilliseconds : raw;
   const parsed = readMilliseconds(value);
@@ -109,6 +139,17 @@ function readBrokerClientTimeout(raw: unknown): Milliseconds | undefined {
   )
     return undefined;
   return parsed;
+}
+
+function readOptionalPolicySha256(
+  fields: ReadonlyMap<string, unknown>,
+):
+  | { readonly ok: true; readonly digest?: PolicyDigest }
+  | { readonly ok: false } {
+  const raw = fields.get("policySha256");
+  if (raw === undefined) return { ok: true };
+  const parsed = readPolicyDigest(raw);
+  return parsed === undefined ? { ok: false } : { ok: true, digest: parsed };
 }
 
 function parseLocalMacosTrustAnchor(
@@ -126,22 +167,17 @@ function parseLocalMacosTrustAnchor(
     rawOpPath === undefined
       ? defaultMacosOpPath()
       : readAbsolutePath(rawOpPath);
-  if (opPath === undefined) return undefined;
-
-  const rawPolicySha256 = fields.get("policySha256");
-  const policySha256 =
-    rawPolicySha256 === undefined
-      ? undefined
-      : readPolicyDigest(rawPolicySha256);
-  if (rawPolicySha256 !== undefined && policySha256 === undefined)
-    return undefined;
+  const policyDigest = readOptionalPolicySha256(fields);
+  if (opPath === undefined || !policyDigest.ok) return undefined;
 
   return Object.freeze({
     kind: "local-macos" as const,
     policyPath,
     stateRoot,
     opPath,
-    ...(policySha256 === undefined ? {} : { policySha256 }),
+    ...(policyDigest.digest === undefined
+      ? {}
+      : { policySha256: policyDigest.digest }),
   });
 }
 
@@ -193,6 +229,63 @@ function parseBrokerClientTrustAnchor(
   });
 }
 
+function parseLocalLinuxServiceTrustAnchor(
+  fields: ReadonlyMap<string, unknown>,
+): LocalLinuxServiceTrustAnchor | undefined {
+  if (!checkRecordKeys(fields, localLinuxServiceTrustAnchorKeys)) {
+    return undefined;
+  }
+  if (fields.get("kind") !== "local-linux-service") return undefined;
+
+  const policyPath = readAbsolutePath(fields.get("policyPath"));
+  const opSha256 = readPolicyDigest(fields.get("opSha256"));
+  if (policyPath === undefined || opSha256 === undefined) return undefined;
+
+  const rawOpPath = fields.get("opPath");
+  const opPath =
+    rawOpPath === undefined
+      ? defaultLinuxOpPath()
+      : readAbsolutePath(rawOpPath);
+  const policyDigest = readOptionalPolicySha256(fields);
+  if (opPath === undefined || !policyDigest.ok) return undefined;
+
+  return Object.freeze({
+    kind: "local-linux-service" as const,
+    policyPath,
+    opPath,
+    opSha256,
+    ...(policyDigest.digest === undefined
+      ? {}
+      : { policySha256: policyDigest.digest }),
+  });
+}
+
+function parseAnchorForPlatform(
+  fields: ReadonlyMap<string, unknown>,
+  host: Pick<HostSeam, "ownerUidForPath" | "chainTop" | "platform">,
+): TrustAnchorRead {
+  const rawKind = fields.get("kind");
+  if (host.platform === "darwin") {
+    if (rawKind === "broker-client" || rawKind === "local-linux-service") {
+      return { ok: false, reason: "unsupported-platform" };
+    }
+    const anchor = parseLocalMacosTrustAnchor(fields);
+    return anchor === undefined
+      ? { ok: false, reason: "anchor-invalid" }
+      : { ok: true, anchor };
+  }
+  if (rawKind === "local-macos") {
+    return { ok: false, reason: "unsupported-platform" };
+  }
+  const anchor =
+    rawKind === "local-linux-service"
+      ? parseLocalLinuxServiceTrustAnchor(fields)
+      : parseBrokerClientTrustAnchor(fields, host);
+  return anchor === undefined
+    ? { ok: false, reason: "anchor-invalid" }
+    : { ok: true, anchor };
+}
+
 export function readTrustAnchor(
   trustAnchorPath: AbsolutePath,
   host: Pick<HostSeam, "ownerUidForPath" | "chainTop" | "platform">,
@@ -222,25 +315,5 @@ export function readTrustAnchor(
   if (fields === undefined) {
     return { ok: false, reason: "anchor-invalid" };
   }
-
-  const rawKind = fields.get("kind");
-  if (host.platform === "darwin") {
-    if (rawKind === "broker-client") {
-      return { ok: false, reason: "unsupported-platform" };
-    }
-    const anchor = parseLocalMacosTrustAnchor(fields);
-    if (anchor === undefined) {
-      return { ok: false, reason: "anchor-invalid" };
-    }
-    return { ok: true, anchor };
-  }
-
-  if (rawKind === "local-macos") {
-    return { ok: false, reason: "unsupported-platform" };
-  }
-  const anchor = parseBrokerClientTrustAnchor(fields, host);
-  if (anchor === undefined) {
-    return { ok: false, reason: "anchor-invalid" };
-  }
-  return { ok: true, anchor };
+  return parseAnchorForPlatform(fields, host);
 }

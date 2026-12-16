@@ -278,7 +278,7 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
     if (state === "rejected") {
       return { ok: false, reason: "keychain-pipe-unavailable" };
     }
-    if (platform !== "darwin" || !isSocketFd(fd)) {
+    if ((platform !== "darwin" && platform !== "linux") || !isSocketFd(fd)) {
       state = "rejected";
       return { ok: false, reason: "keychain-pipe-unavailable" };
     }
@@ -338,6 +338,9 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
     input: KeychainPipeReadRequest,
   ): Promise<KeychainPipeSecretRead> =>
     serialize(async (): Promise<KeychainPipeSecretRead> => {
+      if (platform !== "darwin") {
+        return { kind: "unavailable", reason: "keychain-pipe-unavailable" };
+      }
       const allowed =
         opKind === "read" ? limits.consumeRead() : limits.consumeToken();
       if (!allowed) return limitExceeded;
@@ -370,6 +373,9 @@ export function buildKeychainPipe(seam: KeychainPipeSeam = {}): KeychainPipe {
 
     probeSecret: (input: KeychainPipeRequest): Promise<KeychainPipeReadiness> =>
       serialize(async (): Promise<KeychainPipeReadiness> => {
+        if (platform !== "darwin") {
+          return { kind: "unavailable", reason: "keychain-pipe-unavailable" };
+        }
         if (!limits.consumeReadiness()) return limitExceeded;
         const request = buildKeychainPipeRequest("readiness", input);
         if (request === undefined) return invalidRequest;

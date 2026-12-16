@@ -67,3 +67,7 @@ _Avoid_: restart limit, rate limit (for the crash-loop bound), backoff
 **Restart policy**:
 How a supervisor restarts a **Service rule**'s program: always (launchd `KeepAlive` true with `ThrottleInterval` 10, systemd `Restart=always`), because a refusal is state held in the **Refused marker**, not an exit code; the **Crash-loop bound** is what stops a failing server.
 _Avoid_: retry policy, backoff policy
+
+**Systemd unit**:
+The Linux systemd service file (`agent-credentials-<label>.service` under `/etc/systemd/system/`) that starts a **Service rule**'s **Service front** with the **Restart policy** (`Restart=always`, `RestartSec=10`, `StartLimitIntervalSec=0`) and `LimitCORE=0`, and never names a `User` or `Group`.
+_Avoid_: daemon unit, service config

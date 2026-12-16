@@ -1,4 +1,4 @@
-import { writeSync } from "node:fs";
+import { existsSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { runInProcess, runProcess } from "agent-cli-kernel";
 import type { LinuxBrokerAllowedUids } from "agent-cli-kernel/linux-broker";
@@ -21,18 +21,19 @@ import {
   brokerTrustAnchorPath,
   readTrustAnchor,
   releaseTrustAnchorPath,
+  serviceTrustAnchorPath,
   type TrustAnchor,
 } from "../policy/trust-anchor.ts";
+import {
+  readServiceFolders,
+  serviceLaunchStateRoot,
+} from "../service/service-state.ts";
 import type {
   AdapterRegistry,
   CredentialAdapter,
   CredentialAdapterName,
   ReadKeychainSecret,
 } from "../shared/credential-adapter.ts";
-import {
-  readServiceFolders,
-  serviceLaunchStateRoot,
-} from "../service/service-state.ts";
 import {
   buildHostSeam,
   type HostSeam,
@@ -48,12 +49,17 @@ import {
   buildTrustAnchorRefusalContract,
   checkCliCommand,
   checkJsonOption,
+  checkServiceCommand,
   checkSshCommand,
   formatInProcessOutput,
   runBuildProcess,
   runSshCommandRefusal,
   type TrustAnchorBuildResult,
 } from "./launch-shim.ts";
+import {
+  buildBrokerServiceRefusalContract,
+  buildLinuxServiceCli,
+} from "./linux-service.ts";
 
 type ReleaseAdapterSettings = {
   readonly keychainPipe?: KeychainPipe;
@@ -261,11 +267,42 @@ async function runRefusalContract(
   return exitCode;
 }
 
+function writeBrokerReply(
+  result: {
+    readonly stdout: string;
+    readonly stderr: string;
+    readonly exitCode: number;
+  },
+  options?: ReleaseBuildSettings,
+): number {
+  const writeStdout =
+    options?.writeStdout ??
+    ((text: string) => {
+      writeSync(1, text);
+    });
+  const writeStderr = options?.writeStderr ?? writeStandardError;
+  if (result.stdout.length > 0) writeStdout(result.stdout);
+  if (result.stderr.length > 0) writeStderr(result.stderr);
+  if (options?.writeStdout === undefined) process.exitCode = result.exitCode;
+  return result.exitCode;
+}
+
 async function runBrokerClientAnchor(
   anchor: Extract<TrustAnchor, { readonly kind: "broker-client" }>,
   argv: readonly string[],
   options?: ReleaseBuildSettings,
 ): Promise<number> {
+  if (checkServiceCommand(argv)) {
+    const refusalArgv = checkJsonOption(argv)
+      ? ["service-refused", "--json"]
+      : ["service-refused"];
+    return await runRefusalContract(
+      buildBrokerServiceRefusalContract(),
+      refusalArgv,
+      argv,
+      options,
+    );
+  }
   const allowedServerUids =
     options?.allowedServerUids ??
     (anchor.brokerUid === undefined
@@ -292,18 +329,60 @@ async function runBrokerClientAnchor(
       options,
     );
   }
-  const writeStdout =
-    options?.writeStdout ??
-    ((text: string) => {
-      writeSync(1, text);
-    });
-  const writeStderr = options?.writeStderr ?? writeStandardError;
-  if (called.result.stdout.length > 0) writeStdout(called.result.stdout);
-  if (called.result.stderr.length > 0) writeStderr(called.result.stderr);
-  if (options?.writeStdout === undefined) {
-    process.exitCode = called.result.exitCode;
+  return writeBrokerReply(called.result, options);
+}
+
+function resolveReleaseAnchorPath(
+  argv: readonly string[],
+  platform: NodeJS.Platform,
+  override?: AbsolutePath,
+): AbsolutePath {
+  if (override !== undefined) return override;
+  if (platform !== "linux") return releaseTrustAnchorPath();
+  return checkServiceCommand(argv) && existsSync(serviceTrustAnchorPath().value)
+    ? serviceTrustAnchorPath()
+    : brokerTrustAnchorPath();
+}
+
+function runResolvedAnchor(
+  anchor: TrustAnchor,
+  argv: readonly string[],
+  host: HostSeam,
+  options?: ReleaseBuildSettings,
+): Promise<number> {
+  if (anchor.kind === "broker-client") {
+    return runBrokerClientAnchor(anchor, argv, options);
   }
-  return called.result.exitCode;
+  const cli =
+    anchor.kind === "local-macos"
+      ? buildLocalMacosCli(
+          anchor,
+          host,
+          options?.adapters,
+          options?.keychainPipe === undefined
+            ? undefined
+            : { keychainPipe: options.keychainPipe },
+          {
+            argv,
+            ...(options?.serviceFolders === undefined
+              ? {}
+              : { serviceFolders: options.serviceFolders }),
+          },
+        )
+      : buildLinuxServiceCli({
+          anchor,
+          host,
+          ...(options?.adapters === undefined
+            ? {}
+            : { adapters: options.adapters }),
+          ...(options?.keychainPipe === undefined
+            ? {}
+            : { keychainPipe: options.keychainPipe }),
+          ...(options?.serviceFolders === undefined
+            ? {}
+            : { serviceFolders: options.serviceFolders }),
+        });
+  return runContractWithCapture(cli.contract, cli.setup, argv, options);
 }
 
 export async function runReleaseCli(
@@ -321,11 +400,11 @@ export async function runReleaseCli(
     );
   }
 
-  const anchorPath =
-    options?.trustAnchorPath ??
-    (host.platform === "linux"
-      ? brokerTrustAnchorPath()
-      : releaseTrustAnchorPath());
+  const anchorPath = resolveReleaseAnchorPath(
+    argv,
+    host.platform,
+    options?.trustAnchorPath,
+  );
   const anchorRead = readTrustAnchor(anchorPath, host);
   if (!anchorRead.ok) {
     const refusalArgv = checkJsonOption(argv)
@@ -342,38 +421,7 @@ export async function runReleaseCli(
       options,
     );
   }
-
-  const { anchor } = anchorRead;
-  switch (anchor.kind) {
-    case "local-macos": {
-      const cli = buildLocalMacosCli(
-        anchor,
-        host,
-        options?.adapters,
-        options?.keychainPipe === undefined
-          ? undefined
-          : { keychainPipe: options.keychainPipe },
-        {
-          argv,
-          ...(options?.serviceFolders === undefined
-            ? {}
-            : { serviceFolders: options.serviceFolders }),
-        },
-      );
-      return await runContractWithCapture(
-        cli.contract,
-        cli.setup,
-        argv,
-        options,
-      );
-    }
-    case "broker-client":
-      return await runBrokerClientAnchor(anchor, argv, options);
-    default: {
-      const unhandled: never = anchor;
-      throw new Error(`Unhandled trust anchor kind: ${String(unhandled)}`);
-    }
-  }
+  return await runResolvedAnchor(anchorRead.anchor, argv, host, options);
 }
 
 if (import.meta.main) {
