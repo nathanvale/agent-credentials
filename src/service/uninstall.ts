@@ -20,7 +20,7 @@ import type { SecretLabel } from "../shared/secret-references.ts";
 import { checkMarkedFile } from "./service-marker.ts";
 import type { ServiceTargetPlan } from "./service-plan.ts";
 import {
-  clearManagedServiceFiles,
+  clearMarkedServiceFiles,
   readRootServiceTarget,
   readStateRefusalCause,
 } from "./service-shared.ts";
@@ -388,7 +388,7 @@ export function buildServiceUninstallCommand(
           await transaction.record(
             "service.remove-files",
             () => {
-              removedData = clearManagedServiceFiles(
+              removedData = clearMarkedServiceFiles(
                 target,
                 label,
                 removeData,

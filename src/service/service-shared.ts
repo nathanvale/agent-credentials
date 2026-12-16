@@ -297,7 +297,7 @@ export function writeMarkedFile(input: {
   }
 }
 
-export function clearManagedServiceFiles(
+export function clearMarkedServiceFiles(
   target: ServiceTargetPlan,
   label: SecretLabel,
   removeData: boolean,
