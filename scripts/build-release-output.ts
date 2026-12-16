@@ -101,3 +101,22 @@ export function compileMacOsProvisioner(input: {
   }
   return setExecutableModeMessage(input.provisionerOutfile);
 }
+
+export function findLinuxCompiler(): string | null {
+  return Bun.which("clang") ?? Bun.which("cc") ?? Bun.which("gcc");
+}
+
+export function resolveReleaseArtifacts(
+  platform: NodeJS.Platform,
+  linuxCcPath: string | null,
+  outputs: {
+    readonly compiledOutfile: string;
+    readonly launcherOutfile: string;
+    readonly provisionerOutfile: string;
+  },
+): string[] {
+  if (platform === "darwin") return Object.values(outputs);
+  return linuxCcPath !== null
+    ? [outputs.compiledOutfile, outputs.launcherOutfile]
+    : [outputs.compiledOutfile];
+}

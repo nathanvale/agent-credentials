@@ -133,15 +133,15 @@ function readNumericId(command: readonly string[]): number {
     stderr: "pipe",
     timeout: 15_000,
   });
-  if (ran.exitCode !== 0) {
+  if (ran.exitCode !== 0)
     throw new Error(
-      `${command.join(" ")} failed (exit ${String(ran.exitCode)}): ${ran.stderr.toString()}`,
+      `${command.join(" ")} failed (exit ${String(ran.exitCode)}): ${ran.stderr.toString()}. Repair: verify the test service account exists and rerun.`,
     );
-  }
   const value = Number(ran.stdout.toString().trim());
-  if (!Number.isSafeInteger(value)) {
-    throw new Error(`Invalid numeric id from ${command.join(" ")}`);
-  }
+  if (!Number.isSafeInteger(value))
+    throw new Error(
+      `Invalid numeric id from ${command.join(" ")}. Repair: inspect /etc/passwd and /etc/group for the test account, then rerun.`,
+    );
   return value;
 }
 
@@ -224,15 +224,14 @@ async function buildLinuxReleasePair(
     ],
     repoRoot,
   );
-  if (!built.ok) {
+  if (!built.ok)
     throw new Error(
       `Linux build:release failed [${built.code}]: ${built.message}`,
     );
+  for (const bin of [releaseBin, frontBin]) {
+    chownSync(bin, 0, 0);
+    chmodSync(bin, 0o755);
   }
-  chownSync(releaseBin, 0, 0);
-  chmodSync(releaseBin, 0o755);
-  chownSync(frontBin, 0, 0);
-  chmodSync(frontBin, 0o755);
   return { releaseBin, frontBin };
 }
 
@@ -240,6 +239,17 @@ export async function setupLinuxRootWorkspace(
   repoRoot: string,
 ): Promise<LinuxRootWorkspace> {
   sweepLinuxRootWorkspace();
+  try {
+    return await buildLinuxRootWorkspace(repoRoot);
+  } catch (error) {
+    sweepLinuxRootWorkspace();
+    throw error;
+  }
+}
+
+async function buildLinuxRootWorkspace(
+  repoRoot: string,
+): Promise<LinuxRootWorkspace> {
   makeFolder(base, 0o755);
 
   mustRun(
@@ -290,9 +300,10 @@ export async function setupLinuxRootWorkspace(
   makeFolder(join(serviceFolders.state.value, "refused"), 0o700);
 
   const compiler = findCCompiler();
-  if (compiler === null) {
-    throw new Error("Linux root test requires a C compiler (gcc/cc/clang).");
-  }
+  if (compiler === null)
+    throw new Error(
+      "Linux root test requires a C compiler (gcc/cc/clang). Repair: install clang or gcc, then rerun.",
+    );
   const serverSource = join(base, "server-probe.c");
   const serverBin = join(base, "server", "server");
   writeFileSync(serverSource, serverProbeSource);
@@ -323,6 +334,11 @@ export async function setupLinuxRootWorkspace(
   const reportPath = (label: string): string =>
     join(base, "reports", `${label}.json`);
   const policyFolder = join(base, "policy");
+  const secretEntry = (itemChar: string, field: string, variable: string) => ({
+    scope: "linux-svc-scope",
+    reference: makeFixtureOpReference("a", itemChar, field),
+    delivery: { kind: "env", variable },
+  });
   const policyPath = writePolicyFile(
     policyFolder,
     "policy.json",
@@ -347,21 +363,9 @@ export async function setupLinuxRootWorkspace(
           ],
           cwd: workingFolder,
           secrets: [
-            {
-              scope: "linux-svc-scope",
-              reference: makeFixtureOpReference("a", "b", "primary"),
-              delivery: { kind: "env", variable: frontDeliveryVariable },
-            },
-            {
-              scope: "linux-svc-scope",
-              reference: makeFixtureOpReference("a", "c", "secondary"),
-              delivery: { kind: "env", variable: "ACTEST_SECOND_KEY" },
-            },
-            {
-              scope: "linux-svc-scope",
-              reference: makeFixtureOpReference("a", "d", "tertiary"),
-              delivery: { kind: "env", variable: "ACTEST_THIRD_KEY" },
-            },
+            secretEntry("b", "primary", frontDeliveryVariable),
+            secretEntry("c", "secondary", "ACTEST_SECOND_KEY"),
+            secretEntry("d", "tertiary", "ACTEST_THIRD_KEY"),
           ],
         },
         {
@@ -370,13 +374,7 @@ export async function setupLinuxRootWorkspace(
           executable: serverBin,
           args: [reportPath(linuxRootLabel.noUser), frontDeliveryVariable],
           cwd: workingFolder,
-          secrets: [
-            {
-              scope: "linux-svc-scope",
-              reference: makeFixtureOpReference("a", "b", "primary"),
-              delivery: { kind: "env", variable: frontDeliveryVariable },
-            },
-          ],
+          secrets: [secretEntry("b", "primary", frontDeliveryVariable)],
         },
         {
           label: linuxRootLabel.crashLoop,
@@ -392,14 +390,11 @@ export async function setupLinuxRootWorkspace(
                 ["d", "tertiary"],
               ] as const
             )[index % 3] ?? ["b", "primary"];
-            return {
-              scope: "linux-svc-scope",
-              reference: makeFixtureOpReference("a", itemChar, field),
-              delivery: {
-                kind: "env",
-                variable: `ACTEST_CRASH_${String(index + 1)}`,
-              },
-            };
+            return secretEntry(
+              itemChar,
+              field,
+              `ACTEST_CRASH_${String(index + 1)}`,
+            );
           }),
         },
         {
@@ -408,13 +403,7 @@ export async function setupLinuxRootWorkspace(
           executable: serverBin,
           args: [reportPath(linuxRootLabel.missingKey), frontDeliveryVariable],
           cwd: missingWorkingFolder,
-          secrets: [
-            {
-              scope: "linux-svc-scope",
-              reference: makeFixtureOpReference("a", "z", "absent"),
-              delivery: { kind: "env", variable: frontDeliveryVariable },
-            },
-          ],
+          secrets: [secretEntry("z", "absent", frontDeliveryVariable)],
         },
       ],
     },
@@ -423,11 +412,10 @@ export async function setupLinuxRootWorkspace(
   chownSync(policyFolder, 0, 0);
   chownSync(policyPath, 0, 0);
   const anchorPath = serviceTrustAnchorPath().value;
-  if (existsSync(anchorPath)) {
+  if (existsSync(anchorPath))
     throw new Error(
-      `Refusing to overwrite existing Linux service trust anchor at ${anchorPath}.`,
+      `Refusing to overwrite existing Linux service trust anchor at ${anchorPath}. Repair: run this root test on an isolated test host without a live service anchor.`,
     );
-  }
   makeFolder(dirname(anchorPath), 0o755, 0);
   writeFileSync(
     anchorPath,
@@ -471,6 +459,14 @@ export function startLinuxServiceFront(
   label: string,
   options?: { readonly asUid?: number; readonly asGid?: number },
 ): FrontRun {
+  const launch = [
+    workspace.frontBin,
+    "service",
+    "launch",
+    "--label",
+    label,
+    "--json",
+  ];
   const command =
     options?.asUid !== undefined && options.asGid !== undefined
       ? [
@@ -478,22 +474,18 @@ export function startLinuxServiceFront(
           `--reuid=${String(options.asUid)}`,
           `--regid=${String(options.asGid)}`,
           "--clear-groups",
-          workspace.frontBin,
-          "service",
-          "launch",
-          "--label",
-          label,
-          "--json",
+          ...launch,
         ]
-      : [workspace.frontBin, "service", "launch", "--label", label, "--json"];
-  const child = Bun.spawn(command, {
-    cwd: base,
-    env: {},
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  return wrapFrontChild(child);
+      : launch;
+  return wrapFrontChild(
+    Bun.spawn(command, {
+      cwd: base,
+      env: {},
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    }),
+  );
 }
 
 export { stopServiceFront, waitForPath };

@@ -58,7 +58,7 @@ void root_chain_launch_safe_env(char **safe_argv, const char *prefix) {
   }
 #else
   ssize_t link_len = readlink("/proc/self/exe", raw_path, sizeof(raw_path) - 1U);
-  if (link_len <= 0 || (size_t)link_len >= sizeof(raw_path)) {
+  if (link_len <= 0 || (size_t)link_len >= sizeof(raw_path) - 1U) {
     record_launch_failure(prefix, ": failed to resolve executable path.");
     _exit(3);
   }
@@ -177,23 +177,34 @@ bool root_chain_launch_child(
   if (pid < 0) return false;
   if (pid == 0) {
     if (child_pipe_fd != 3) {
-      if (dup2(child_pipe_fd, 3) != 3) _exit(127);
+      if (dup2(child_pipe_fd, 3) != 3) {
+        root_chain_record_cause("credentials: failed to bind Keychain pipe on FD 3. Repair: verify process file descriptor limits and rerun.\n");
+        _exit(127);
+      }
     } else if (fcntl(3, F_SETFD, 0) != 0) {
+      root_chain_record_cause("credentials: failed to clear close-on-exec on FD 3. Repair: verify process file descriptor limits and rerun.\n");
       _exit(127);
     }
-    if (close_range(4U, ~0U, 0U) != 0) _exit(127);
+    if (close_range(4U, ~0U, 0U) != 0) {
+      root_chain_record_cause("credentials: close_range failed before child exec. Repair: run on Linux 5.9 or newer and rerun.\n");
+      _exit(127);
+    }
     struct sigaction default_action = { 0 };
     default_action.sa_handler = SIG_DFL;
     sigemptyset(&default_action.sa_mask);
-    for (int sig = 1; sig < 32; sig += 1) {
+    for (int sig = 1; sig < NSIG; sig += 1) {
       if (sig == SIGKILL || sig == SIGSTOP) continue;
       (void)sigaction(sig, &default_action, NULL);
     }
     sigset_t empty_mask;
     sigemptyset(&empty_mask);
-    if (sigprocmask(SIG_SETMASK, &empty_mask, NULL) != 0) _exit(127);
+    if (sigprocmask(SIG_SETMASK, &empty_mask, NULL) != 0) {
+      root_chain_record_cause("credentials: failed to reset child signal mask. Repair: rerun under a standard signal environment.\n");
+      _exit(127);
+    }
     char *empty_env[1] = { NULL };
     (void)execve(target_path, safe_argv, empty_env);
+    root_chain_record_cause("credentials: failed to exec credentials-bin. Repair: reinstall credentials-bin at its supported root-owned path and rerun.\n");
     _exit(127);
   }
   *child_pid_out = pid;

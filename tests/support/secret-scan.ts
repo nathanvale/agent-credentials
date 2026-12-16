@@ -80,9 +80,11 @@ function scanEnvironment(
       let bytes: Buffer;
       try {
         bytes = readFileSync(join("/", "proc", String(pid), "environ"));
-      } catch {
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
         throw new Error(
-          `Process ${String(pid)} was gone before its environment could be scanned.`,
+          `Could not read /proc/${String(pid)}/environ (${detail}). Repair: ensure the target process is still alive and readable by this user, then rerun the scan.`,
+          { cause: error },
         );
       }
       return holdsSecret(bytes, needles)

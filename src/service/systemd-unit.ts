@@ -58,10 +58,19 @@ function sanitizeUnitValue(value: string): string {
   return value.replaceAll(/[\r\n]/gu, " ").trim();
 }
 
+function formatSystemdExecToken(path: string): string {
+  const escaped = path
+    .replaceAll("\\", "\\\\")
+    .replaceAll('"', '\\"')
+    .replaceAll("%", "%%");
+  return /[\s"'\\;]/u.test(path) ? `"${escaped}"` : escaped;
+}
+
 export function formatSystemdServiceUnit(
   input: SystemdServiceUnitInput,
 ): string {
   const description = sanitizeUnitValue(input.description);
+  const frontToken = formatSystemdExecToken(input.frontPath.value);
   return [
     "[Unit]",
     `Description=${description}`,
@@ -71,7 +80,7 @@ export function formatSystemdServiceUnit(
     "",
     "[Service]",
     "Type=simple",
-    `ExecStart=${input.frontPath.value} service launch --label ${input.label.value}`,
+    `ExecStart=${frontToken} service launch --label ${input.label.value}`,
     `Restart=${systemdRestartPolicy.restart}`,
     `RestartSec=${String(systemdRestartPolicy.restartSeconds)}`,
     `LimitCORE=${String(systemdRestartPolicy.limitCore)}`,
@@ -82,6 +91,12 @@ export function formatSystemdServiceUnit(
   ].join("\n");
 }
 
+function isIgnoredUnitLine(trimmed: string): boolean {
+  return (
+    trimmed.length === 0 || trimmed.startsWith("#") || trimmed.startsWith(";")
+  );
+}
+
 function parseSystemdSections(
   content: string,
 ): ReadonlyMap<string, ReadonlyMap<string, string>> {
@@ -89,33 +104,37 @@ function parseSystemdSections(
   let current: string | undefined;
   for (const rawLine of content.split(/\r?\n/u)) {
     const trimmed = rawLine.trim();
-    if (
-      trimmed.length === 0 ||
-      trimmed.startsWith("#") ||
-      trimmed.startsWith(";")
-    ) {
-      continue;
-    }
+    if (isIgnoredUnitLine(trimmed)) continue;
     if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
       current = trimmed.slice(1, -1).trim();
       if (!sections.has(current)) sections.set(current, new Map());
       continue;
     }
-    if (current === undefined) continue;
-    const eq = trimmed.indexOf("=");
-    if (eq <= 0) continue;
-    const key = trimmed.slice(0, eq).trim();
-    const value = trimmed.slice(eq + 1).trim();
-    sections.get(current)?.set(key, value);
+    const eq = current === undefined ? -1 : trimmed.indexOf("=");
+    if (eq <= 0 || current === undefined) continue;
+    sections
+      .get(current)
+      ?.set(trimmed.slice(0, eq).trim(), trimmed.slice(eq + 1).trim());
   }
   return sections;
 }
 
 export function verifySystemdServiceUnit(content: string): SystemdUnitCheck {
+  const hasContinuation = content
+    .split(/\r?\n/u)
+    .some(
+      (line) =>
+        !isIgnoredUnitLine(line.trim()) && line.trimEnd().endsWith("\\"),
+    );
   const sections = parseSystemdSections(content);
   const unit = sections.get("Unit");
   const service = sections.get("Service");
   const problems: string[] = [];
+  if (hasContinuation) {
+    problems.push(
+      "Systemd unit contains a backslash line continuation, which is not permitted.",
+    );
+  }
 
   if (
     unit?.get("StartLimitIntervalSec") !==

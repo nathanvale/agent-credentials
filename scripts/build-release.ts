@@ -4,8 +4,10 @@ import {
   cleanupPaths,
   compileMacOsProvisioner,
   compileNativeLauncher,
+  findLinuxCompiler,
   formatBuildError,
   refuseUnusableOutput,
+  resolveReleaseArtifacts,
   setExecutableModeMessage,
 } from "./build-release-output.ts";
 import {
@@ -371,12 +373,18 @@ function buildAndSignMacOsArtifacts(
   return undefined;
 }
 
-function resolveLinuxCompiler(
+function resolveLinuxReleaseCompiler(
   platform: NodeJS.Platform,
   target: BuildReleaseTarget,
-): string | null {
+): string | null | BuildReleaseResult {
   if (platform !== "linux" || target !== "release") return null;
-  return Bun.which("clang") ?? Bun.which("cc") ?? Bun.which("gcc");
+  return (
+    findLinuxCompiler() ??
+    fail(
+      "toolchain-unavailable",
+      "No C compiler (clang, cc, or gcc) is available on Linux to build the credentials Service front. Repair: install clang or gcc, then rerun bun run build:release.",
+    )
+  );
 }
 
 function finishPlatformArtifacts(input: {
@@ -439,27 +447,25 @@ export async function runBuildRelease(
       `mkdir failed for ${options.outDir}: ${formatBuildError(error)}. Repair: pass a writable folder to --out-dir and rerun bun run build:release.`,
     );
   }
+  const isBroker = options.target === "broker";
   const entrypoint = join(
     repoRoot,
     "src",
     "builds",
-    options.target === "broker" ? "broker.ts" : "release.ts",
+    isBroker ? "broker.ts" : "release.ts",
   );
   const outputs: ReleaseArtifactOutputs = {
     compiledOutfile: join(
       options.outDir,
-      options.target === "broker" ? "credentials-broker" : "credentials-bin",
+      isBroker ? "credentials-broker" : "credentials-bin",
     ),
     launcherOutfile: join(options.outDir, "credentials"),
     provisionerOutfile: join(options.outDir, "credentials-provisioner"),
   };
-  const linuxCcPath = resolveLinuxCompiler(platform, options.target);
-  const artifacts =
-    platform === "darwin"
-      ? Object.values(outputs)
-      : linuxCcPath !== null
-        ? [outputs.compiledOutfile, outputs.launcherOutfile]
-        : [outputs.compiledOutfile];
+  const linuxCompiler = resolveLinuxReleaseCompiler(platform, options.target);
+  if (linuxCompiler !== null && typeof linuxCompiler !== "string")
+    return linuxCompiler;
+  const artifacts = resolveReleaseArtifacts(platform, linuxCompiler, outputs);
   for (const filePath of artifacts) {
     const outputRefusal = refuseUnusableOutput(filePath);
     if (outputRefusal !== undefined) return fail("build-failed", outputRefusal);
@@ -476,7 +482,7 @@ export async function runBuildRelease(
     repoRoot,
     options,
     platform,
-    linuxCcPath,
+    linuxCcPath: linuxCompiler,
     outputs,
   });
   return platformFailure ?? { ok: true, artifacts };

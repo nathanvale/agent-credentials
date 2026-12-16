@@ -84,7 +84,7 @@ export function compileSecretHolder(folder: string): string {
   const compiler = Bun.which("clang") ?? Bun.which("cc") ?? Bun.which("gcc");
   if (compiler === null) {
     throw new Error(
-      "A C compiler (clang, cc, or gcc) is required to compile the secret holder on Linux.",
+      "A C compiler (clang, cc, or gcc) is required to compile the secret holder on Linux. Repair: install clang or gcc, then rerun the test.",
     );
   }
   mustRun([compiler, source, "-o", holder], folder);

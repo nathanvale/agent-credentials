@@ -199,7 +199,12 @@ describe("credentials service launch as real root on Linux", () => {
         for (let attempt = 0; attempt < 5; attempt += 1) {
           const run = startLinuxServiceFront(ws, label);
           try {
-            expect(await run.exited).toBe(1);
+            const exitCode = await run.exited;
+            if (exitCode !== 1) {
+              throw new Error(
+                `crashLoop attempt ${String(attempt)} exited ${String(exitCode)}; stdout=${await run.standardOutput} stderr=${await run.standardError}`,
+              );
+            }
           } finally {
             await stopServiceFront(run);
           }

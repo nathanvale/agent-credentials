@@ -344,7 +344,7 @@ static void become_program(const LaunchPlan *plan, int log_fd) {
   struct sigaction default_action = { 0 };
   default_action.sa_handler = SIG_DFL;
   sigemptyset(&default_action.sa_mask);
-  for (int sig = 1; sig < 32; sig += 1) {
+  for (int sig = 1; sig < NSIG; sig += 1) {
     if (sig == SIGKILL || sig == SIGSTOP) continue;
     (void)sigaction(sig, &default_action, NULL);
   }
