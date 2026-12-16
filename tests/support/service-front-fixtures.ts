@@ -160,6 +160,7 @@ export function compileServiceFrontTestBin(options: {
       ? {}
       : { keychainRecordFile: options.keychainRecordFile }),
     extraDefines: {
+      BUILD_SECURITY_PATH: join("/", "usr", "bin", "true"),
       BUILD_DIAGNOSTICS_HOME: options.workspace.diagnosticsHome,
       BUILD_SERVICE_LOG_FOLDER: options.workspace.logFolder,
       BUILD_SERVICE_RUN_FOLDER: options.workspace.runFolder,
@@ -171,9 +172,8 @@ export function compileServiceFrontTestBin(options: {
         : { BUILD_HOST_UID: String(options.hostUid) }),
     },
   });
-  if (compiled.exitCode !== 0) {
+  if (compiled.exitCode !== 0)
     throw new Error(`Test build failed to compile: ${compiled.stderr}`);
-  }
   chmodSync(options.outfile, 0o755);
   codesignIfDarwin(options.outfile, options.root);
 }
@@ -479,11 +479,10 @@ export async function waitForPath(
   const first = await Promise.race([appeared, run.exited]);
   if (first === "appeared" || existsSync(path)) return;
   const rerun = "Rerun this test file with bun run test <file>.";
-  if (first === "timed-out") {
+  if (first === "timed-out")
     throw new Error(
       `${what} did not appear within ${String(eventTimeoutMilliseconds)} ms at ${path}. ${rerun}`,
     );
-  }
   throw new Error(
     `The Service front exited ${String(first)} before ${what} appeared at ${path}. stderr: ${await run.standardError} ${rerun}`,
   );
@@ -492,11 +491,9 @@ export async function waitForPath(
 export function generateCanary(): string {
   return `actest-canary-${randomBytes(12).toString("hex")}`;
 }
-
 export function removeServiceFrontWorkspace(
   workspace: ServiceFrontWorkspace | undefined,
 ): void {
-  if (workspace !== undefined && existsSync(workspace.root)) {
+  if (workspace !== undefined && existsSync(workspace.root))
     rmSync(workspace.root, { recursive: true, force: true });
-  }
 }
