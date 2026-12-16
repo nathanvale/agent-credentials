@@ -306,10 +306,16 @@ async function buildLinuxRootWorkspace(
     );
   const serverSource = join(base, "server-probe.c");
   const serverBin = join(base, "server", "server");
+  const crashSource = join(base, "crash-probe.c");
+  const crashBin = join(base, "server", "crash");
   writeFileSync(serverSource, serverProbeSource);
+  writeFileSync(crashSource, "int main(void) { return 1; }\n");
   mustRun([compiler, "-O2", serverSource, "-o", serverBin], base);
-  chownSync(serverBin, 0, 0);
-  chmodSync(serverBin, 0o755);
+  mustRun([compiler, "-O2", crashSource, "-o", crashBin], base);
+  for (const bin of [serverBin, crashBin]) {
+    chownSync(bin, 0, 0);
+    chmodSync(bin, 0o755);
+  }
 
   const tokenPath = join(tokenFolder, "service-token");
   writeFileSync(tokenPath, "ops_linux_root_fixture_token\n", { mode: 0o400 });
@@ -379,7 +385,7 @@ async function buildLinuxRootWorkspace(
         {
           label: linuxRootLabel.crashLoop,
           name: "Linux root crash loop",
-          executable: join("/", "usr", "bin", "false"),
+          executable: crashBin,
           args: [],
           cwd: crashWorkingFolder,
           secrets: Array.from({ length: 8 }, (_unused, index) => {
