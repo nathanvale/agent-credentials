@@ -88,6 +88,18 @@ export function frontStateDefines(
   ];
 }
 
+export function findCCompiler(): string | null {
+  return Bun.which("clang") ?? Bun.which("cc") ?? Bun.which("gcc");
+}
+
+function codesignIfDarwin(binaryPath: string, cwd: string): void {
+  if (process.platform !== "darwin") return;
+  mustRun(
+    ["codesign", "--force", "--options", "runtime", "--sign", "-", binaryPath],
+    cwd,
+  );
+}
+
 export function compileServiceFront(options: {
   readonly repoRoot: string;
   readonly cwd: string;
@@ -96,13 +108,22 @@ export function compileServiceFront(options: {
   readonly expectUid: number;
   readonly testDefines: readonly string[];
 }): void {
+  const compiler =
+    process.platform === "darwin" ? "clang" : (findCCompiler() ?? "cc");
+  const platformFlags =
+    process.platform === "darwin"
+      ? ["-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null"]
+      : [];
+  const chainTopDefines =
+    options.expectUid === 0 ? [] : [`-DCRED_TEST_CHAIN_TOP="${options.cwd}"`];
   mustRun(
     [
-      "clang",
+      compiler,
       ...openSsfC17Flags,
-      "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
+      ...platformFlags,
       `-DCRED_TARGET_BIN="${options.targetBin}"`,
       `-DCRED_EXPECT_UID=${String(options.expectUid)}U`,
+      ...chainTopDefines,
       ...options.testDefines,
       ...nativeLauncherSources(options.repoRoot),
       "-o",
@@ -111,18 +132,7 @@ export function compileServiceFront(options: {
     options.cwd,
   );
   chmodSync(options.outfile, 0o755);
-  mustRun(
-    [
-      "codesign",
-      "--force",
-      "--options",
-      "runtime",
-      "--sign",
-      "-",
-      options.outfile,
-    ],
-    options.cwd,
-  );
+  codesignIfDarwin(options.outfile, options.cwd);
 }
 
 export function compileServiceFrontTestBin(options: {
@@ -150,6 +160,7 @@ export function compileServiceFrontTestBin(options: {
       ? {}
       : { keychainRecordFile: options.keychainRecordFile }),
     extraDefines: {
+      BUILD_SECURITY_PATH: join("/", "usr", "bin", "true"),
       BUILD_DIAGNOSTICS_HOME: options.workspace.diagnosticsHome,
       BUILD_SERVICE_LOG_FOLDER: options.workspace.logFolder,
       BUILD_SERVICE_RUN_FOLDER: options.workspace.runFolder,
@@ -161,22 +172,10 @@ export function compileServiceFrontTestBin(options: {
         : { BUILD_HOST_UID: String(options.hostUid) }),
     },
   });
-  if (compiled.exitCode !== 0) {
+  if (compiled.exitCode !== 0)
     throw new Error(`Test build failed to compile: ${compiled.stderr}`);
-  }
   chmodSync(options.outfile, 0o755);
-  mustRun(
-    [
-      "codesign",
-      "--force",
-      "--options",
-      "runtime",
-      "--sign",
-      "-",
-      options.outfile,
-    ],
-    options.root,
-  );
+  codesignIfDarwin(options.outfile, options.root);
 }
 
 type ServerPlacement = {
@@ -282,7 +281,16 @@ export function setupServiceFrontWorkspace(
   const serverSource = join(root, "server-probe.c");
   const serverBin = join(root, "bin", "server");
   writeFileSync(serverSource, serverProbeSource);
-  mustRun(["clang", "-O2", serverSource, "-o", serverBin], root);
+  mustRun(
+    [
+      process.platform === "darwin" ? "clang" : (findCCompiler() ?? "cc"),
+      "-O2",
+      serverSource,
+      "-o",
+      serverBin,
+    ],
+    root,
+  );
   chmodSync(serverBin, 0o755);
 
   const placement = {
@@ -392,6 +400,23 @@ export type FrontRun = {
   readonly hasExited: () => boolean;
 };
 
+export function wrapFrontChild(
+  child: ReturnType<typeof Bun.spawn<"ignore", "pipe", "pipe">>,
+): FrontRun {
+  let exited = false;
+  const exitCode = child.exited.then((code) => {
+    exited = true;
+    return code;
+  });
+  return {
+    pid: child.pid,
+    exited: exitCode,
+    standardOutput: new Response(child.stdout).text(),
+    standardError: new Response(child.stderr).text(),
+    hasExited: () => exited,
+  };
+}
+
 export function startServiceFront(
   workspace: Pick<ServiceFrontWorkspace, "root">,
   frontBin: string,
@@ -420,18 +445,7 @@ export function startServiceFront(
       stderr: "pipe",
     },
   );
-  let exited = false;
-  const exitCode = child.exited.then((code) => {
-    exited = true;
-    return code;
-  });
-  return {
-    pid: child.pid,
-    exited: exitCode,
-    standardOutput: new Response(child.stdout).text(),
-    standardError: new Response(child.stderr).text(),
-    hasExited: () => exited,
-  };
+  return wrapFrontChild(child);
 }
 
 export async function stopServiceFront(run: FrontRun): Promise<number> {
@@ -465,11 +479,10 @@ export async function waitForPath(
   const first = await Promise.race([appeared, run.exited]);
   if (first === "appeared" || existsSync(path)) return;
   const rerun = "Rerun this test file with bun run test <file>.";
-  if (first === "timed-out") {
+  if (first === "timed-out")
     throw new Error(
       `${what} did not appear within ${String(eventTimeoutMilliseconds)} ms at ${path}. ${rerun}`,
     );
-  }
   throw new Error(
     `The Service front exited ${String(first)} before ${what} appeared at ${path}. stderr: ${await run.standardError} ${rerun}`,
   );
@@ -478,11 +491,9 @@ export async function waitForPath(
 export function generateCanary(): string {
   return `actest-canary-${randomBytes(12).toString("hex")}`;
 }
-
 export function removeServiceFrontWorkspace(
   workspace: ServiceFrontWorkspace | undefined,
 ): void {
-  if (workspace !== undefined && existsSync(workspace.root)) {
+  if (workspace !== undefined && existsSync(workspace.root))
     rmSync(workspace.root, { recursive: true, force: true });
-  }
 }

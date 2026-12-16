@@ -136,8 +136,9 @@ function buildDiagnosticsEnvironment(
   };
 }
 
-export function credentialsCli(
+function buildCredentialsCli(
   settings: BuildSettings,
+  includeServiceCommands: boolean,
   policyOverrides?: {
     readonly match?: CredentialPolicySeam["match"];
     readonly checkTripwire?: CredentialPolicySeam["checkTripwire"];
@@ -176,13 +177,21 @@ export function credentialsCli(
   const exec = buildExecCommand(settings, policySeam, state);
   const pending = buildPendingCommand(state);
   const ssh = buildSshCommand(settings, policySeam, state);
-  const serviceLaunch = buildServiceLaunchCommand(settings, policySeam, state);
+  const commands = includeServiceCommands
+    ? [
+        check,
+        exec,
+        pending,
+        ssh,
+        buildServiceLaunchCommand(settings, policySeam, state),
+      ]
+    : [check, exec, pending, ssh];
 
   const contract = contractFor({
     cli: credentialsCliName,
     version,
     help: credentialsHelp,
-    commands: [check, exec, pending, ssh, serviceLaunch],
+    commands,
     causes: credentialCauses,
     state: state.descriptor,
     installedAddons: ["state", "programs", "diagnostics"],
@@ -206,4 +215,18 @@ export function credentialsCli(
   };
 
   return { contract, setup, state };
+}
+
+export function credentialsCli(
+  settings: BuildSettings,
+  policyOverrides?: {
+    readonly match?: CredentialPolicySeam["match"];
+    readonly checkTripwire?: CredentialPolicySeam["checkTripwire"];
+  },
+): CredentialsCli {
+  return buildCredentialsCli(settings, true, policyOverrides);
+}
+
+export function brokerCredentialsCli(settings: BuildSettings): CredentialsCli {
+  return buildCredentialsCli(settings, false);
 }

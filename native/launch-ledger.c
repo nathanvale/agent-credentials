@@ -1,4 +1,8 @@
+#ifdef __APPLE__
 #define _DARWIN_C_SOURCE
+#else
+#define _GNU_SOURCE
+#endif
 
 #include "launch-ledger.h"
 
@@ -96,7 +100,7 @@ static bool join_path(char *output, const char *state_folder, const char *shelf,
 
 static bool safe_record(int fd, uid_t expect_uid, off_t *size) {
   struct stat st;
-  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1U ||
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != (nlink_t)1 ||
       (st.st_uid != expect_uid && st.st_uid != (uid_t)0U) || (st.st_mode & 0022U) != 0U) {
     return false;
   }

@@ -232,6 +232,25 @@ function readAccessRules(
   return { ok: true, rules: Object.freeze(rules) };
 }
 
+function collectReferencedScopes(rawSection: unknown): Set<string> {
+  const names = new Set<string>();
+  if (!Array.isArray(rawSection)) return names;
+  for (const item of rawSection) {
+    const fields = readRecordMap(item);
+    if (fields === undefined) continue;
+    const directScope = fields.get("scope");
+    if (typeof directScope === "string") names.add(directScope);
+    const secrets = fields.get("secrets");
+    if (!Array.isArray(secrets)) continue;
+    for (const secret of secrets) {
+      const secretFields = readRecordMap(secret);
+      const scope = secretFields?.get("scope");
+      if (typeof scope === "string") names.add(scope);
+    }
+  }
+  return names;
+}
+
 export function readCredentialPolicy(
   policyPath: AbsolutePath,
   adapters: AdapterRegistry,
@@ -267,8 +286,20 @@ export function readCredentialPolicy(
     };
   }
 
-  const scopes = readSecretScopes(root.get("scopes"), adapters, (tokenPath) =>
-    validateTokenFileOwnership(tokenPath, host),
+  const serviceScopeNames = collectReferencedScopes(root.get("serviceRules"));
+  const nonServiceScopeNames = new Set([
+    ...collectReferencedScopes(root.get("rules")),
+    ...collectReferencedScopes(root.get("sshRules")),
+  ]);
+  const scopes = readSecretScopes(
+    root.get("scopes"),
+    adapters,
+    (tokenPath, scopeName) =>
+      validateTokenFileOwnership(tokenPath, host, {
+        allowRootPrivateForServiceScope:
+          serviceScopeNames.has(scopeName) &&
+          !nonServiceScopeNames.has(scopeName),
+      }),
   );
   if (scopes === undefined) {
     return {

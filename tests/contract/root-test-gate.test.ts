@@ -242,6 +242,17 @@ describe("root-coverage gate: this repository's root tests and the jobs that run
       return listing.tests;
     });
     expect(listed).toEqual([
+      ...[
+        "as real root on Linux, Service front reads service-anchor.json, drops to _ac-<label> with close_range FD closure, delivers 3 secrets, and journals under root-only-private Service state",
+        "as real root on Linux, a non-root Service front invocation is refused with DOMAIN_CREDENTIALS_SERVICE_NOT_ROOT and writes no Service state",
+        "as real root on Linux, a Service rule whose Service user is absent answers failed and starts nothing",
+        "as real root on Linux, a failing Service rule hits the 5-launch crash-loop bound, writes a crash-loop Refused marker, and later starts read nothing",
+        "as real root on Linux, a missing secret leaves a secret-missing Refused marker and later starts read nothing",
+      ].map((title) => ({
+        file: "service-launch-linux-root.test.ts",
+        title,
+        platforms: ["linux"],
+      })),
       {
         file: "service-launch-root.test.ts",
         title: everyPlatformTitle,
@@ -308,7 +319,7 @@ describe("root-coverage gate: this repository's root tests and the jobs that run
       "the root test file dropped from the command",
       (yaml: string) =>
         yaml.replaceAll(
-          /(ROOT_TEST_LEDGER" bun run test) tests\/contract\/service-launch-root\.test\.ts/g,
+          /(ROOT_TEST_LEDGER" bun run test) tests\/contract\/service-launch-root\.test\.ts(?: tests\/contract\/service-launch-linux-root\.test\.ts)?/g,
           "$1 tests/contract/cli.test.ts",
         ),
     ],
@@ -316,6 +327,7 @@ describe("root-coverage gate: this repository's root tests and the jobs that run
     const damaged = workflowYamls().map(damage);
     expect(damaged).not.toEqual(workflowYamls());
     expect(findUncoveredRootContractTests(contractFiles(), damaged)).toEqual([
+      "service-launch-linux-root.test.ts (linux)",
       "service-launch-root.test.ts (darwin)",
       "service-launch-root.test.ts (linux)",
     ]);

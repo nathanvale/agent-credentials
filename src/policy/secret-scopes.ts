@@ -87,14 +87,14 @@ function readKeychainScopeSettings(
 function readServiceAccountScopeSettings(
   scope: SecretScope,
   settingsFields: ReadonlyMap<string, unknown>,
-  validateTokenFile: (path: AbsolutePath) => boolean,
+  validateTokenFile: (path: AbsolutePath, scopeName: string) => boolean,
 ): SecretScopeSettings | undefined {
   if (!checkRecordKeys(settingsFields, serviceAccountScopeKeys))
     return undefined;
   const vaultId = readOnePasswordId(settingsFields.get("vaultId"));
   const tokenSource = readTokenSource(
     settingsFields.get("tokenSource"),
-    validateTokenFile,
+    (path) => validateTokenFile(path, scope.value),
   );
   if (vaultId === undefined || tokenSource === undefined) return undefined;
   return Object.freeze({
@@ -109,7 +109,7 @@ function readScopeSettings(
   scopeKey: string,
   rawSettings: unknown,
   adapters: AdapterRegistry,
-  validateTokenFile: (path: AbsolutePath) => boolean,
+  validateTokenFile: (path: AbsolutePath, scopeName: string) => boolean,
 ): SecretScopeSettings | undefined {
   const scope = readSecretScope(scopeKey);
   const settingsFields = readRecordMap(rawSettings);
@@ -141,7 +141,7 @@ function readScopeSettings(
 export function readSecretScopes(
   rawScopes: unknown,
   adapters: AdapterRegistry,
-  validateTokenFile: (path: AbsolutePath) => boolean,
+  validateTokenFile: (path: AbsolutePath, scopeName: string) => boolean,
 ): ReadonlyMap<string, SecretScopeSettings> | undefined {
   const scopeEntries = readRecordMap(rawScopes);
   if (scopeEntries === undefined) return undefined;

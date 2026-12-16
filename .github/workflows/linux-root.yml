@@ -31,9 +31,14 @@ jobs:
           echo "D15: mise install --locked failed on the Linux root runner (Renovate did not refresh the lock). Repair: mise lock bun --platform linux-x64,linux-arm64,macos-arm64" >&2
           exit 1
       - run: bun install --frozen-lockfile
+      - name: Compile and check native Linux Service front
+        run: bun run check:native
+      - name: Run non-root Linux Service front, pause-point secret scan, anchor, systemd, and broker exclusion tests
+        run: |
+          bun run test tests/contract/service-front.test.ts tests/contract/service-front-secret-scan.test.ts tests/contract/linux-service-anchor.test.ts tests/contract/systemd-unit.test.ts tests/contract/broker-service-refusal.test.ts
       - name: Run the root tests as root, then check every listed root test ran
         env:
           ROOT_TEST_LEDGER: ${{ runner.temp }}/ac-root-test-ledger.jsonl
         run: |
-          sudo env "PATH=$PATH" "ROOT_TEST_LEDGER=$ROOT_TEST_LEDGER" bun run test tests/contract/service-launch-root.test.ts
+          sudo env "PATH=$PATH" "ROOT_TEST_LEDGER=$ROOT_TEST_LEDGER" bun run test tests/contract/service-launch-root.test.ts tests/contract/service-launch-linux-root.test.ts
           sudo env "PATH=$PATH" bun run check:root-tests --ledger "$ROOT_TEST_LEDGER"

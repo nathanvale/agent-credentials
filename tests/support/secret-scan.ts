@@ -75,6 +75,23 @@ function scanEnvironment(
   pids: readonly number[],
   needles: readonly Buffer[],
 ): SecretFinding[] {
+  if (process.platform === "linux") {
+    return pids.flatMap((pid) => {
+      let bytes: Buffer;
+      try {
+        bytes = readFileSync(join("/", "proc", String(pid), "environ"));
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(
+          `Could not read /proc/${String(pid)}/environ (${detail}). Repair: ensure the target process is still alive and readable by this user, then rerun the scan.`,
+          { cause: error },
+        );
+      }
+      return holdsSecret(bytes, needles)
+        ? [{ sink: "environment", where: `pid ${String(pid)}` }]
+        : [];
+    });
+  }
   return pids.flatMap((pid) => {
     const lines = processList([
       "eww",

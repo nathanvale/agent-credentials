@@ -87,6 +87,7 @@ export const credentialCauses = {
     guidance: "handoff",
   },
   DOMAIN_CREDENTIALS_SERVICE_NOT_ROOT: refusedNextRow,
+  DOMAIN_CREDENTIALS_SERVICE_BROKER_REFUSED: refusedNextRow,
   DOMAIN_CREDENTIALS_SERVICE_LAUNCH_FAILED: {
     outcome: "failed",
     transactionState: "completed",

@@ -86,16 +86,69 @@ function readDirectLiveFixturePolicyText(
   }
 }
 
+function isRootPrivateFolder(
+  folderPath: string,
+  host: Pick<HostSeam, "ownerUidForPath">,
+): boolean {
+  try {
+    const stat = lstatSync(folderPath);
+    return (
+      stat.isDirectory() &&
+      !stat.isSymbolicLink() &&
+      host.ownerUidForPath(folderPath, stat.uid) === 0 &&
+      (stat.mode & 0o077) === 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isRootPrivateServiceToken(
+  tokenPath: AbsolutePath,
+  host: Pick<HostSeam, "ownerUidForPath">,
+): boolean {
+  const parentFolder = dirname(tokenPath.value);
+  if (checkGitFolder(parentFolder)) return false;
+  try {
+    if (!checkFilePath(tokenPath.value)) return false;
+    const stat = lstatSync(tokenPath.value);
+    return (
+      stat.isFile() &&
+      !stat.isSymbolicLink() &&
+      host.ownerUidForPath(tokenPath.value, stat.uid) === 0 &&
+      (stat.mode & 0o777) === 0o400
+    );
+  } catch (error) {
+    return (
+      error instanceof Error &&
+      Object.hasOwn(error, "code") &&
+      Reflect.get(error, "code") === "EACCES" &&
+      isRootPrivateFolder(parentFolder, host)
+    );
+  }
+}
+
 export function validateTokenFileOwnership(
   tokenPath: AbsolutePath,
   host: Pick<HostSeam, "uid" | "ownerUidForPath">,
+  options?: { readonly allowRootPrivateForServiceScope?: boolean },
 ): boolean {
   const result = readTokenSecretFile({ filePath: tokenPath, host });
-  return (
+  if (
     result.ok ||
     result.reason === "not-found" ||
     result.reason === "content-invalid"
-  );
+  ) {
+    return true;
+  }
+  if (
+    options?.allowRootPrivateForServiceScope === true &&
+    host.uid !== 0 &&
+    result.reason === "file-invalid"
+  ) {
+    return isRootPrivateServiceToken(tokenPath, host);
+  }
+  return false;
 }
 
 export function validateProgramOwnership(

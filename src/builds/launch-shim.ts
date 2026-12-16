@@ -93,10 +93,10 @@ const unexpectedBooleanSwitchPrefixes = [
   "--discover-all=",
 ] as const;
 
-export function checkSshCommand(argv: readonly string[]): boolean {
+function readLeadingCommand(argv: readonly string[]): string | undefined {
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
-    if (token === undefined || token === "--") return false;
+    if (token === undefined || token === "--") return undefined;
     if (
       token === "--json" ||
       token.startsWith(deadlineSwitchPrefix) ||
@@ -106,13 +106,21 @@ export function checkSshCommand(argv: readonly string[]): boolean {
     }
     if (token === "--deadline-ms") {
       const operand = argv[index + 1];
-      if (operand === undefined || operand === "--") return false;
+      if (operand === undefined || operand === "--") return undefined;
       index += 1;
       continue;
     }
-    return token === "ssh";
+    return token;
   }
-  return false;
+  return undefined;
+}
+
+export function checkSshCommand(argv: readonly string[]): boolean {
+  return readLeadingCommand(argv) === "ssh";
+}
+
+export function checkServiceCommand(argv: readonly string[]): boolean {
+  return readLeadingCommand(argv) === "service";
 }
 
 export function formatInProcessOutput(
@@ -285,7 +293,7 @@ function unconfiguredRefusalCopy(
 } {
   if (reason === "unsupported-platform") {
     const repair =
-      "repair-custody: use kind local-macos on macOS or kind broker-client on Linux.";
+      "repair-custody: use kind local-macos on macOS or kind broker-client or local-linux-service on Linux.";
     return {
       trigger:
         "The release build or trust anchor kind does not match this platform.",
