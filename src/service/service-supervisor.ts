@@ -146,19 +146,33 @@ export async function clearServiceUnit(input: {
   readonly unitName: string;
 }): Promise<SupervisorActionResult> {
   if (input.platform === "darwin") {
-    await runSupervisorTool(input.programs, launchctlProgram, [
+    const bootout = await runSupervisorTool(input.programs, launchctlProgram, [
       "bootout",
       `system/${input.unitName}`,
     ]);
-    return { ok: true };
+    if (bootout.confirmed && bootout.exitCode === 0) return { ok: true };
+    const state = await readSupervisorLiveState(input);
+    return state === "not-loaded" || state === "stopped"
+      ? { ok: true }
+      : {
+          ok: false,
+          message: `launchctl bootout failed for ${input.unitName} (${bootout.stderr.trim() || state}). Repair: stop the service as root and rerun service uninstall.`,
+        };
   }
-  await runSupervisorTool(input.programs, systemctlProgram, [
+  const disabled = await runSupervisorTool(input.programs, systemctlProgram, [
     "disable",
     "--now",
     input.unitName,
   ]);
   await runSupervisorTool(input.programs, systemctlProgram, ["daemon-reload"]);
-  return { ok: true };
+  if (disabled.confirmed && disabled.exitCode === 0) return { ok: true };
+  const state = await readSupervisorLiveState(input);
+  return state === "not-loaded" || state === "stopped"
+    ? { ok: true }
+    : {
+        ok: false,
+        message: `systemctl disable --now failed for ${input.unitName} (${disabled.stderr.trim() || state}). Repair: stop the unit as root and rerun service uninstall.`,
+      };
 }
 
 export async function readSupervisorLiveState(input: {

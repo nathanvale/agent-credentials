@@ -3,15 +3,17 @@ import {
   chownSync,
   closeSync,
   constants,
+  existsSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   renameSync,
   rmSync,
   writeSync,
 } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { emptyInput } from "agent-cli-kernel";
 import {
   type CredentialPolicy,
@@ -293,4 +295,34 @@ export function writeMarkedFile(input: {
     rmSync(next, { force: true });
     throw error;
   }
+}
+
+export function clearManagedServiceFiles(
+  target: ServiceTargetPlan,
+  label: SecretLabel,
+  removeData: boolean,
+  workingFolder: string | null,
+): boolean {
+  const { paths } = target;
+  for (const file of [
+    paths.unitFile,
+    paths.logRotationFile,
+    paths.readinessFile,
+    paths.ledgerFile,
+    paths.refusedFile,
+    paths.pidFile,
+  ]) {
+    if (file !== null) rmSync(file.value, { force: true });
+  }
+  if (existsSync(paths.logFolder.value)) {
+    const baseName = `${label.value}.log`;
+    for (const entry of readdirSync(paths.logFolder.value)) {
+      if (entry === baseName || entry.startsWith(`${baseName}.`)) {
+        rmSync(join(paths.logFolder.value, entry), { force: true });
+      }
+    }
+  }
+  if (!removeData || workingFolder === null) return false;
+  rmSync(workingFolder, { recursive: true, force: true });
+  return true;
 }

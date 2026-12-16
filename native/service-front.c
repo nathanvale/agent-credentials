@@ -59,7 +59,7 @@ static int memset_s(void *dest, size_t destsz, int ch, size_t count) {
 #ifdef CRED_TEST_SERVICE_RUN_FOLDER
 #define SERVICE_RUN_FOLDER CRED_TEST_SERVICE_RUN_FOLDER
 #else
-#define SERVICE_RUN_FOLDER "/private/var/run/agent-credentials"
+#define SERVICE_RUN_FOLDER "/private/var/lib/agent-credentials/run"
 #endif
 #endif
 

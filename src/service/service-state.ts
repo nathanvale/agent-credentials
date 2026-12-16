@@ -1,5 +1,5 @@
 import { lstatSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { HostSeam, ServiceFolders } from "../shared/host-seam.ts";
 import {
   checkOwnerChain,
@@ -73,13 +73,26 @@ export function matchServiceFolders(
 ): ServiceFoldersFull {
   const defaults = readServiceFolders(platform);
   if (overrides === undefined) return defaults;
+  const sandboxParent = dirname(overrides.state.value);
   return {
     log: overrides.log,
     run: overrides.run,
     state: overrides.state,
-    readiness: overrides.readiness ?? defaults.readiness,
-    units: overrides.units ?? defaults.units,
-    logRotation: overrides.logRotation ?? defaults.logRotation,
+    readiness:
+      overrides.readiness ??
+      requireAbsolutePath(
+        join(sandboxParent, "service-status"),
+        "serviceReadinessFolder",
+      ),
+    units:
+      overrides.units ??
+      requireAbsolutePath(join(sandboxParent, "units"), "serviceUnitsFolder"),
+    logRotation:
+      overrides.logRotation ??
+      requireAbsolutePath(
+        join(sandboxParent, "log-rotation"),
+        "serviceLogRotationFolder",
+      ),
     frontPath: overrides.frontPath ?? defaults.frontPath,
   };
 }

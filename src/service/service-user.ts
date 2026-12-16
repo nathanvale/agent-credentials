@@ -188,6 +188,14 @@ export async function readServiceUserMarker(
         )
       : await checkLinuxUserMarker(programs, serviceUser, expectedMarker);
   if (!marked) return { kind: "unmarked", uid };
+  if (platform === "darwin") {
+    const groupState = await checkMacosGroupState(
+      programs,
+      join("/", "Groups", serviceUser.value),
+      expectedMarker,
+    );
+    if (groupState === "unmarked") return { kind: "unmarked", uid };
+  }
   const gid = await readNumericId(programs, "-g", serviceUser);
   if (gid === undefined) {
     return {

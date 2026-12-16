@@ -1,5 +1,3 @@
-import { existsSync, readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
 import type { commonCauses, ProgramsCapability } from "agent-cli-kernel";
 import {
   changing,
@@ -22,6 +20,7 @@ import type { SecretLabel } from "../shared/secret-references.ts";
 import { checkMarkedFile } from "./service-marker.ts";
 import type { ServiceTargetPlan } from "./service-plan.ts";
 import {
+  clearManagedServiceFiles,
   readRootServiceTarget,
   readStateRefusalCause,
 } from "./service-shared.ts";
@@ -53,43 +52,27 @@ async function verifyManagedUninstallTargets(input: {
       message: `Account ${target.serviceUser.value} lacks an agent-credentials management marker, so uninstall refuses to delete it. Repair: leave the unmanaged account alone or remove it manually if intended.`,
     };
   }
+  if (userState.kind === "unavailable") {
+    return {
+      ok: false,
+      message: `${userState.detail} Repair: inspect system user records for ${target.serviceUser.value}, then rerun.`,
+    };
+  }
   const files = [
-    {
-      path: target.paths.unitFile,
-      kind: target.unitMarkerKind,
-      name: "service unit",
-    },
-    {
-      path: target.paths.logRotationFile,
-      kind: "line" as const,
-      name: "log rotation config",
-    },
-    {
-      path: target.paths.readinessFile,
-      kind: "json" as const,
-      name: "status summary",
-    },
+    [target.paths.unitFile, target.unitMarkerKind, "service unit"],
+    [target.paths.logRotationFile, "line", "log rotation config"],
+    [target.paths.readinessFile, "json", "status summary"],
   ] as const;
-  for (const file of files) {
-    const checked = checkMarkedFile(file.path, file.kind, target.label);
+  for (const [filePath, kind, name] of files) {
+    const checked = checkMarkedFile(filePath, kind, target.label);
     if (checked.kind === "unmarked" || checked.kind === "unsafe") {
       return {
         ok: false,
-        message: `Refusing to delete ${file.name} at ${file.path.value}: missing agent-credentials management marker (${checked.kind}). Repair: inspect the file manually and remove it only if you own it.`,
+        message: `Refusing to delete ${name} at ${filePath.value}: missing agent-credentials management marker (${checked.kind}). Repair: inspect the file manually and remove it only if you own it.`,
       };
     }
   }
   return { ok: true };
-}
-
-function removeLogFiles(logFolder: string, label: SecretLabel): void {
-  if (!existsSync(logFolder)) return;
-  const baseName = `${label.value}.log`;
-  for (const entry of readdirSync(logFolder)) {
-    if (entry === baseName || entry.startsWith(`${baseName}.`)) {
-      rmSync(join(logFolder, entry), { force: true });
-    }
-  }
 }
 
 function readOptionalWorkingFolder(
@@ -100,7 +83,14 @@ function readOptionalWorkingFolder(
   const loaded = policySeam.read(settings.policyPath);
   if (!loaded.ok) return null;
   const found = matchRuleLabel(loaded.policy, label);
-  return found.kind === "service" ? found.rule.workingFolder.value : null;
+  if (found.kind !== "service") return null;
+  const folder = found.rule.workingFolder.value;
+  return loaded.policy.serviceRules.some(
+    (other) =>
+      other.label.value !== label.value && other.workingFolder.value === folder,
+  )
+    ? null
+    : folder;
 }
 
 function formatUninstallLines(input: {
@@ -126,28 +116,6 @@ function formatUninstallLines(input: {
         ]
       : []),
   ];
-}
-
-function removeManagedFiles(
-  target: ServiceTargetPlan,
-  label: SecretLabel,
-  removeData: boolean,
-  workingFolder: string | null,
-): boolean {
-  rmSync(target.paths.unitFile.value, { force: true });
-  rmSync(target.paths.logRotationFile.value, { force: true });
-  rmSync(target.paths.readinessFile.value, { force: true });
-  rmSync(target.paths.ledgerFile.value, { force: true });
-  rmSync(target.paths.refusedFile.value, { force: true });
-  if (target.paths.pidFile !== null) {
-    rmSync(target.paths.pidFile.value, { force: true });
-  }
-  removeLogFiles(target.paths.logFolder.value, label);
-  if (removeData && workingFolder !== null) {
-    rmSync(workingFolder, { recursive: true, force: true });
-    return true;
-  }
-  return false;
 }
 
 export function buildServiceUninstallCommand(
@@ -403,7 +371,7 @@ export function buildServiceUninstallCommand(
           supersedeUnresolved: true,
         },
         async (transaction) => {
-          await transaction.record(
+          const deactivated = await transaction.record(
             "service.deactivate",
             () =>
               clearServiceUnit({
@@ -411,12 +379,16 @@ export function buildServiceUninstallCommand(
                 platform: target.platform,
                 unitName: target.paths.unitName,
               }),
-            () => Promise.resolve(true),
+            (result) => Promise.resolve(result.ok),
           );
+          if (!deactivated.ok) {
+            userRemoveError = deactivated.message;
+            return;
+          }
           await transaction.record(
             "service.remove-files",
             () => {
-              removedData = removeManagedFiles(
+              removedData = clearManagedServiceFiles(
                 target,
                 label,
                 removeData,
@@ -455,13 +427,19 @@ export function buildServiceUninstallCommand(
         );
       }
 
-      if (userRemoveError !== undefined) {
+      if (userRemoveError !== undefined || ran.workFailed) {
         return context.result(
           {
             commandIdentity: serviceUninstallCommandName,
             causeCode: "DOMAIN_CREDENTIALS_SERVICE_LAUNCH_FAILED",
           },
-          { message: userRemoveError, data: null, transaction: ran.proof },
+          {
+            message:
+              userRemoveError ??
+              "Service uninstall failed before completion. Repair: inspect managed files and supervisor state, then rerun service uninstall.",
+            data: null,
+            transaction: ran.proof,
+          },
         );
       }
 

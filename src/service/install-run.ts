@@ -272,17 +272,21 @@ export async function runServiceInstall(input: {
     };
   }
 
-  if (failure !== undefined) {
+  if (failure !== undefined || ran.workFailed) {
+    const failedMessage =
+      failure?.message ??
+      "Service install failed while applying managed directories or files. Repair: verify root ownership and folder permissions, then rerun service install.";
+    const failedCause = failure?.causeCode ?? "DOMAIN_CREDENTIALS_UNAVAILABLE";
     if (ran.proof.transactionState === "unchanged") {
       return {
         kind: "unchanged",
-        causeCode: failure.causeCode,
-        message: failure.message,
+        causeCode: failedCause,
+        message: failedMessage,
       };
     }
     return {
       kind: "partial-failure",
-      message: failure.message,
+      message: failedMessage,
       proof: ran.proof,
     };
   }

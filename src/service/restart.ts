@@ -18,7 +18,10 @@ import {
   readStateRefusalCause,
   serviceLabelInput,
 } from "./service-shared.ts";
-import { restartServiceUnit } from "./service-supervisor.ts";
+import {
+  readSupervisorLiveState,
+  restartServiceUnit,
+} from "./service-supervisor.ts";
 
 const completedCause = "SUCCESS_COMPLETED" satisfies keyof typeof commonCauses;
 type StateAddonInstance = ReturnType<typeof stateAddon>;
@@ -260,7 +263,10 @@ export function buildServiceRestartCommand(
         );
       }
 
-      if (restartFailure !== undefined) {
+      if (restartFailure !== undefined || ran.workFailed) {
+        const failureMessage =
+          restartFailure ??
+          "Service restart failed before completion. Repair: inspect supervisor logs and rerun service restart.";
         return ran.proof.transactionState === "unchanged"
           ? context.result(
               {
@@ -268,7 +274,7 @@ export function buildServiceRestartCommand(
                 causeCode: "DOMAIN_CREDENTIALS_UNAVAILABLE",
               },
               {
-                message: restartFailure,
+                message: failureMessage,
                 data: null,
                 effects: unchangedEffects,
               },
@@ -279,13 +285,18 @@ export function buildServiceRestartCommand(
                 causeCode: "DOMAIN_CREDENTIALS_SERVICE_LAUNCH_FAILED",
               },
               {
-                message: restartFailure,
+                message: failureMessage,
                 data: null,
                 transaction: ran.proof,
               },
             );
       }
 
+      const observed = await readSupervisorLiveState({
+        programs: context.programs,
+        platform: target.platform,
+        unitName: target.paths.unitName,
+      });
       const liveState = readLiveServiceState(target.paths.stateFolder, label);
       writeServiceReadinessSummary(target.paths.readinessFile, {
         managedBy: "agent-credentials",
@@ -297,7 +308,7 @@ export function buildServiceRestartCommand(
         lastStartAtSeconds: liveState.lastStartAtSeconds,
         keysReadiness: "unknown",
         installed: true,
-        running: true,
+        running: observed === "running",
       });
 
       const verbose = input["--verbose"] === true;
