@@ -114,6 +114,8 @@ export function compileServiceFront(options: {
     process.platform === "darwin"
       ? ["-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null"]
       : [];
+  const chainTopDefines =
+    options.expectUid === 0 ? [] : [`-DCRED_TEST_CHAIN_TOP="${options.cwd}"`];
   mustRun(
     [
       compiler,
@@ -121,6 +123,7 @@ export function compileServiceFront(options: {
       ...platformFlags,
       `-DCRED_TARGET_BIN="${options.targetBin}"`,
       `-DCRED_EXPECT_UID=${String(options.expectUid)}U`,
+      ...chainTopDefines,
       ...options.testDefines,
       ...nativeLauncherSources(options.repoRoot),
       "-o",

@@ -431,7 +431,11 @@ function compileAndAnalyzeProblems(
       ? [
           "check:native: clang is unavailable on macOS. Repair: install Xcode Command Line Tools with xcode-select --install, then rerun bun run check:native.",
         ]
-      : [];
+      : platform === "linux"
+        ? [
+            "check:native: no C compiler (clang, cc, or gcc) is available on Linux. Repair: install clang or gcc, then rerun bun run check:native.",
+          ]
+        : [];
   }
   const tempDir = mkdtempSync(join(tmpdir(), "ac-check-native-"));
   try {

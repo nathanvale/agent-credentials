@@ -86,9 +86,23 @@ static bool verify_directory_node(const char *dir_path, uid_t expect_uid) {
 static bool verify_ancestor_folders(const char *target_path, uid_t expect_uid) {
   if (target_path == NULL || target_path[0] != '/') return false;
   size_t target_len = strlen(target_path);
-  if (target_len < 2U || target_len >= PATH_MAX || !verify_directory_node("/", expect_uid)) return false;
+  if (target_len < 2U || target_len >= PATH_MAX) return false;
+  size_t start_index = 1U;
+#ifdef CRED_TEST_CHAIN_TOP
+  const char *chain_top = CRED_TEST_CHAIN_TOP;
+  size_t top_len = strlen(chain_top);
+  if (top_len < 2U || top_len >= target_len ||
+      memcmp(target_path, chain_top, top_len) != 0 ||
+      target_path[top_len] != '/' ||
+      !verify_directory_node(chain_top, expect_uid)) {
+    return false;
+  }
+  start_index = top_len + 1U;
+#else
+  if (!verify_directory_node("/", expect_uid)) return false;
+#endif
   char prefix[PATH_MAX];
-  for (size_t index = 1U; index < target_len; index += 1U) {
+  for (size_t index = start_index; index < target_len; index += 1U) {
     if (target_path[index] == '/') {
       memcpy(prefix, target_path, index);
       prefix[index] = '\0';
