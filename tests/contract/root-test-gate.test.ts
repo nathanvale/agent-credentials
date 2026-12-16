@@ -252,11 +252,18 @@ describe("root-coverage gate: this repository's root tests and the jobs that run
         title: launchdTitle,
         platforms: ["darwin"],
       },
-      {
+      ...[
+        "a Service launch is journalled under a root-only-private Service state folder that holds its ledger",
+        "an edited launchd job naming root's group and another user's environment still runs the server as the Service user",
+        "an edited launchd job naming another user starts a front that is not root: no server starts and no Service state is written",
+        unknownUserTitle,
+        "launchd restarts a failing Service rule until its fifth launch, then the Service front writes a crash-loop marker and later starts read nothing",
+        "a missing secret is started exactly once: the Service front leaves a secret-missing marker and launchd's restarts read nothing",
+      ].map((title) => ({
         file: "service-launch-root.test.ts",
-        title: unknownUserTitle,
+        title,
         platforms: ["darwin"],
-      },
+      })),
     ]);
   });
 

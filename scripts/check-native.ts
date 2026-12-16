@@ -8,6 +8,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { declarationHits, readGlossary } from "./glossary.ts";
+import { repositoryGlossaryText } from "./glossary-map.ts";
 import {
   checkSecretZeroization,
   extractCComments,
@@ -82,9 +83,16 @@ export function nativeLauncherSources(root: string): string[] {
     "root-chain.c",
     "keychain-pipe-frame.c",
     "launch-plan-frame.c",
+    "launch-ledger.c",
     "service-front.c",
     "native-launcher.c",
   ].map((name) => join(root, "native", name));
+}
+
+export function keychainProvisionerSources(root: string): string[] {
+  return ["root-chain.c", "keychain-path.c", "keychain-provisioner.c"].map(
+    (name) => join(root, "native", name),
+  );
 }
 
 function secretZeroizationProblems(
@@ -112,7 +120,9 @@ function headerNamingProblems(
 ): string[] {
   const headers = files.filter((file) => file.endsWith(".h"));
   if (headers.length === 0) return [];
-  const glossaryText = readFileSync(join(root, "GLOSSARY.md"), "utf8");
+  const glossaryText = repositoryGlossaryText(root, (path) =>
+    readFileSync(join(root, path), "utf8"),
+  );
   const plainText = readFileSync(join(root, plainWordsFile), "utf8");
   const glossary = readGlossary(glossaryText);
   const words = readNameWords(glossaryText, plainText);
@@ -209,6 +219,7 @@ function compileAndAnalyzeDarwin(
   const rootChainSource = join(root, "native", "root-chain.c");
   const launcherSource = join(root, "native", "native-launcher.c");
   const serviceFrontSource = join(root, "native", "service-front.c");
+  const keychainPathSource = join(root, "native", "keychain-path.c");
   const provisionerSource = join(root, "native", "keychain-provisioner.c");
   const sharedSources = existsSync(rootChainSource) ? [rootChainSource] : [];
   const targetDefine =
@@ -261,14 +272,29 @@ function compileAndAnalyzeDarwin(
       plistPath: join(tempDir, "service-front.plist"),
     },
     {
+      source: keychainPathSource,
+      label: "native/keychain-path.c",
+      compileCommand: [
+        ccPath,
+        ...openSsfC17Flags,
+        "-c",
+        keychainPathSource,
+        "-o",
+        join(tempDir, "keychain-path.o"),
+      ],
+      analyzeFlags: [],
+      plistPath: join(tempDir, "keychain-path.plist"),
+    },
+    {
       source: provisionerSource,
       label: "native/keychain-provisioner.c",
       compileCommand: [
         ccPath,
         ...openSsfC17Flags,
         restrictFlag,
-        ...sharedSources,
-        provisionerSource,
+        ...keychainProvisionerSources(root).filter((source) =>
+          existsSync(source),
+        ),
         "-o",
         join(tempDir, "keychain-provisioner"),
       ],

@@ -4,6 +4,7 @@
 #include "service-front.h"
 
 #include "keychain-pipe-frame.h"
+#include "launch-ledger.h"
 #include "root-chain.h"
 
 #include <errno.h>
@@ -24,6 +25,16 @@
 #include <stdio.h>
 #endif
 
+#if defined(CRED_TEST_SERVICE_USER_SELF) && !defined(CRED_TEST_SERVICE_STATE_FOLDER)
+#error "A test Service front that stays its own user needs CRED_TEST_SERVICE_STATE_FOLDER."
+#endif
+
+#ifdef CRED_TEST_SERVICE_STATE_FOLDER
+#define SERVICE_STATE_FOLDER CRED_TEST_SERVICE_STATE_FOLDER
+#else
+#define SERVICE_STATE_FOLDER "/private/var/lib/agent-credentials/service-state"
+#endif
+
 #define ANSWER_READY 0x10U
 #define ANSWER_FAILED 0x11U
 #define FRONT_EXIT 3
@@ -31,6 +42,8 @@
 #define ENVIRONMENT_CAPACITY 8U
 
 static LaunchPlan launch_plan;
+static const char *front_label = NULL;
+static uid_t front_uid = (uid_t)0U;
 
 LaunchPlan *service_front_plan(void) {
   return &launch_plan;
@@ -103,9 +116,17 @@ static int open_log(const LaunchPlan *plan) {
   return fd;
 }
 
+/* Interface: The pid file is checked before it is emptied, so a pipe, a
+ * device or a second name for another file is refused untouched. */
 static int write_pid_file(const LaunchPlan *plan) {
-  int fd = open(plan->pid_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+  int fd = open(plan->pid_path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
   if (fd < 0) return -1;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1U ||
+      fcntl(fd, F_SETFL, O_WRONLY) != 0 || ftruncate(fd, 0) != 0) {
+    (void)close(fd);
+    return -1;
+  }
   uint8_t digits[24];
   size_t used = sizeof(digits);
   digits[--used] = (uint8_t)'\n';
@@ -150,6 +171,64 @@ static void record_failure(const char *cause) {
   root_chain_record_cause("credentials: the Service front could not start the program (");
   root_chain_record_cause(cause);
   root_chain_record_cause("). Repair: fix what the cause names, then let launchd or systemd start the Service rule again.\n");
+}
+
+static bool front_is_root(void) {
+#ifdef CRED_TEST_SERVICE_USER_SELF
+  return true;
+#else
+  return geteuid() == (uid_t)0U;
+#endif
+}
+
+static const char *read_label(int argument_count, const char *const *arguments) {
+  const char *label = NULL;
+  for (int index = 1; index < argument_count; index += 1) {
+    const char *token = arguments[index];
+    const char *value = NULL;
+    if (token == NULL || strcmp(token, "--") == 0) break;
+    if (strcmp(token, "--deadline-ms") == 0) {
+      index += 1;
+    } else if (strcmp(token, "--label") == 0) {
+      index += 1;
+      if (index >= argument_count || arguments[index] == NULL) return NULL;
+      value = arguments[index];
+    } else if (strncmp(token, "--label=", 8U) == 0) {
+      value = token + 8U;
+    }
+    if (value != NULL) {
+      if (label != NULL) return NULL;
+      label = value;
+    }
+  }
+  return label;
+}
+
+bool service_front_safe_launch(
+    int argument_count,
+    const char *const *arguments,
+    uid_t expect_uid,
+    int *exit_code) {
+  if (!front_is_root()) return true;
+  const char *label = read_label(argument_count, arguments);
+  LaunchLedgerRead ledger = label == NULL
+      ? LAUNCH_LEDGER_UNSAFE
+      : launch_ledger_read(SERVICE_STATE_FOLDER, label, expect_uid);
+  if (ledger == LAUNCH_LEDGER_OPEN) {
+    front_label = label;
+    front_uid = expect_uid;
+    return true;
+  }
+  if (ledger == LAUNCH_LEDGER_REFUSED) {
+    root_chain_record_cause(
+        "credentials: a Refused marker stops this Service rule, so no secret was read. Repair: fix what the marker's cause names, then as root remove refused/<label> and ledger/<label> under " SERVICE_STATE_FOLDER ".\n");
+    *exit_code = 0;
+    return false;
+  }
+  root_chain_record_cause(
+      "credentials: the Service front could not check its Refused marker and launch ledger (label-or-state-unsafe), so no secret was read. Repair: pass exactly one --label and make " SERVICE_STATE_FOLDER " a root-owned 0700 folder under root-owned folders.\n");
+  *exit_code = FRONT_EXIT;
+  return false;
 }
 
 static int give_up(int pipe_fd, pid_t release_pid, int pid_fd, const char *cause) {
@@ -233,7 +312,14 @@ int service_front_launch(int pipe_fd, pid_t release_pid) {
     return reap_release(release_pid);
   }
   pause_point("plan-read");
-  if (plan->refused) return give_up(pipe_fd, release_pid, -1, plan->cause);
+  if (plan->refused) {
+    if (plan->permanent && front_label != NULL &&
+        !refused_marker_record(SERVICE_STATE_FOLDER, front_label, plan->cause, front_uid)) {
+      root_chain_record_cause(
+          "credentials: the Service front could not write the Refused marker (marker-unwritable). Repair: make " SERVICE_STATE_FOLDER " a root-owned 0700 folder.\n");
+    }
+    return give_up(pipe_fd, release_pid, -1, plan->cause);
+  }
 
   uid_t uid = (uid_t)0U;
   gid_t gid = (gid_t)0U;

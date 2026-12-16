@@ -5,7 +5,11 @@ import {
   formatBuildError,
   refuseUnusableOutput,
 } from "./build-release-output.ts";
-import { nativeLauncherSources, openSsfC17Flags } from "./check-native.ts";
+import {
+  keychainProvisionerSources,
+  nativeLauncherSources,
+  openSsfC17Flags,
+} from "./check-native.ts";
 import {
   releaseSigningIdentifier,
   runToolSync,
@@ -330,16 +334,13 @@ function buildMacOsProvisioner(
   provisionerOutfile: string,
   clangPath: string,
 ): BuildReleaseResult | undefined {
-  const rootChainSource = join(repoRoot, "native", "root-chain.c");
-  const provisionerSource = join(repoRoot, "native", "keychain-provisioner.c");
   const compiled = runToolSync(
     [
       clangPath,
       ...openSsfC17Flags,
       "-Wl,-sectcreate,__RESTRICT,__restrict,/dev/null",
       `-DCRED_EXPECT_UID=${String(options.expectUid)}U`,
-      rootChainSource,
-      provisionerSource,
+      ...keychainProvisionerSources(repoRoot),
       "-o",
       provisionerOutfile,
     ],

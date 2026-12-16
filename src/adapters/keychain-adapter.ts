@@ -340,9 +340,15 @@ export function buildKeychainAdapter(settings: {
     readSecret: async (
       reference: SecretReference,
       scopeSettings: SecretScopeSettings,
+      _programs: ProgramsCapability,
+      limit?: { readonly remainingMilliseconds: number },
     ): Promise<SecretRead> => {
       if (scopeSettings.adapter !== "keychain")
         return { kind: "unavailable", reason: "adapter-mismatch" };
+      const readTimeoutMilliseconds = Math.min(
+        timing.readTimeoutMilliseconds,
+        limit?.remainingMilliseconds ?? timing.readTimeoutMilliseconds,
+      );
       const parsed = readKeychainScopeReference(
         reference.value,
         scopeSettings.service,
@@ -354,7 +360,7 @@ export function buildKeychainAdapter(settings: {
           pipe: settings.keychainPipe,
           service: parsed.service,
           account: parsed.account,
-          timeoutMilliseconds: timing.readTimeoutMilliseconds,
+          timeoutMilliseconds: readTimeoutMilliseconds,
           platform,
         });
       }
@@ -366,11 +372,11 @@ export function buildKeychainAdapter(settings: {
           readKeychainValue({
             service: parsed.service,
             account: parsed.account,
-            timeoutMilliseconds: timing.readTimeoutMilliseconds,
+            timeoutMilliseconds: readTimeoutMilliseconds,
             maxBytes: securityOutputLimitBytes,
           }),
         ),
-        timing.readTimeoutMilliseconds,
+        readTimeoutMilliseconds,
       );
       if (outcome.kind === "timed-out")
         return { kind: "unavailable", reason: "keychain-timeout" };

@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { launchPlanField } from "../support/launch-plan-fixtures.ts";
 import {
+  agentScopeName,
   buildServiceFrontDouble,
   fixtureServiceLabel,
   runServiceLaunchCommand,
@@ -157,7 +159,7 @@ describe("serviceRules in the credential policy", () => {
   ];
 
   test.each(faults)(
-    "%s is refused as an invalid policy",
+    "%s is refused as an invalid policy, no secret is read, and the Service front is told the refusal is permanent",
     async (_title, plant) => {
       await withWorkspace(async (workspace) => {
         const front = buildServiceFrontDouble([{ kind: "ready" }]);
@@ -173,7 +175,16 @@ describe("serviceRules in the credential policy", () => {
           causeCode: "DOMAIN_CREDENTIALS_POLICY_INVALID",
           outcome: "refused",
         });
-        expect(front.handed).toEqual([]);
+        expect(ran.secretReads).toBe(0);
+        expect(front.handed).toEqual([
+          [
+            [
+              launchPlanField.outcome,
+              `01${Buffer.from("policy-invalid").toString("hex")}`,
+            ],
+            [launchPlanField.end, "00000001"],
+          ],
+        ]);
       });
     },
   );
@@ -192,8 +203,8 @@ describe("serviceRules in the credential policy", () => {
               cwd: workspace.workingFolder,
               secrets: [
                 {
-                  scope: "mem-scope",
-                  reference: workspace.secretReference,
+                  scope: agentScopeName,
+                  reference: `memory://${agentScopeName}/agent-key`,
                 },
               ],
             },

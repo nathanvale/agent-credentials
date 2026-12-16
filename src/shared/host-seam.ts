@@ -8,7 +8,8 @@ import type {
 } from "agent-cli-kernel";
 import { programDetails } from "agent-cli-kernel/addons/programs";
 import type { AdapterRegistry } from "./credential-adapter.ts";
-import type { ServiceFrontSeam } from "./launch-plan.ts";
+import type { ServiceFrontSeam, ServiceUser } from "./launch-plan.ts";
+import type { ServiceUserRead } from "./owner-chain.ts";
 import {
   type AbsolutePath,
   type PolicyDigest,
@@ -25,6 +26,10 @@ export type HostSeam = {
   readonly chainTop: AbsolutePath;
   readonly platform: NodeJS.Platform;
   readonly now?: () => number;
+  readonly epochSeconds: () => number;
+  readonly readServiceUser?: (
+    serviceUser: ServiceUser,
+  ) => Promise<ServiceUserRead>;
 };
 
 export type BuildSettings = {
@@ -45,6 +50,7 @@ export type BuildSettings = {
 export type ServiceFolders = {
   readonly log: AbsolutePath;
   readonly run: AbsolutePath;
+  readonly state: AbsolutePath;
 };
 
 export function buildChildEnvironment(
@@ -148,5 +154,6 @@ export function buildHostSeam(): HostSeam {
     chainTop: requireAbsolutePath("/", "chainTop"),
     platform: process.platform,
     now: () => performance.now(),
+    epochSeconds: () => Math.floor(Date.now() / 1_000),
   };
 }

@@ -82,7 +82,7 @@ describe.if(process.platform === "darwin" && !runsAsRoot)(
       const label = frontLabel.starts;
       const logFile = join(ws.logFolder, `${label}.log`);
       const pidFile = join(ws.runFolder, `${label}.pid`);
-      const startedBefore = startedServiceLaunches(ws.stateRoot).length;
+      const startedBefore = startedServiceLaunches(ws).length;
 
       const run = startServiceFront(ws, ws.frontBin, label);
       try {
@@ -123,9 +123,7 @@ describe.if(process.platform === "darwin" && !runsAsRoot)(
         });
         expect(output).not.toContain(ws.secretValue);
         expect(await run.standardError).toBe("");
-        expect(startedServiceLaunches(ws.stateRoot)).toHaveLength(
-          startedBefore + 1,
-        );
+        expect(startedServiceLaunches(ws)).toHaveLength(startedBefore + 1);
       } finally {
         expect(await stopServiceFront(run)).toBe(0);
       }
@@ -152,12 +150,6 @@ describe.if(process.platform === "darwin" && !runsAsRoot)(
       string,
       (ws: ServiceFrontWorkspace, label: string) => () => void,
     ])[] = [
-      [frontLabel.noExecutable, "executable-missing", () => () => undefined],
-      [
-        frontLabel.noWorkingFolder,
-        "working-folder-unavailable",
-        () => () => undefined,
-      ],
       [
         frontLabel.linkedLog,
         "log-unavailable",
@@ -222,16 +214,16 @@ describe.if(process.platform === "darwin" && !runsAsRoot)(
         const ws = requireWorkspace();
         const pidFile = join(ws.runFolder, `${label}.pid`);
         const check = plant(ws, label);
-        const startedBefore = startedServiceLaunches(ws.stateRoot).length;
+        const startedBefore = startedServiceLaunches(ws).length;
 
         const run = startServiceFront(ws, ws.frontBin, label);
         try {
           expect(await run.exited).toBe(3);
           const envelope = envelopeOf(await run.standardOutput);
           expect(envelope.result).toMatchObject({
-            causeCode: "DOMAIN_CREDENTIALS_SERVICE_HANDOFF_FAILED",
+            causeCode: "DOMAIN_CREDENTIALS_SERVICE_LAUNCH_FAILED",
             outcome: "failed",
-            transactionState: "unknown",
+            transactionState: "completed",
           });
           expect(envelope.message).toContain(
             `could not start the program (${cause})`,
@@ -241,9 +233,7 @@ describe.if(process.platform === "darwin" && !runsAsRoot)(
           expect(standardError).toContain("Repair:");
           expect(standardError).not.toContain(ws.secretValue);
           expect(existsSync(ws.reportPath(label))).toBe(false);
-          expect(startedServiceLaunches(ws.stateRoot)).toHaveLength(
-            startedBefore,
-          );
+          expect(startedServiceLaunches(ws)).toHaveLength(startedBefore);
           if (cause !== "pid-file-unavailable" && existsSync(pidFile)) {
             expect(readFileSync(pidFile, "utf8")).toBe("");
           }
@@ -350,6 +340,9 @@ describe("Service front source gates", () => {
     "CRED_TEST_PAUSE_FOLDER",
     "CRED_TEST_SERVICE_USER_SELF",
     "CRED_TEST_KEYCHAIN_PATH",
+    "CRED_TEST_SYSTEM_KEYCHAIN_PATH",
+    "CRED_TEST_SERVICE_STATE_FOLDER",
+    "CRED_TEST_CLOCK_SECONDS",
     "BUILD_KEYCHAIN_SECRET_VALUE",
     "in-memory-test",
   ] as const;

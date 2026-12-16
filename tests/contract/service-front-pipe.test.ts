@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { buildInMemoryTestAdapter } from "../../src/adapters/in-memory-test-adapter.ts";
 import { buildKeychainPipe } from "../../src/adapters/keychain-pipe.ts";
@@ -60,7 +67,7 @@ function scriptedFront(options: {
 }
 
 function refusedFrames(): ReturnType<typeof buildRefusalFrames> {
-  return buildRefusalFrames("secret-missing");
+  return buildRefusalFrames({ kind: "permanent", cause: "secret-missing" });
 }
 
 describe("Service front hand-off over the Keychain pipe", () => {
@@ -171,10 +178,21 @@ describe("Release build wiring of the Service front", () => {
   async function runReleaseServiceLaunch(adoptPipe: boolean): Promise<{
     readonly output: string;
     readonly written: Uint8Array;
+    readonly serviceJournalHolds: boolean;
+    readonly anchorStateHolds: boolean;
   }> {
     const fixture = createTrustAnchorFixture("ac8-release-service-");
     try {
       const reference = "memory://mem-scope/server-key";
+      const serviceFolder = join(fixture.chainTop, "service");
+      const workingFolder = join(serviceFolder, "work");
+      const executable = join(serviceFolder, "server");
+      const serviceState = join(serviceFolder, "service-state");
+      mkdirSync(workingFolder, { recursive: true });
+      writeFileSync(executable, Uint8Array.of(0xcf, 0xfa, 0xed, 0xfe));
+      chmodSync(executable, 0o755);
+      const underChainTop = (path: string): boolean =>
+        path === fixture.chainTop || path.startsWith(`${fixture.chainTop}/`);
       writeFileSync(
         fixture.policyPath,
         JSON.stringify({
@@ -184,8 +202,8 @@ describe("Release build wiring of the Service front", () => {
             {
               label: "release-server",
               name: "Release wiring server",
-              executable: join(fixture.root, "server"),
-              cwd: fixture.workingFolder,
+              executable,
+              cwd: workingFolder,
               secrets: [
                 {
                   scope: "mem-scope",
@@ -212,21 +230,40 @@ describe("Release build wiring of the Service front", () => {
           userHome: requireAbsolutePath(fixture.userHome, "userHome"),
           callerFolder: () => fixture.root,
           environment: {},
+          epochSeconds: () => 1_765_843_200,
           uid: 0,
-          ownerUidForPath: fixture.ownerUidForPath,
+          ownerUidForPath: (path, statUid) =>
+            underChainTop(path) ? 0 : fixture.ownerUidForPath(path, statUid),
           chainTop: requireAbsolutePath(fixture.chainTop, "chainTop"),
           platform: "darwin",
+          readServiceUser: () => Promise.resolve({ kind: "found", uid: 4_242 }),
         },
         {
           trustAnchorPath: requireAbsolutePath(fixture.anchorPath, "anchor"),
           adapters: new Map([[adapter.name, adapter]]),
           keychainPipe: scripted.pipe,
+          serviceFolders: {
+            log: requireAbsolutePath(join(serviceFolder, "log"), "log"),
+            run: requireAbsolutePath(join(serviceFolder, "run"), "run"),
+            state: requireAbsolutePath(serviceState, "state"),
+          },
           writeStdout: (text) => {
             output += text;
           },
         },
       );
-      return { output, written: scripted.written() };
+      const holdsOperations = (stateRoot: string): boolean =>
+        ["operations", "settled"].some(
+          (shelf) =>
+            existsSync(join(stateRoot, shelf)) &&
+            readdirSync(join(stateRoot, shelf)).length > 0,
+        );
+      return {
+        output,
+        written: scripted.written(),
+        serviceJournalHolds: holdsOperations(join(serviceState, "journal")),
+        anchorStateHolds: holdsOperations(fixture.stateRoot),
+      };
     } finally {
       rmSync(fixture.root, { recursive: true, force: true });
     }
@@ -239,6 +276,14 @@ describe("Release build wiring of the Service front", () => {
     expect(ran.output).not.toContain("release-wiring-secret");
     expect(ran.written[0]).toBe(0x03);
     expect(Buffer.from(ran.written).includes("RELEASE_SERVER_KEY")).toBe(true);
+  });
+
+  test("the Release build journals a Service launch under the Service state folder, not under the trust anchor's state folder", async () => {
+    const ran = await runReleaseServiceLaunch(true);
+    expect({
+      serviceJournalHolds: ran.serviceJournalHolds,
+      anchorStateHolds: ran.anchorStateHolds,
+    }).toEqual({ serviceJournalHolds: true, anchorStateHolds: false });
   });
 
   test("with no adopted Keychain pipe, the Release build refuses because no Service front waits, and writes nothing to the pipe", async () => {

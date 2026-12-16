@@ -32,7 +32,7 @@ bun run build:release --out-dir "${BUILD_DIR}"
 
 The **Native launcher** replaces the retired macOS `zsh` **Launch shim** (see [ADR 0003](adr/0003-native-launcher.md)). It links only `libSystem`, scrubs its environment to empty before lazily loading `CoreFoundation` and `Security` via `dlopen`, verifies the **Root chain** of `/usr/local/libexec/agent-credentials/credentials-bin`, launches `credentials-bin` with an empty environment, and serves Keychain lookups over the private FD 3 **Keychain pipe**.
 
-The same build also compiles the **Keychain provisioner** (`native/keychain-provisioner.c`) as `credentials-provisioner`.
+The same build also compiles the **Keychain provisioner** (`native/keychain-provisioner.c`, `native/keychain-path.c`) as `credentials-provisioner`.
 
 Local builds default to ad-hoc signing (`--sign -`), which changes each binary's `cdhash` on rebuild, so every rebuild needs Keychain items re-provisioned (Section 7). Releases cut by `.github/workflows/release.yml` (none published yet) are Developer ID signed and notarized, keep a stable Keychain identity across upgrades, and install with the **Host installer**; see the [Release Runbook](release-archive.md).
 
@@ -240,3 +240,7 @@ The `local-macos` **Trust anchor** and **Native launcher** harden policy custody
 - **Same-UID Keychain item deletion and ad-hoc `cdhash` re-pinning:** macOS allows a same-UID process to delete a login Keychain item (mitigated by re-provisioning), and ad-hoc local rebuilds change `cdhash`, so items need re-provisioning after each rebuild. Developer ID releases avoid the re-pinning but accept that any launcher signed with the production identifier satisfies the ACL ([ADR 0004](adr/0004-release-archive.md)).
 - **No cryptographic `credentials-bin` binary-identity binding:** Neither the **Trust anchor** nor **Native launcher**'s `verify_target_custody` (`native/native-launcher.c`) cryptographically binds `credentials-bin` by `cdhash` or signature; it verifies root ownership, non-writable permissions, regular file type, and the `O_NOFOLLOW` ancestor chain.
 - **Writable approved programs and Working folders:** User-owned approved programs and **Working folders** remain writable by same-UID processes unless they are **Root-owned** (`validateProgramCustody` accepts `uid 0`). Install approved programs under a **Root-owned** folder where possible.
+
+## 8. Service Rules
+
+A **Service rule** needs its own host setup: custody of the server binary and its **Working folder**, an approved token source (`macos-system-keychain` in the **System keychain** or a root-owned mode `0400` `host-secret-file`), and a **Service state folder**. See the [Service Rules Setup Guide](service-rules.md).

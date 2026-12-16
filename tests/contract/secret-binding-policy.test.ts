@@ -414,7 +414,10 @@ describe("secret binding policy parsing and tagged structural failures", () => {
         root,
         "policy",
         {
-          scopes: { "mem-scope": { adapter: "in-memory-test" } },
+          scopes: {
+            "mem-scope": { adapter: "in-memory-test" },
+            "service-scope": { adapter: "in-memory-test" },
+          },
           rules: [
             {
               label: "access-one",
@@ -440,8 +443,8 @@ describe("secret binding policy parsing and tagged structural failures", () => {
               cwd: dirs.workingFolder,
               secrets: [
                 {
-                  scope: "mem-scope",
-                  reference: "memory://mem-scope/k2",
+                  scope: "service-scope",
+                  reference: "memory://service-scope/k2",
                   delivery: { kind: "env", variable: "KEY_TWO" },
                 },
               ],

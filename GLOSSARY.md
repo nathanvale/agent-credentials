@@ -49,14 +49,6 @@ One approved binding that is part of a **Credential policy**, uniquely identifie
 Approval here means an exact match in the **Credential policy**, not a single-use **Grant** from the kernel's **Approval add-on**.
 _Avoid_: rule (unqualified); grant (owned by the kernel's approval add-on); allowance, entry
 
-**Service rule**:
-Approved binding in a **Credential policy** for a long-running program that launchd or systemd starts and restarts, shaped like an **Access rule** but with no timeout, run by a **Service front** as its own **Service user**, with environment-variable **Secret delivery** only; an agent never starts one; see also **Service launch**.
-_Avoid_: service access rule, daemon rule, no-timeout rule
-
-**Service user**:
-The dedicated operating-system account (`_ac-<label>`) agent-credentials runs a **Service rule**'s program as, never an agent's account; see also **Runner user** and **Broker user**.
-_Avoid_: daemon user, runner (unqualified), service account (a 1Password term)
-
 **Secret delivery**:
 The channel by which an approved program receives one secret from an **Access rule** or **Service rule**, either standard input or one named environment variable, with at most one standard-input delivery per rule; see also **Read-once secret**.
 Here Secret delivery means the transfer channel, not software delivery or the runtime event of passing the secret.
@@ -199,30 +191,6 @@ The `credentials exec` changing command that executes an approved program with a
 
 **Pending case**:
 A held or unresolved **Credential execution** case reported by `credentials pending`; a **Service launch** is never one.
-
-**Service launch**:
-One start of a **Service rule**'s program by `credentials service launch`, recorded as a single closed journal record; a refused start leaves a **Refused marker** instead; see also **Pending case**.
-_Avoid_: service run, service case
-
-**Service front**:
-The **Native launcher** in its service mode: started by launchd or systemd as root, it gets a **Service rule**'s **Launch plan** from `credentials`, switches to the **Service user** and becomes the program; see also **Service launch**.
-_Avoid_: service wrapper, final stage, handover hook
-
-**Launch plan**:
-The framed record `credentials service launch` returns to the **Service front** over the **Keychain pipe**: an outcome, the **Service user**, log file, pid file, **Working folder**, executable, arguments, delivery names and secret values, closed by a count; the **Service front** answers it with a **Launch acknowledgement**.
-_Avoid_: launch spec, start plan, handoff payload
-
-**Launch acknowledgement**:
-The **Service front**'s answer to a **Launch plan** over the **Keychain pipe**: `ready` once the user switch is verified and the executable check has passed, or `failed` with its cause; `credentials` records a started **Service launch** only after `ready`.
-_Avoid_: ack (in prose), launch reply, handoff result
-
-**Pause point**:
-A named place in a test build of the **Service front** where it stops, marks itself reached and waits for the test to resume it, so a secret scan can inspect a real **Service launch** part way through; a test-only compile-time define adds it, and no **Release build** carries one.
-_Avoid_: breakpoint, sync point, sleep (for a pause point)
-
-**Refused marker**:
-A root-owned record that a **Service rule**'s last start was refused, with its cause; later starts read no secret until `service restart` clears it.
-_Avoid_: failure flag, lock file
 
 **1Password ID**:
 A 26-character lowercase base32 (`[a-z2-7]{26}`) 1Password vault, item, or account identifier (`OnePasswordId` in code), held only in a host-owned **Credential policy** or **Tool secret map** and refused in tracked files and commit history; distinct from a **Desktop-app adapter** scope's `account` (`OnePasswordAccount`), which accepts any non-flag account identifier, shorthand, or UUID passed to `op --account`.

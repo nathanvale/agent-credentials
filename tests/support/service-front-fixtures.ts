@@ -41,6 +41,8 @@ export const pausePointNames = [
   "before-exec",
 ] as const;
 
+export const frontClockSeconds = 1_765_843_200;
+
 const eventTimeoutMilliseconds = 30_000;
 
 export type ServiceFrontWorkspace = {
@@ -49,6 +51,7 @@ export type ServiceFrontWorkspace = {
   readonly uid: number;
   readonly gid: number;
   readonly stateRoot: string;
+  readonly serviceState: string;
   readonly diagnosticsHome: string;
   readonly logFolder: string;
   readonly runFolder: string;
@@ -75,7 +78,17 @@ export function mustRun(command: readonly string[], cwd: string): void {
   }
 }
 
-function compileServiceFront(options: {
+export function frontStateDefines(
+  serviceState: string,
+  clockSeconds: number = frontClockSeconds,
+): readonly string[] {
+  return [
+    `-DCRED_TEST_SERVICE_STATE_FOLDER="${serviceState}"`,
+    `-DCRED_TEST_CLOCK_SECONDS=${String(clockSeconds)}LL`,
+  ];
+}
+
+export function compileServiceFront(options: {
   readonly repoRoot: string;
   readonly cwd: string;
   readonly outfile: string;
@@ -112,29 +125,37 @@ function compileServiceFront(options: {
   );
 }
 
-function compileServiceFrontTestBin(options: {
+export function compileServiceFrontTestBin(options: {
   readonly root: string;
   readonly outfile: string;
   readonly policyPath: string;
   readonly secretValue: string;
   readonly workspace: Pick<
     ServiceFrontWorkspace,
-    "stateRoot" | "diagnosticsHome" | "logFolder" | "runFolder"
+    "stateRoot" | "serviceState" | "diagnosticsHome" | "logFolder" | "runFolder"
   >;
   readonly hostUid?: number;
+  readonly keychainRecordFile?: string;
+  readonly opPath?: string;
 }): void {
   const compiled = compileTestBinary({
     cwd: options.root,
     outfile: options.outfile,
     policyPath: options.policyPath,
     stateRoot: options.workspace.stateRoot,
-    opPath: join("/", "bin", "false"),
+    opPath: options.opPath ?? join("/", "bin", "false"),
     opSha256: "0".repeat(64),
     keychainSecretValue: options.secretValue,
+    ...(options.keychainRecordFile === undefined
+      ? {}
+      : { keychainRecordFile: options.keychainRecordFile }),
     extraDefines: {
       BUILD_DIAGNOSTICS_HOME: options.workspace.diagnosticsHome,
       BUILD_SERVICE_LOG_FOLDER: options.workspace.logFolder,
       BUILD_SERVICE_RUN_FOLDER: options.workspace.runFolder,
+      BUILD_SERVICE_STATE_FOLDER: options.workspace.serviceState,
+      BUILD_ROOT_OWNED_FOLDER: options.root,
+      BUILD_EPOCH_SECONDS: String(frontClockSeconds),
       ...(options.hostUid === undefined
         ? {}
         : { BUILD_HOST_UID: String(options.hostUid) }),
@@ -203,23 +224,46 @@ function servicePolicyOf(
   };
 }
 
-export function setupServiceFrontWorkspace(
-  repoRoot: string,
-): ServiceFrontWorkspace {
-  const root = realpathSync(testFolder("ac8-service-front-"));
+export function frontFolders(root: string): {
+  readonly stateRoot: string;
+  readonly serviceState: string;
+  readonly diagnosticsHome: string;
+  readonly logFolder: string;
+  readonly runFolder: string;
+  readonly workingFolder: string;
+} {
+  return {
+    stateRoot: join(root, "state"),
+    serviceState: join(root, "service-state"),
+    diagnosticsHome: join(root, "diagnostics-home"),
+    logFolder: join(root, "log"),
+    runFolder: join(root, "run"),
+    workingFolder: join(root, "work"),
+  };
+}
+
+export function makeFrontRoot(prefix: string): {
+  readonly root: string;
+  readonly uid: number;
+  readonly gid: number;
+} {
+  const root = realpathSync(testFolder(prefix));
   chmodSync(root, 0o700);
   const uid = process.getuid?.();
   const gid = process.getgid?.();
   if (uid === undefined || gid === undefined) {
     throw new Error("The Service front tests need a POSIX user and group.");
   }
+  return { root, uid, gid };
+}
+
+export function setupServiceFrontWorkspace(
+  repoRoot: string,
+): ServiceFrontWorkspace {
+  const { root, uid, gid } = makeFrontRoot("ac8-service-front-");
   const secretValue = generateCanary();
   const folders = {
-    stateRoot: join(root, "state"),
-    diagnosticsHome: join(root, "diagnostics-home"),
-    logFolder: join(root, "log"),
-    runFolder: join(root, "run"),
-    workingFolder: join(root, "work"),
+    ...frontFolders(root),
     pauseFolder: join(root, "pause"),
   };
   for (const folder of [
@@ -293,6 +337,7 @@ export function setupServiceFrontWorkspace(
   });
 
   const selfSwitch = "-DCRED_TEST_SERVICE_USER_SELF=1";
+  const stateAndClock = frontStateDefines(folders.serviceState);
   const frontBin = join(root, "credentials");
   const pausingFrontBin = join(root, "credentials-pausing");
   const agentFrontBin = join(root, "credentials-agent");
@@ -302,7 +347,7 @@ export function setupServiceFrontWorkspace(
     outfile: frontBin,
     targetBin: rootBin,
     expectUid: uid,
-    testDefines: [selfSwitch],
+    testDefines: [selfSwitch, ...stateAndClock],
   });
   compileServiceFront({
     repoRoot,
@@ -312,6 +357,7 @@ export function setupServiceFrontWorkspace(
     expectUid: uid,
     testDefines: [
       selfSwitch,
+      ...stateAndClock,
       `-DCRED_TEST_PAUSE_FOLDER="${folders.pauseFolder}"`,
     ],
   });
@@ -321,7 +367,7 @@ export function setupServiceFrontWorkspace(
     outfile: agentFrontBin,
     targetBin: agentBin,
     expectUid: uid,
-    testDefines: [selfSwitch],
+    testDefines: [selfSwitch, ...stateAndClock],
   });
 
   return {
@@ -350,6 +396,7 @@ export function startServiceFront(
   workspace: Pick<ServiceFrontWorkspace, "root">,
   frontBin: string,
   label: string,
+  moreArguments: readonly string[] = [],
 ): FrontRun {
   const child = Bun.spawn(
     [
@@ -362,6 +409,7 @@ export function startServiceFront(
       "launch",
       "--label",
       label,
+      ...moreArguments,
       "--json",
     ],
     {

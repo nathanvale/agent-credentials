@@ -155,7 +155,13 @@ describe("build:release output folder guards", () => {
       const cases = [
         {
           label: "launcher",
-          sources: ["root-chain.c", "root-chain.h", "keychain-provisioner.c"],
+          sources: [
+            "root-chain.c",
+            "root-chain.h",
+            "keychain-path.c",
+            "keychain-path.h",
+            "keychain-provisioner.c",
+          ],
           kept: ["credentials-provisioner"],
         },
         {
@@ -167,6 +173,8 @@ describe("build:release output folder guards", () => {
             "keychain-pipe-frame.h",
             "launch-plan-frame.c",
             "launch-plan-frame.h",
+            "launch-ledger.c",
+            "launch-ledger.h",
             "service-front.c",
             "service-front.h",
             "native-launcher.c",

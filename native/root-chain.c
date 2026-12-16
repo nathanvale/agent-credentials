@@ -66,7 +66,7 @@ static bool verify_directory_node(const char *dir_path, uid_t expect_uid) {
   return ok;
 }
 
-bool root_chain_safe_path(const char *target_path, uid_t expect_uid) {
+static bool verify_ancestor_folders(const char *target_path, uid_t expect_uid) {
   if (target_path == NULL || target_path[0] != '/') return false;
   size_t target_len = strlen(target_path);
   if (target_len < 2U || target_len >= PATH_MAX || !verify_directory_node("/", expect_uid)) return false;
@@ -78,6 +78,23 @@ bool root_chain_safe_path(const char *target_path, uid_t expect_uid) {
       if (!verify_directory_node(prefix, expect_uid)) return false;
     }
   }
+  return true;
+}
+
+bool root_chain_safe_folder(const char *folder_path, uid_t expect_uid) {
+  if (!verify_ancestor_folders(folder_path, expect_uid)) return false;
+  int fd = open(folder_path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) return false;
+  struct stat st;
+  bool ok = fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) &&
+            (st.st_uid == expect_uid || st.st_uid == (uid_t)0U) &&
+            (st.st_mode & 0077U) == 0U;
+  (void)close(fd);
+  return ok;
+}
+
+bool root_chain_safe_path(const char *target_path, uid_t expect_uid) {
+  if (!verify_ancestor_folders(target_path, expect_uid)) return false;
   int fd = open(target_path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
   if (fd < 0) return false;
   struct stat st;

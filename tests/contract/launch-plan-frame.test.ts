@@ -123,7 +123,10 @@ describe.skipIf(cCompiler === null)(
         return splitWireFrames(wire.frames.bytes);
       });
       payloads.push(
-        splitWireFrames(buildRefusalFrames("secret-missing").bytes),
+        splitWireFrames(
+          buildRefusalFrames({ kind: "permanent", cause: "secret-missing" })
+            .bytes,
+        ),
       );
       expect(requireHarness().parsePayloads(payloads)).toEqual([
         ...generated.map(({ raw }) => expectedStartLine(raw)),

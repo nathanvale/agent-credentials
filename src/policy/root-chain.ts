@@ -3,12 +3,12 @@ import {
   closeSync,
   constants,
   fstatSync,
-  lstatSync,
   openSync,
   realpathSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { HostSeam } from "../shared/host-seam.ts";
+import { checkOwnerChainFolders } from "../shared/owner-chain.ts";
 import type {
   AbsolutePath,
   PolicyDigest,
@@ -22,21 +22,6 @@ import {
 type RootOwnedFileRead =
   | { readonly ok: true; readonly text: string }
   | { readonly ok: false };
-
-function isRootOwnedDirectory(
-  directoryPath: string,
-  host: Pick<HostSeam, "ownerUidForPath">,
-): boolean {
-  try {
-    const stat = lstatSync(directoryPath);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
-    if (!checkFilePath(directoryPath)) return false;
-    if (host.ownerUidForPath(directoryPath, stat.uid) !== 0) return false;
-    return (stat.mode & 0o022) === 0;
-  } catch {
-    return false;
-  }
-}
 
 function resolveNativeRealpath(pathValue: string): string | undefined {
   try {
@@ -78,19 +63,7 @@ export function validateRootChain(
   targetFilePath: AbsolutePath,
   host: Pick<HostSeam, "ownerUidForPath" | "chainTop">,
 ): boolean {
-  const top = host.chainTop.value;
-  if (!checkFilePath(top) || targetFilePath.value === top) return false;
-  const prefix = top === "/" ? "/" : `${top}/`;
-  if (!targetFilePath.value.startsWith(prefix)) return false;
-
-  let current = dirname(targetFilePath.value);
-  for (;;) {
-    if (!isRootOwnedDirectory(current, host)) return false;
-    if (current === top) return true;
-    const parent = dirname(current);
-    if (parent === current) return false;
-    current = parent;
-  }
+  return checkOwnerChainFolders(host, targetFilePath).ok;
 }
 
 export function readRootOwnedFile(input: {

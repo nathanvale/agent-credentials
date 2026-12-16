@@ -10,6 +10,7 @@ import {
   type CredentialCommand,
   credentialStation,
   pendingCommandName,
+  serviceLaunchCommandName,
 } from "../shared/credential-causes.ts";
 
 const unchangedCause = "SUCCESS_UNCHANGED" satisfies keyof typeof commonCauses;
@@ -23,6 +24,45 @@ type PendingCaseRow = {
   readonly rule: string | null;
   readonly adapter: string | null;
 };
+
+type UnfinishedOperation = {
+  readonly operationId: string;
+  readonly commandIdentity: string;
+};
+
+type JournalEntry =
+  | ({ readonly kind: "execution-case" } & UnfinishedOperation)
+  | ({ readonly kind: "service-launch" } & UnfinishedOperation);
+
+function readJournalEntry(unfinished: UnfinishedOperation): JournalEntry {
+  const operation = {
+    operationId: unfinished.operationId,
+    commandIdentity: unfinished.commandIdentity,
+  };
+  return unfinished.commandIdentity === serviceLaunchCommandName
+    ? { kind: "service-launch", ...operation }
+    : { kind: "execution-case", ...operation };
+}
+
+function readExecutionCases(
+  unfinished: readonly UnfinishedOperation[],
+): UnfinishedOperation[] {
+  const cases: UnfinishedOperation[] = [];
+  for (const entry of unfinished.map(readJournalEntry)) {
+    switch (entry.kind) {
+      case "execution-case":
+        cases.push(entry);
+        break;
+      case "service-launch":
+        break;
+      default: {
+        const unhandled: never = entry;
+        throw new Error(`Unhandled journal entry: ${String(unhandled)}`);
+      }
+    }
+  }
+  return cases;
+}
 
 type LoadedPendingCases =
   | { readonly ok: true; readonly cases: readonly PendingCaseRow[] }
@@ -39,10 +79,7 @@ function stringField(value: unknown, key: string): string | null {
 
 async function loadPendingCases(
   state: StateAddonInstance,
-  unfinished: readonly {
-    readonly operationId: string;
-    readonly commandIdentity: string;
-  }[],
+  unfinished: readonly UnfinishedOperation[],
 ): Promise<LoadedPendingCases> {
   if (unfinished.length === 0) return { ok: true, cases: [] };
   const rows: (PendingCaseRow | undefined)[] = Array.from(
@@ -159,7 +196,10 @@ export function buildPendingCommand(
         );
       }
 
-      const loaded = await loadPendingCases(state, report.unfinished);
+      const loaded = await loadPendingCases(
+        state,
+        readExecutionCases(report.unfinished),
+      );
       if (!loaded.ok) {
         return context.result(
           {

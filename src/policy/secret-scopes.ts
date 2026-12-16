@@ -41,7 +41,7 @@ function readTokenSource(
   const fields = readRecordMap(value);
   if (fields === undefined) return undefined;
   const kind = fields.get("kind");
-  if (kind === "macos-keychain") {
+  if (kind === "macos-keychain" || kind === "macos-system-keychain") {
     if (!checkRecordKeys(fields, keychainTokenSourceKeys)) return undefined;
     const service = fields.get("service");
     const account = fields.get("account");
@@ -52,7 +52,7 @@ function readTokenSource(
       account.length === 0
     )
       return undefined;
-    return Object.freeze({ kind: "macos-keychain", service, account });
+    return Object.freeze({ kind, service, account });
   }
   if (kind === "host-secret-file") {
     if (!checkRecordKeys(fields, hostFileTokenSourceKeys)) return undefined;

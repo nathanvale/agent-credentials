@@ -245,6 +245,7 @@ describe("release build isolation and compiled binary guards", () => {
         userHome: userHomePath,
         callerFolder: () => callerFolder,
         environment: {},
+        epochSeconds: baseHost.epochSeconds,
         uid: baseHost.uid,
         ownerUidForPath: (path, statUid) =>
           policyChain.ownerUidForPath(path, statUid) === 0 ||
@@ -258,6 +259,7 @@ describe("release build isolation and compiled binary guards", () => {
         userHome: userHomePath,
         callerFolder: () => callerFolder,
         environment: {},
+        epochSeconds: baseHost.epochSeconds,
         uid: baseHost.uid,
         ownerUidForPath: baseHost.ownerUidForPath,
         chainTop: baseHost.chainTop,

@@ -22,6 +22,8 @@ import {
 } from "../support/service-front-fixtures.ts";
 import {
   buildServiceFrontDouble,
+  serviceFoldersOf,
+  serviceLaunchHost,
   setupServiceLaunchWorkspace,
   startedServiceLaunches,
 } from "../support/service-launch-fixtures.ts";
@@ -38,7 +40,7 @@ async function runThreeKeyOpServiceLaunchFailure() {
     const ref3 = makeFixtureOpReference("a", "d", "credential");
     const secret1 = "CANARY_SERVICE_SECRET_ONE";
     const tokenPath = join(workspace.root, "sa-token");
-    writeFileSync(tokenPath, "ops_fixture_token\n", { mode: 0o600 });
+    writeFileSync(tokenPath, "ops_fixture_token\n", { mode: 0o400 });
     const recordFile = join(workspace.root, "op-service-record.jsonl");
     const opDouble = writeExecutableWithSha256(
       join(workspace.root, "op-service-double.ts"),
@@ -103,19 +105,10 @@ process.exit(0);
       opPath: opDouble.path,
       opSha256: opDouble.sha256,
       userHome: join(workspace.root, "home"),
-      ...rootChainHostForPolicy(policyPath, {
-        overrides: new Map([
-          [workspace.workingFolder, 0],
-          [tokenPath, 0],
-          [opDouble.path, 0],
-        ]),
-      }),
+      ...serviceLaunchHost(workspace, 0),
       uid: 0,
       serviceFront: front.seam,
-      serviceFolders: {
-        log: requireAbsolutePath(workspace.logFolder, "log"),
-        run: requireAbsolutePath(workspace.runFolder, "run"),
-      },
+      serviceFolders: serviceFoldersOf(workspace),
     });
     const ran = await runInProcess(
       built.contract,
@@ -124,7 +117,7 @@ process.exit(0);
     return {
       ran,
       frontHanded: front.handed,
-      startedCount: startedServiceLaunches(workspace.stateRoot).length,
+      startedCount: startedServiceLaunches(workspace).length,
       recordsText: await Bun.file(recordFile).text(),
       opVaultId,
       opItem1,
@@ -215,16 +208,11 @@ describe("service launch multi-secret key failure and read limit", () => {
         opPath: join("/", "bin", "false"),
         opSha256: "0".repeat(64),
         userHome: join(workspace.root, "home"),
-        ...rootChainHostForPolicy(policyPath, {
-          overrides: new Map([[workspace.workingFolder, 0]]),
-        }),
+        ...serviceLaunchHost(workspace, 0),
         uid: 0,
         inMemorySecrets: new Map([["memory://mem-scope/present-second", "v2"]]),
         serviceFront: front.seam,
-        serviceFolders: {
-          log: requireAbsolutePath(workspace.logFolder, "log"),
-          run: requireAbsolutePath(workspace.runFolder, "run"),
-        },
+        serviceFolders: serviceFoldersOf(workspace),
       });
       const ran = await runInProcess(
         built.contract,
@@ -276,9 +264,7 @@ describe("service launch multi-secret key failure and read limit", () => {
         opPath: join("/", "bin", "false"),
         opSha256: "0".repeat(64),
         userHome: join(workspace.root, "home"),
-        ...rootChainHostForPolicy(policyPath, {
-          overrides: new Map([[workspace.workingFolder, 0]]),
-        }),
+        ...serviceLaunchHost(workspace, 0),
         uid: 0,
         now: () => currentMs,
         inMemorySecrets: new Map([
@@ -289,10 +275,7 @@ describe("service launch multi-secret key failure and read limit", () => {
           currentMs += 31_000;
         },
         serviceFront: front.seam,
-        serviceFolders: {
-          log: requireAbsolutePath(workspace.logFolder, "log"),
-          run: requireAbsolutePath(workspace.runFolder, "run"),
-        },
+        serviceFolders: serviceFoldersOf(workspace),
       });
       const ran = await runInProcess(
         built.contract,
@@ -309,7 +292,7 @@ describe("service launch multi-secret key failure and read limit", () => {
         [
           [
             launchPlanField.outcome,
-            `01${Buffer.from("secret-unavailable").toString("hex")}`,
+            `02${Buffer.from("secret-unavailable").toString("hex")}`,
           ],
           [launchPlanField.end, "00000001"],
         ],

@@ -87,6 +87,14 @@ export const credentialCauses = {
     guidance: "handoff",
   },
   DOMAIN_CREDENTIALS_SERVICE_NOT_ROOT: refusedNextRow,
+  DOMAIN_CREDENTIALS_SERVICE_LAUNCH_FAILED: {
+    outcome: "failed",
+    transactionState: "completed",
+    failureClass: "domain",
+    exitCode: 3,
+    retryable: false,
+    guidance: "handoff",
+  },
   DOMAIN_CREDENTIALS_SERVICE_HANDOFF_FAILED: {
     outcome: "failed",
     transactionState: "unknown",

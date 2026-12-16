@@ -1,21 +1,18 @@
 #define _DARWIN_C_SOURCE
 #define __STDC_WANT_LIB_EXT1__ 1
 
+#include "keychain-path.h"
 #include "root-chain.h"
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
 #include <dlfcn.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <limits.h>
-#include <stdio.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #ifndef CRED_DEFAULT_LAUNCHER
@@ -37,6 +34,7 @@ typedef struct {
   const char *account;
   const char *launcher;
   const char *keychain;
+  bool system_keychain;
 } ProvisionerOptions;
 
 typedef struct {
@@ -51,6 +49,7 @@ typedef struct {
   OSStatus (*kc_open)(const char *, SecKeychainRef *);
   OSStatus (*kc_copy_default)(SecKeychainRef *);
   OSStatus (*kc_get_status)(SecKeychainRef, SecKeychainStatus *);
+  OSStatus (*kc_unlock)(SecKeychainRef, UInt32, const void *, Boolean);
   OSStatus (*find_generic_pw)(
       CFTypeRef, UInt32, const char *, UInt32, const char *, UInt32 *, void **, SecKeychainItemRef *);
   OSStatus (*item_delete)(SecKeychainItemRef);
@@ -255,6 +254,7 @@ static bool load_provisioner_api(ProvisionerApi *api) {
       LOAD_FN(sec, "SecKeychainOpen", kc_open) &&
       LOAD_FN(sec, "SecKeychainCopyDefault", kc_copy_default) &&
       LOAD_FN(sec, "SecKeychainGetStatus", kc_get_status) &&
+      LOAD_FN(sec, "SecKeychainUnlock", kc_unlock) &&
       LOAD_FN(sec, "SecKeychainFindGenericPassword", find_generic_pw) &&
       LOAD_FN(sec, "SecKeychainItemDelete", item_delete) &&
       LOAD_FN(sec, "SecTrustedApplicationCreateFromPath", trusted_app_create) &&
@@ -268,34 +268,17 @@ static bool load_provisioner_api(ProvisionerApi *api) {
 #undef LOAD_REF
 #undef LOAD_FN
 
-static bool resolve_keychain_path(const char *path, char *resolved) {
-  char joined[PATH_MAX];
-  char cwd[PATH_MAX];
-  int joined_length = -1;
-  if (path[0] == '/') {
-    joined_length = snprintf(joined, sizeof(joined), "%s", path);
-  } else if (getcwd(cwd, sizeof(cwd)) != NULL) {
-    joined_length = snprintf(joined, sizeof(joined), "%s/%s", cwd, path);
-  }
-  if (joined_length < 0 || (size_t)joined_length >= sizeof(joined)) return false;
-  char *name = strrchr(joined, '/');
-  if (name == NULL || name[1] == '\0' || strcmp(name, "/.") == 0 || strcmp(name, "/..") == 0) return false;
-  char parent[PATH_MAX];
-  *name = '\0';
-  name += 1;
-  if (realpath(joined[0] == '\0' ? "/" : joined, parent) == NULL) return false;
-  int resolved_length = snprintf(
-      resolved, PATH_MAX, "%s/%s", strcmp(parent, "/") == 0 ? "" : parent, name);
-  return resolved_length > 0 && (size_t)resolved_length < PATH_MAX;
-}
-
-static bool verify_keychain_file(const char *path) {
-  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-  if (fd < 0) return false;
-  struct stat st;
-  bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
-  (void)close(fd);
-  return ok;
+/* Platform: Asked to unlock with no password, securityd tries /var/db/SystemKey
+ * on a keychain under /Library/Keychains and never asks a person, so only the
+ * System keychain is worth the call. */
+static bool is_unlocked(const ProvisionerApi *api, SecKeychainRef kc, bool system_keychain) {
+  SecKeychainStatus status = 0U;
+  if (api->kc_get_status(kc, &status) != errSecSuccess) return false;
+  if ((status & (SecKeychainStatus)kSecUnlockStateStatus) != 0U) return true;
+  if (!system_keychain) return false;
+  (void)api->kc_unlock(kc, 0U, NULL, false);
+  return api->kc_get_status(kc, &status) == errSecSuccess &&
+         (status & (SecKeychainStatus)kSecUnlockStateStatus) != 0U;
 }
 
 static int provision_keychain_item(
@@ -337,12 +320,16 @@ static int provision_keychain_item(
     }
   }
 
-  SecKeychainStatus kc_status = 0U;
-  if (api->kc_get_status(kc, &kc_status) != errSecSuccess ||
-      (kc_status & (SecKeychainStatus)kSecUnlockStateStatus) == 0U) {
-    (void)fail_runtime(
-        "target keychain is locked or unreadable.",
-        "unlock the target keychain and rerun credentials-provisioner.");
+  if (!is_unlocked(api, kc, opts->system_keychain)) {
+    if (opts->system_keychain) {
+      (void)fail_runtime(
+          "the System keychain stayed locked after the system key unlock.",
+          "run sudo /usr/sbin/systemkeychain -t to test the system key, repair the System keychain it reports, then rerun credentials-provisioner.");
+    } else {
+      (void)fail_runtime(
+          "target keychain is locked or unreadable.",
+          "unlock the target keychain and rerun credentials-provisioner.");
+    }
     goto cleanup;
   }
 
@@ -464,20 +451,11 @@ int main(int argc, char **argv) {
         "install the signed launcher under a root-owned path and pass --launcher.");
   }
 
-  static char keychain_path[PATH_MAX];
+  static KeychainPath keychain_path;
   if (opts.keychain != NULL) {
-    if (!resolve_keychain_path(opts.keychain, keychain_path)) {
-      return fail_runtime(
-          "target keychain path cannot be resolved to an absolute path.",
-          "pass --keychain naming a keychain file in an existing folder.");
-    }
-    opts.keychain = keychain_path;
-  }
-
-  if (opts.keychain != NULL && !verify_keychain_file(opts.keychain)) {
-    return fail_runtime(
-        "target keychain path does not exist or is not a regular file.",
-        "pass --keychain pointing to an existing regular keychain file.");
+    if (!keychain_path_read(opts.keychain, &keychain_path)) return 3;
+    opts.keychain = keychain_path.resolved;
+    opts.system_keychain = keychain_path.system;
   }
 
   size_t secret_length = 0U;

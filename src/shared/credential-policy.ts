@@ -253,6 +253,22 @@ export function matchRuleLabel(
   return { kind: "not-found" };
 }
 
+export function checkServiceScope(
+  policy: Pick<CredentialPolicy, "scopes" | "serviceRules">,
+  scope: string,
+): boolean {
+  const scopeSettings = policy.scopes.get(scope);
+  if (
+    scopeSettings?.adapter === "service-account" &&
+    scopeSettings.tokenSource.kind === "macos-system-keychain"
+  ) {
+    return true;
+  }
+  return policy.serviceRules.some((rule) =>
+    rule.secrets.env.some((binding) => binding.scope.value === scope),
+  );
+}
+
 export function matchInvocation(
   rule: AccessRule,
   invocation: {

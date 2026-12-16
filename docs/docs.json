@@ -14,6 +14,7 @@
         "group": "Guides",
         "pages": [
           "trust-anchor",
+          "service-rules",
           "credential-broker",
           "ssh-signing",
           "release-archive",

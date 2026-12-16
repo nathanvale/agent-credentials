@@ -1,13 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import { realpathSync, rmSync } from "node:fs";
+import { existsSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { launchPlanField } from "../support/launch-plan-fixtures.ts";
+import { readServiceFolders } from "../../src/service/service-state.ts";
 import {
+  agentScopeName,
   buildServiceFrontDouble,
+  closedServiceLaunches,
   fixtureDeliveryVariable,
+  fixtureEpochSeconds,
   fixtureSecretValue,
   fixtureServiceLabel,
   readJournalEntries,
+  readLedgerRows,
   runServiceLaunchCommand,
   type ServiceLaunchWorkspace,
   serviceLaunchIdentity,
@@ -60,6 +65,8 @@ describe("credentials service launch", () => {
       expect(refused.secretReads).toBe(0);
       expect(refusedFront.handed).toEqual([]);
       expect(readJournalEntries(workspace.stateRoot)).toEqual([]);
+      expect(readLedgerRows(workspace)).toEqual([]);
+      expect(existsSync(workspace.serviceState)).toBe(false);
 
       const rootFront = buildServiceFrontDouble([{ kind: "ready" }]);
       const proceeded = await runServiceLaunchCommand({
@@ -115,7 +122,7 @@ describe("credentials service launch", () => {
             join(workspace.runFolder, `${fixtureServiceLabel}.pid`),
           ],
           [launchPlanField.workingFolder, workspace.workingFolder],
-          [launchPlanField.executable, join(workspace.root, "bin", "server")],
+          [launchPlanField.executable, workspace.executable],
           [launchPlanField.argument, "--port"],
           [launchPlanField.argument, "8080"],
           [launchPlanField.delivery, fixtureDeliveryVariable],
@@ -126,58 +133,117 @@ describe("credentials service launch", () => {
       expect(
         front.givenBuffers.map((bytes) => bytes.some((b) => b !== 0)),
       ).toEqual([false]);
-      const started = startedServiceLaunches(workspace.stateRoot);
-      expect(started).toHaveLength(1);
-      expect(started[0]?.eventKinds).toEqual([
-        "effect-started",
-        "effect-confirmed",
-        "completion",
+      expect(
+        closedServiceLaunches(workspace.stateRoot).map(
+          (entry) => entry.eventKinds,
+        ),
+      ).toEqual([["effect-started", "effect-confirmed", "completion"]]);
+      expect(readLedgerRows(workspace)).toEqual([
+        {
+          label: fixtureServiceLabel,
+          kind: "launch",
+          atSeconds: fixtureEpochSeconds,
+        },
+        {
+          label: fixtureServiceLabel,
+          kind: "started",
+          atSeconds: fixtureEpochSeconds,
+        },
+      ]);
+    });
+  });
+
+  test("when the Service front answers failed, the launch is closed in the journal and counted as failed in the ledger, with no started row", async () => {
+    await withWorkspace(async (workspace) => {
+      const front = buildServiceFrontDouble([
+        { kind: "failed", cause: "executable-missing" },
+      ]);
+      const failed = await runServiceLaunchCommand({
+        workspace,
+        policyPath: workspace.writePolicy({
+          serviceRules: [workspace.serviceRule],
+        }),
+        uid: rootUid,
+        serviceFront: front.seam,
+      });
+      expect(failed.result).toMatchObject({
+        causeCode: "DOMAIN_CREDENTIALS_SERVICE_LAUNCH_FAILED",
+        outcome: "failed",
+        transactionState: "completed",
+        exitCode: 3,
+        data: null,
+        effects: { completed: ["service.handoff"], uncertain: [] },
+      });
+      expect(failed.message).toContain(
+        "could not start the program (executable-missing)",
+      );
+      expect(String(failed.result.repairAction)).toContain("executable");
+      expect(
+        readJournalEntries(workspace.stateRoot).map(
+          (entry) => entry.eventKinds,
+        ),
+      ).toEqual([["effect-started", "effect-confirmed", "completion"]]);
+      expect(readLedgerRows(workspace).map((row) => row.kind)).toEqual([
+        "launch",
+        "failed",
+      ]);
+    });
+  });
+
+  test("when the Service front never answers, the hand-off stays open in the journal and the ledger counts the launch as unavailable", async () => {
+    await withWorkspace(async (workspace) => {
+      const front = buildServiceFrontDouble([
+        { kind: "unavailable", reason: "keychain-pipe-closed" },
+      ]);
+      const failed = await runServiceLaunchCommand({
+        workspace,
+        policyPath: workspace.writePolicy({
+          serviceRules: [workspace.serviceRule],
+        }),
+        uid: rootUid,
+        serviceFront: front.seam,
+      });
+      expect(failed.result).toMatchObject({
+        causeCode: "DOMAIN_CREDENTIALS_SERVICE_HANDOFF_FAILED",
+        outcome: "failed",
+        transactionState: "unknown",
+        exitCode: 3,
+        data: null,
+        effects: { completed: [], uncertain: ["service.handoff"] },
+      });
+      expect(failed.message).toContain(
+        "did not acknowledge the launch plan (keychain-pipe-closed)",
+      );
+      expect(
+        readJournalEntries(workspace.stateRoot).map(
+          (entry) => entry.eventKinds,
+        ),
+      ).toEqual([["effect-started", "effect-unconfirmed", "outcome"]]);
+      expect(readLedgerRows(workspace).map((row) => row.kind)).toEqual([
+        "launch",
+        "unavailable",
       ]);
     });
   });
 
   test.each([
-    [
-      "the Service front answers failed",
-      { kind: "failed", cause: "executable-missing" },
-      "could not start the program (executable-missing)",
-    ],
-    [
-      "the Service front never answers",
-      { kind: "unavailable", reason: "keychain-pipe-closed" },
-      "did not acknowledge the launch plan (keychain-pipe-closed)",
-    ],
+    ["answered failed", { kind: "failed", cause: "executable-missing" }],
+    ["never answered", { kind: "unavailable", reason: "keychain-pipe-closed" }],
   ] as const)(
-    "when %s the launch fails, no started entry is journalled, and the next launch still starts",
-    async (_title, answer, messagePart) => {
+    "after a launch the Service front %s, the next launch still starts",
+    async (_title, answer) => {
       await withWorkspace(async (workspace) => {
         const policyPath = workspace.writePolicy({
           serviceRules: [workspace.serviceRule],
         });
         const front = buildServiceFrontDouble([answer, { kind: "ready" }]);
-        const failed = await runServiceLaunchCommand({
+        await runServiceLaunchCommand({
           workspace,
           policyPath,
           uid: rootUid,
           serviceFront: front.seam,
         });
-        expect(failed.result).toMatchObject({
-          causeCode: "DOMAIN_CREDENTIALS_SERVICE_HANDOFF_FAILED",
-          outcome: "failed",
-          transactionState: "unknown",
-          exitCode: 3,
-          data: null,
-          effects: { completed: [], uncertain: ["service.handoff"] },
-        });
-        expect(failed.message).toContain(messagePart);
-        expect(String(failed.result.repairAction)).toContain("executable");
-        expect(startedServiceLaunches(workspace.stateRoot)).toEqual([]);
-        expect(
-          readJournalEntries(workspace.stateRoot).map(
-            (entry) => entry.eventKinds,
-          ),
-        ).toEqual([["effect-started", "effect-unconfirmed", "outcome"]]);
-
+        expect(startedServiceLaunches(workspace)).toEqual([]);
         const relaunched = await runServiceLaunchCommand({
           workspace,
           policyPath,
@@ -188,7 +254,7 @@ describe("credentials service launch", () => {
           causeCode: "SUCCESS_COMPLETED",
           exitCode: 0,
         });
-        expect(startedServiceLaunches(workspace.stateRoot)).toHaveLength(1);
+        expect(startedServiceLaunches(workspace)).toHaveLength(1);
       });
     },
   );
@@ -224,7 +290,7 @@ describe("credentials service launch", () => {
           [launchPlanField.end, "00000001"],
         ],
       ]);
-      expect(startedServiceLaunches(workspace.stateRoot)).toEqual([]);
+      expect(startedServiceLaunches(workspace)).toEqual([]);
     });
   });
 
@@ -295,7 +361,10 @@ describe("credentials service launch", () => {
             args: [],
             cwd: workspace.workingFolder,
             secrets: [
-              { scope: "mem-scope", reference: workspace.secretReference },
+              {
+                scope: agentScopeName,
+                reference: `memory://${agentScopeName}/agent-key`,
+              },
             ],
           },
         ],
@@ -315,41 +384,35 @@ describe("credentials service launch", () => {
           outcome: "refused",
         });
         expect(ran.secretReads).toBe(0);
-        expect(front.handed).toEqual([]);
+        expect(front.handed).toEqual([
+          [
+            [
+              launchPlanField.outcome,
+              `01${Buffer.from("rule-unapproved").toString("hex")}`,
+            ],
+            [launchPlanField.end, "00000001"],
+          ],
+        ]);
+        expect(readLedgerRows(workspace)).toEqual([]);
       }
     });
   });
 });
 
-describe("where a Service rule's log and pid file go when the build names no folders", () => {
+describe("where a Service rule's folders sit when the build names none", () => {
   test.each([
     ["darwin", join("/", "private", "var")],
     ["linux", join("/", "var")],
-  ] as const)("on %s they sit under %s", async (platform, base) => {
-    await withWorkspace(async (workspace) => {
-      const front = buildServiceFrontDouble([{ kind: "ready" }]);
-      await runServiceLaunchCommand({
-        workspace,
-        policyPath: workspace.writePolicy({
-          serviceRules: [workspace.serviceRule],
-        }),
-        uid: rootUid,
-        serviceFront: front.seam,
-        defaultFoldersOn: platform,
-      });
-      const fields = new Map(front.handed[0]);
-      expect(fields.get(launchPlanField.log)).toBe(
-        join(base, "log", "agent-credentials", `${fixtureServiceLabel}.log`),
-      );
-      expect(fields.get(launchPlanField.pid)).toBe(
-        join(
-          base,
-          "lib",
-          "agent-credentials",
-          "run",
-          `${fixtureServiceLabel}.pid`,
-        ),
-      );
+  ] as const)("on %s they sit under %s", (platform, base) => {
+    const folders = readServiceFolders(platform);
+    expect({
+      log: folders.log.value,
+      run: folders.run.value,
+      state: folders.state.value,
+    }).toEqual({
+      log: join(base, "log", "agent-credentials"),
+      run: join(base, "lib", "agent-credentials", "run"),
+      state: join(base, "lib", "agent-credentials", "service-state"),
     });
   });
 });
